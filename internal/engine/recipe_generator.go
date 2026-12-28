@@ -1800,6 +1800,12 @@ launch_container() {
   local cname="$2"
   local cmd_str="$3"
   local img="$4"
+  local orig_img="${5:-}"
+
+  # If operator overrode *_IMAGE in config/cluster.env, replace the baked image tag in-place
+  if [ -n "${orig_img}" ] && [ -n "${img}" ] && [ "${orig_img}" != "${img}" ]; then
+    cmd_str="${cmd_str//${orig_img}/${img}}"
+  fi
 
   # Normalize --name, and ensure --env-file, --ulimit memlock and bundle mount are attached cleanly
   if printf '%%s' "${cmd_str}" | grep -qE -- '--name[[:space:]]+[^[:space:]]+'; then
@@ -1866,23 +1872,23 @@ launch_container() {
 
 if %t; then
   if [ "${DEPLOY_ROLE}" = "all" ] || [ "${DEPLOY_ROLE}" = "prefill" ]; then
-    launch_container "prefill" "ascend_prefill" %s "${PREFILL_IMAGE:-}"
+    launch_container "prefill" "ascend_prefill" %s "${PREFILL_IMAGE:-}" %s
   fi
   if [ "${DEPLOY_ROLE}" = "all" ] || [ "${DEPLOY_ROLE}" = "decode" ]; then
-    launch_container "decode" "ascend_decode" %s "${DECODE_IMAGE:-}"
+    launch_container "decode" "ascend_decode" %s "${DECODE_IMAGE:-}" %s
   fi
   if [ "${PROXY_MODE:-bundled}" != "custom" ] && { [ "${DEPLOY_ROLE}" = "all" ] || [ "${DEPLOY_ROLE}" = "proxy" ]; }; then
-    launch_container "proxy" "ascend_proxy" %s "${PROXY_IMAGE:-}"
+    launch_container "proxy" "ascend_proxy" %s "${PROXY_IMAGE:-}" %s
   fi
 else
-  launch_container "colocated" "ascend_colocated" %s "${IMAGE_URI:-}"
+  launch_container "colocated" "ascend_colocated" %s "${IMAGE_URI:-}" %s
 fi
 echo "[PASS] Container launch step complete."
 `, pdMode,
-		shellSingleQuote(prefillDocker),
-		shellSingleQuote(decodeDocker),
-		shellSingleQuote(proxyDocker),
-		shellSingleQuote(colocatedDocker),
+		shellSingleQuote(prefillDocker), shellSingleQuote(prefillImg),
+		shellSingleQuote(decodeDocker), shellSingleQuote(decodeImg),
+		shellSingleQuote(proxyDocker), shellSingleQuote(proxyImg),
+		shellSingleQuote(colocatedDocker), shellSingleQuote(recipe.ImageURI),
 	)
 
 	// Step 3: Start services
