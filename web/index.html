@@ -1,0 +1,2675 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AscendRecipe · 昇腾模型推理基线与配方寻优平台</title>
+  <link rel="stylesheet" href="/assets/styles.css?v=20261228-06" />
+  <script src="/assets/vendor/vue.global.prod.js"></script>
+</head>
+<body>
+<div id="app" class="app-layout" v-cloak>
+  <!-- Sidebar -->
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="brand-title">
+        <span>AscendRecipe</span>
+      </div>
+      <div class="brand-sub">昇腾推理基线与配方寻优平台</div>
+    </div>
+    <nav class="nav-list">
+      <div class="nav-group-label">基线与配方寻优</div>
+      <div class="nav-item" :class="{active: activeView === 'baselines'}" @click="activeView = 'baselines'">
+        <span>📚 模型场景基线库</span>
+        <span class="nav-count">{{ stats.baseline_count || 0 }}</span>
+      </div>
+      <div class="nav-item" :class="{active: activeView === 'recommend'}" @click="activeView = 'recommend'">
+        <span>🚀 模型场景配方寻优</span>
+      </div>
+
+      <div class="nav-divider"></div>
+      <div class="nav-group-label">基础资产库</div>
+      <div class="nav-item" :class="{active: activeView === 'models'}" @click="openModelRegistry('list')">
+        <span>🧠 模型档案库</span>
+        <span class="nav-count">{{ registryModelCount }}</span>
+      </div>
+      <div class="nav-item" :class="{active: activeView === 'hardware'}" @click="activeView = 'hardware'">
+        <span>🖥️ 设备档案库</span>
+        <span class="nav-count">{{ hardwareList.length }}</span>
+      </div>
+    </nav>
+    <div class="sidebar-footer">
+      <div>Backend: Go + SQLite (WAL)</div>
+      <div>Frontend: HTML5 + Vue 3 Local</div>
+    </div>
+  </aside>
+
+  <!-- Main Content -->
+  <main class="main-area">
+    <header class="topbar">
+      <div>
+        <h1>{{ viewMeta.title }}</h1>
+        <div v-if="viewMeta.sub" class="topbar-sub">{{ viewMeta.sub }}</div>
+      </div>
+      <div v-if="activeView === 'models'" class="topbar-seg-tabs">
+        <button type="button" class="topbar-seg-btn" :class="{ active: modelRegistryPage !== 'families' }" @click="switchModelRegistryPage('list')">模型列表</button>
+        <button type="button" class="topbar-seg-btn" :class="{ active: modelRegistryPage === 'families' }" @click="switchModelRegistryPage('families')">模型家族</button>
+      </div>
+    </header>
+
+    <div class="content">
+      <!-- ==================== VIEW 1: RECOMMEND & RECIPE GENERATOR ==================== -->
+      <section v-if="activeView === 'recommend'">
+        <!-- Zone 1: Clean Scenario Input Card -->
+        <div class="card">
+          <div class="card-header" style="margin-bottom:12px;">
+            <h2 class="card-title">🎯 目标场景配置</h2>
+            <button class="btn btn-primary" :disabled="recLoading" @click="runRecommend">
+              {{ recLoading ? '寻优中...' : '🔍 开始寻优' }}
+            </button>
+          </div>
+
+          <div class="rec-core-grid">
+            <div class="form-group">
+              <label>目标模型</label>
+              <input class="form-control" v-model="recForm.model_query" list="rec-model-datalist" placeholder="输入或选择模型名称" />
+              <datalist id="rec-model-datalist">
+                <option v-for="opt in baselineModelOptions" :key="opt.name" :value="opt.name"></option>
+              </datalist>
+            </div>
+
+            <div class="form-group">
+              <label>昇腾设备与规模（节点数 × 单节点卡数）</label>
+              <div class="rec-scale-row">
+                <select class="form-control" v-model="recForm.chip_model" @change="onRecCardChange">
+                  <option v-for="h in hardwareList" :key="h.id" :value="h.chip_model">
+                    {{ h.card_name }} ({{ h.arch_generation }} · {{ h.hbm_capacity_gb }}GB)
+                  </option>
+                </select>
+                <input type="number" class="form-control" v-model.number="recForm.node_count" min="1" placeholder="节点" title="节点数" @change="onRecScaleChange" />
+                <span class="rec-scale-sep">×</span>
+                <input type="number" class="form-control" v-model.number="recForm.cards_per_node" min="1" placeholder="卡/节点" title="单节点卡数" @change="onRecScaleChange" />
+              </div>
+              <div class="rec-field-hint mono" v-if="selectedRecCard">
+                共 <b>{{ (recForm.node_count || 1) * (recForm.cards_per_node || 1) }}</b> 卡 · 总 HBM <b>{{ (selectedRecCard.hbm_capacity_gb * (recForm.node_count || 1) * (recForm.cards_per_node || 1)).toFixed(0) }} GB</b> · {{ cardInterconnectLabel(selectedRecCard) }}
+              </div>
+            </div>
+
+            <div class="form-group">
+              <label>推理负载（输入 / 输出 / 并发）</label>
+              <div class="rec-inline-3">
+                <input type="number" class="form-control" v-model.number="recForm.input_len" min="128" placeholder="输入" title="输入序列长度 (Tokens)" />
+                <input type="number" class="form-control" v-model.number="recForm.output_len" min="64" placeholder="输出" title="输出序列长度 (Tokens)" />
+                <input type="number" class="form-control" v-model.number="recForm.concurrency" min="1" placeholder="并发" title="目标并发数" />
+              </div>
+            </div>
+
+            <div class="form-group">
+              <label>SLA 要求（TTFT / TPOT ms）</label>
+              <div class="rec-inline-2">
+                <input type="number" class="form-control" v-model.number="recForm.target_ttft_ms" min="10" placeholder="TTFT ms" title="目标 TTFT 上限 (ms)" />
+                <input type="number" class="form-control" v-model.number="recForm.target_tpot_ms" min="1" step="0.5" placeholder="TPOT ms" title="目标 TPOT 上限 (ms)" />
+              </div>
+            </div>
+          </div>
+
+          <div class="rec-options-row">
+            <button type="button" class="btn btn-sm btn-outline" @click="showRecAdvanced = !showRecAdvanced">
+              ⚙️ 高级选项 {{ showRecAdvanced ? '▾' : '▸' }}
+            </button>
+          </div>
+
+          <div v-if="showRecAdvanced" class="rec-advanced-box">
+            <div class="grid-3" style="align-items:end;">
+              <div class="form-group">
+                <label>推理框架偏好</label>
+                <select class="form-control" v-model="recForm.engine_name">
+                  <option value="">不限（自动优选）</option>
+                  <option value="vLLM">vLLM</option>
+                  <option value="MindIE">MindIE</option>
+                  <option value="SGLang">SGLang</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label>Proxy 交付方式偏好</label>
+                <select class="form-control" v-model="recForm.proxy_mode">
+                  <option value="">自动（跟随基线配置）</option>
+                  <option value="bundled">交付件自带 Proxy</option>
+                  <option value="custom">客户自定义 Proxy</option>
+                </select>
+              </div>
+              <div class="form-group" style="justify-content:center; min-height:36px; gap:6px;">
+                <label style="display:inline-flex; align-items:center; gap:7px; margin:0; cursor:pointer; font-weight:600; color:#334155;">
+                  <input type="checkbox" v-model="recForm.include_unpublished" />
+                  <span>包含未发布基线</span>
+                </label>
+                <label style="display:inline-flex; align-items:center; gap:7px; margin:0; cursor:pointer; font-weight:600; color:#334155;">
+                  <input type="checkbox" v-model="recForm.general_only" />
+                  <span>仅匹配通用可复用基线</span>
+                </label>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Optimization Stages & Progress (shown only while running, on failure, or when no candidates matched) -->
+        <div v-if="recProgress.visible && showRecDiagnostics" class="rec-progress-card">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:9px;">
+            <b style="font-size:13px;">寻优阶段与进展</b>
+            <span class="muted" style="font-size:12px;">{{ recProgress.running ? '正在执行寻优流程...' : '本轮寻优已结束' }}</span>
+          </div>
+          <div class="rec-progress-steps">
+            <div v-for="st in recProgress.steps" :key="st.key" class="rec-progress-step" :class="'is-' + st.status">
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
+                <b style="font-size:12.5px;">{{ st.title }}</b>
+                <span class="badge" :class="st.status==='done'?'badge-green':(st.status==='running'?'badge-blue':(st.status==='blocked'?'badge-red':'badge-gray'))">
+                  {{ recStageLabel(st.status) }}
+                </span>
+              </div>
+              <div class="muted" style="font-size:11.5px;">{{ st.detail }}</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Zone 2A: Compact L1 Pre-check Status Bar (shown only on WARN/BLOCKED or empty result) -->
+        <div v-if="recResult && recResult.l1_precheck && showRecDiagnostics" class="l1-compact-bar"
+             :class="{'is-blocked': recResult.l1_precheck.overall_status==='BLOCKED', 'is-warn': recResult.l1_precheck.overall_status==='WARN'}">
+          <div class="l1-compact-row">
+            <div class="l1-compact-left">
+              <span class="badge" :class="l1BadgeClass(recResult.l1_precheck.overall_status)">
+                {{ l1StatusLabel(recResult.l1_precheck.overall_status) }}
+              </span>
+              <span class="l1-chip" :class="'is-' + recResult.l1_precheck.hbm_check.status.toLowerCase()">
+                显存 {{ recResult.l1_precheck.hbm_utilization_pct || 0 }}%
+              </span>
+              <span class="l1-chip" :class="'is-' + recResult.l1_precheck.precision_check.status.toLowerCase()">
+                精度 {{ recResult.l1_precheck.effective_quant || '自动' }}
+              </span>
+              <span class="l1-chip" :class="'is-' + recResult.l1_precheck.operator_profile_check.status.toLowerCase()">
+                仿真适配 {{ recResult.l1_precheck.operator_profile_check.status === 'PASS' ? '已就绪' : '未就绪' }}
+              </span>
+              <span class="muted mono" style="font-size:12px;" v-if="recResult.l1_precheck.theoretical_tpot_ms">
+                理论 TPOT 下界 <b>{{ recResult.l1_precheck.theoretical_tpot_ms }} ms</b>
+              </span>
+            </div>
+            <button type="button" class="btn btn-xs btn-outline" @click="l1Expanded = !l1Expanded">
+              {{ l1Expanded ? '收起详情' : '展开详情' }}
+            </button>
+          </div>
+
+          <div v-if="l1Expanded" class="l1-grid" style="margin-top:12px;">
+            <div class="l1-card" :class="'status-' + recResult.l1_precheck.hbm_check.status">
+              <div style="display:flex; justify-content:space-between; align-items:center;">
+                <b style="font-size:13px;">{{ recResult.l1_precheck.hbm_check.title }}</b>
+                <span class="badge" :class="l1BadgeClass(recResult.l1_precheck.hbm_check.status)">{{ recResult.l1_precheck.hbm_check.status }}</span>
+              </div>
+              <div class="l1-meter-track" v-if="recResult.l1_precheck.total_hbm_gb > 0">
+                <div class="l1-meter-weight" :style="{width: l1MeterPct(recResult.l1_precheck.estimated_weight_gb, recResult.l1_precheck.total_hbm_gb) + '%'}" title="权重显存"></div>
+                <div class="l1-meter-kv" :style="{width: l1MeterPct(recResult.l1_precheck.estimated_kv_gb, recResult.l1_precheck.total_hbm_gb) + '%'}" title="KV Cache 显存"></div>
+              </div>
+              <div style="font-size:11.5px; color:#334155;" class="mono">
+                权重 {{ recResult.l1_precheck.estimated_weight_gb }}G + KV {{ recResult.l1_precheck.estimated_kv_gb }}G (含15%余量={{ recResult.l1_precheck.required_vram_gb }}G) / 总 {{ recResult.l1_precheck.total_hbm_gb }}G
+              </div>
+              <div class="muted" style="font-size:11.5px; margin-top:4px;">{{ recResult.l1_precheck.hbm_check.action || recResult.l1_precheck.hbm_check.detail }}</div>
+            </div>
+
+            <div class="l1-card" :class="'status-' + recResult.l1_precheck.precision_check.status">
+              <div style="display:flex; justify-content:space-between; align-items:center;">
+                <b style="font-size:13px;">{{ recResult.l1_precheck.precision_check.title }}</b>
+                <span class="badge" :class="l1BadgeClass(recResult.l1_precheck.precision_check.status)">{{ recResult.l1_precheck.precision_check.status }}</span>
+              </div>
+              <div style="font-size:12px; color:#334155; margin-top:8px;">{{ recResult.l1_precheck.precision_check.detail }}</div>
+              <div v-if="recResult.l1_precheck.precision_check.action" style="font-size:11.5px; color:#b91c1c; margin-top:6px;">→ {{ recResult.l1_precheck.precision_check.action }}</div>
+            </div>
+
+            <div class="l1-card" :class="'status-' + recResult.l1_precheck.operator_profile_check.status">
+              <div style="display:flex; justify-content:space-between; align-items:center;">
+                <b style="font-size:13px;">{{ recResult.l1_precheck.operator_profile_check.title }}</b>
+                <span class="badge" :class="l1BadgeClass(recResult.l1_precheck.operator_profile_check.status)">{{ recResult.l1_precheck.operator_profile_check.status }}</span>
+              </div>
+              <div style="font-size:12px; color:#334155; margin-top:8px;">{{ recResult.l1_precheck.operator_profile_check.detail }}</div>
+              <div v-if="recResult.l1_precheck.operator_profile_check.action" style="font-size:11.5px; color:#b91c1c; margin-top:6px;">→ {{ recResult.l1_precheck.operator_profile_check.action }}</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Match Note Banner -->
+        <div v-if="recResult && recResult.model_match_note" class="alert" :class="recResult.fallback_used ? 'alert-warn' : 'alert-info'" style="padding:9px 13px; margin-bottom:14px;">
+          {{ recResult.fallback_used ? '⚠️' : '💡' }} {{ recResult.model_match_note }}
+        </div>
+
+        <!-- Zone 2B: Optimization Results & Compare -->
+        <div v-if="recResult && recResult.candidates && recResult.candidates.length" class="card">
+          <div class="card-header" style="margin-bottom:10px;">
+            <h3 class="card-title">🏆 寻优结果（共 {{ recResult.candidates.length }} 个方案）</h3>
+            <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+              <button v-if="selectedRecCompareIds.length >= 2" type="button" class="btn btn-sm btn-outline" @click="openCompareModal">
+                ⚖️ 对比已选基线 ({{ selectedRecCompareIds.length }})
+              </button>
+              <button v-if="selectedRecCompareIds.length > 0" type="button" class="btn btn-sm btn-outline" @click="selectedRecCompareIds = []">
+                清空对比
+              </button>
+              <span class="muted" style="font-size:12px;">可勾选最多 3 个方案对比，点击「生成配方」查看部署脚本</span>
+            </div>
+          </div>
+          <div class="rec-cand-grid">
+            <div v-for="(c, idx) in recResult.candidates" :key="c.cand_key"
+                 class="rec-cand-card"
+                 :class="{selected: selectedCandidate && selectedCandidate.cand_key === c.cand_key}">
+              <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:8px;">
+                <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center; min-width:0;">
+                  <input type="checkbox" :value="c.cand_key" v-model="selectedRecCompareIds" @click.stop
+                         :disabled="selectedRecCompareIds.length >= 3 && !selectedRecCompareIds.includes(c.cand_key)"
+                         title="最多勾选 3 个方案进行对比" />
+                  <a href="javascript:void(0)" class="mono" style="font-weight:700; font-size:12.5px; color:#2563eb; text-decoration:none; word-break:break-all;" title="点击查看基线详情" @click.stop="openBaselineDetail(c.baseline.id)">{{ c.baseline.code }}</a>
+                  <span v-if="c.baseline.reuse_scope === 'customer_specific'" class="badge badge-amber" title="含客户受限镜像或权重，跨客户交付需替换">⚠️ 客户定制<span v-if="c.baseline.customer_name"> · {{ c.baseline.customer_name }}</span></span>
+                  <span v-if="c.total_score < 100 && c.sim_optimizable" class="badge badge-amber" :title="c.sim_reason">可仿真寻优</span>
+                </div>
+                <div style="text-align:right; flex-shrink:0;">
+                  <div class="rec-cand-score">{{ c.total_score }}</div>
+                  <div class="muted" style="font-size:10.5px;">匹配分</div>
+                </div>
+              </div>
+
+              <div class="muted" style="font-size:11.5px; line-height:1.4;">
+                {{ c.baseline.card_name || c.baseline.chip_model }} · {{ c.baseline.node_count }}×{{ c.baseline.npus_per_node }}卡 · {{ deployModeLabel(c.baseline.deploy_mode) }} · {{ c.baseline.engine_name }}
+              </div>
+
+              <div class="rec-dim-strip">
+                <span v-for="dim in candidateDimMatches(c)" :key="dim.key" class="rec-dim-pill" :class="'is-' + dim.status">
+                  {{ dim.status === 'ok' ? '✓' : '△' }} {{ dim.label }}
+                </span>
+              </div>
+
+              <div v-if="c.total_score < 100" class="rec-gap-bar">
+                <span style="min-width:0;">{{ candidateGapSummary(c) }}</span>
+                <button type="button" class="btn btn-xs btn-outline" style="flex-shrink:0; background:#fff;" @click.stop="openGapInspectModal(c)">
+                  查看差异
+                </button>
+              </div>
+
+              <div class="rec-cand-footer" style="margin-top:auto;">
+                <template v-if="c.total_score < 100 && c.sim_optimizable">
+                  <button type="button" class="btn btn-sm"
+                          :class="selectedCandidate && selectedCandidate.cand_key === c.cand_key && selectedRecipeMode === 'sim' ? 'btn-success' : 'btn-primary'"
+                          @click.stop="generateRecipeForCandidate(c, true)">
+                    基于仿真生成配方
+                  </button>
+                  <button type="button" class="btn btn-sm"
+                          :class="selectedCandidate && selectedCandidate.cand_key === c.cand_key && selectedRecipeMode === 'direct' ? 'btn-success' : 'btn-outline'"
+                          @click.stop="generateRecipeForCandidate(c, false)">
+                    直接生成配方
+                  </button>
+                </template>
+                <button v-else type="button" class="btn btn-sm"
+                        :class="selectedCandidate && selectedCandidate.cand_key === c.cand_key && selectedRecipeMode === 'direct' ? 'btn-success' : 'btn-primary'"
+                        @click.stop="generateRecipeForCandidate(c, false)">
+                  直接生成配方
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Zone 3: Recipe Workbench -->
+        <div v-if="activeRecipe" id="rec-recipe-workbench" class="card">
+          <div class="rec-workbench-head">
+            <div>
+              <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+                <h2 style="margin:0; font-size:16px;">
+                  {{ activeRecipe.model_name }} · {{ deployModeLabel(activeRecipe.deploy_mode) }} 部署配方
+                </h2>
+                <span class="badge badge-blue mono">{{ activeRecipe.source_baseline_code }}</span>
+                <span v-if="activeRecipe.reuse_scope === 'customer_specific'" class="badge badge-amber">⚠️ 客户定制<span v-if="activeRecipe.customer_name"> · {{ activeRecipe.customer_name }}</span></span>
+                <span class="badge" :class="activeRecipe.from_simulation ? 'badge-amber' : 'badge-gray'">
+                  {{ activeRecipe.from_simulation ? '基于仿真生成' : '直接基于基线' }}
+                </span>
+              </div>
+              <div class="muted" style="font-size:12px; margin-top:4px;">
+                预期{{ activeRecipe.from_simulation ? '仿真均值' : ' P90' }}：TTFT <b>{{ activeRecipe.expected_ttft_ms }}ms</b> · TPOT <b>{{ activeRecipe.expected_tpot_ms }}ms</b> · 拓扑：{{ activeRecipe.topology_summary }}
+              </div>
+              <div v-if="activeRecipe.from_simulation && activeRecipe.sim_note" class="muted" style="font-size:12px; margin-top:4px;">
+                {{ activeRecipe.sim_note }}
+              </div>
+            </div>
+            <div v-if="activeRecipe.from_simulation && activeRecipe.sim_diffs && activeRecipe.sim_diffs.length">
+              <button type="button" class="btn btn-sm btn-outline" @click="simDiffExpanded = !simDiffExpanded">
+                查看仿真配置差异 ({{ activeRecipe.sim_diffs.length }}) {{ simDiffExpanded ? '▾' : '▸' }}
+              </button>
+            </div>
+          </div>
+
+          <!-- Collapsible Simulation Config Diff (collapsed by default) -->
+          <div v-if="activeRecipe.from_simulation && simDiffExpanded && activeRecipe.sim_diffs && activeRecipe.sim_diffs.length" class="sim-diff-card">
+            <div class="sim-diff-head">
+              <span>仿真寻优配置差异（对比原基线 {{ activeRecipe.source_baseline_code }}）</span>
+              <span class="badge badge-amber">共 {{ activeRecipe.sim_diffs.length }} 项调整</span>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th style="width:140px;">配置项</th>
+                    <th>原基线配置</th>
+                    <th>仿真寻优后配置</th>
+                    <th>寻优依据</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="(d, idx) in activeRecipe.sim_diffs" :key="idx">
+                    <td><b>{{ d.item }}</b></td>
+                    <td class="muted mono">{{ d.baseline_val }}</td>
+                    <td><span class="badge badge-blue mono" style="white-space:normal;">{{ d.sim_val }}</span></td>
+                    <td class="muted">{{ d.reason }}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- Customer-specific Redaction Warning -->
+          <div v-if="activeRecipe.reuse_scope === 'customer_specific'" class="alert alert-amber" style="margin-bottom:12px;">
+            <b>⚠️ 客户定制基线（{{ activeRecipe.customer_name || '客户私有' }}）：</b>
+            受限交付件默认已脱敏为待填占位符，请在下方替换为目标项目的通用镜像与公共权重制品后再生成部署包。
+            <div v-if="activeRecipe.replacement_guide" style="margin-top:4px;"><b>通用化替代指引：</b>{{ activeRecipe.replacement_guide }}</div>
+          </div>
+
+          <!-- Custom Deployment Scene Parameters -->
+          <div class="rec-cluster-box">
+            <div class="rec-cluster-head">
+              <span>⚙️ 实际部署场景参数自定义</span>
+              <button type="button" class="btn btn-xs btn-outline" @click="rerenderActiveRecipe">
+                🔄 重新渲染机房参数
+              </button>
+            </div>
+            <div class="rec-cluster-grid">
+              <div class="form-group" v-if="activeRecipe.reuse_scope === 'customer_specific' && (activeRecipe.restricted_items || []).includes('image')" style="grid-column: span 2;">
+                <label style="color:#b45309;">替换通用镜像地址 <span class="req">*</span></label>
+                <input class="form-control mono" v-model="recForm.target_image_uri" placeholder="如 quay.io/ascend/vllm-ascend:v0.35.0rc1-a5" />
+              </div>
+              <div class="form-group" v-if="activeRecipe.reuse_scope === 'customer_specific' && (activeRecipe.restricted_items || []).includes('weight')" style="grid-column: span 2;">
+                <label style="color:#b45309;">替换公共权重制品 <span class="req">*</span></label>
+                <div style="display:flex; gap:6px;">
+                  <select class="form-control" style="max-width:210px;" @change="onSelectReplacementWeight">
+                    <option value="">从模型档案库快捷选择...</option>
+                    <option v-for="a in activeRecipePublicArtifacts()" :key="'rep-'+a.id" :value="a.artifactUri">{{ a.name }}</option>
+                  </select>
+                  <input class="form-control mono" v-model="recForm.target_weight_uri" placeholder="或填写公共权重路径/URI" />
+                </div>
+              </div>
+              <div class="form-group">
+                <label>{{ activeRecipe.pd_artifacts ? 'Prefill 节点 IP' : '主节点 IP' }}</label>
+                <input class="form-control mono" v-model="recForm.prefill_host_ip" placeholder="10.10.1.11" />
+              </div>
+              <div class="form-group" v-if="activeRecipe.pd_artifacts">
+                <label>Decode 节点 IP</label>
+                <input class="form-control mono" v-model="recForm.decode_host_ip" placeholder="10.10.1.12" />
+              </div>
+              <div class="form-group" v-if="activeRecipe.pd_artifacts && activeRecipe.pd_artifacts.proxy_mode === 'bundled'">
+                <label>Proxy 节点 IP</label>
+                <input class="form-control mono" v-model="recForm.proxy_host_ip" placeholder="默认同 P 节点" />
+              </div>
+              <div class="form-group">
+                <label>RDMA 网卡</label>
+                <input class="form-control mono" v-model="recForm.nic_name" placeholder="enp189s0f0" />
+              </div>
+              <div class="form-group">
+                <label>权重挂载目录</label>
+                <input class="form-control mono" v-model="recForm.weight_dir" placeholder="/data/models/..." />
+              </div>
+              <div class="form-group">
+                <label>可见卡号 (ASCEND_VISIBLE_DEVICES)</label>
+                <input class="form-control mono" v-model="recForm.visible_devices" placeholder="0-7" />
+              </div>
+              <div class="form-group">
+                <label>服务端口</label>
+                <input type="number" class="form-control mono" v-model.number="recForm.service_port" min="1024" max="65535" placeholder="8000" />
+              </div>
+              <div class="form-group" v-if="activeRecipe.pd_artifacts">
+                <label>Proxy 端口</label>
+                <input type="number" class="form-control mono" v-model.number="recForm.proxy_port" min="1024" max="65535" placeholder="1999" />
+              </div>
+              <div class="form-group" v-if="isActiveRecipePDDisagg">
+                <label>DP RPC 端口</label>
+                <input type="number" class="form-control mono" v-model.number="recForm.dp_rpc_port" min="1024" max="65535" placeholder="13355" />
+              </div>
+              <div class="form-group">
+                <label>共享内存 (--shm-size)</label>
+                <input class="form-control mono" v-model="recForm.shm_size" placeholder="512g" />
+              </div>
+              <div class="form-group" v-if="isActiveRecipeMemcache">
+                <label>MetaService IP (KV池化)</label>
+                <input class="form-control mono" v-model="recForm.meta_service_ip" placeholder="默认同 P 节点" />
+              </div>
+              <div class="form-group" v-if="isActiveRecipeMemcache">
+                <label>NVMe 设备路径 (SSD池)</label>
+                <input class="form-control mono" v-model="recForm.dedicated_nvme_device" placeholder="/dev/nvme0n1" />
+              </div>
+            </div>
+          </div>
+
+          <!-- Deployment Scripts Header + Generate Bundle CTA -->
+          <div class="rec-script-head">
+            <h3 style="margin:0; font-size:14.5px; font-weight:700;">📜 部署配方与脚本</h3>
+            <button type="button" class="btn btn-success btn-sm" @click="downloadRecipeBundle">
+              📦 生成部署包
+            </button>
+          </div>
+
+          <!-- Deployment Scripts & Deliverables (aligned with Baseline Step 3 role tabs) -->
+          <div>
+            <div class="deliv-role-tabs">
+              <button v-for="t in activeRecipeRoleTabs" :key="t.key" type="button"
+                      class="deliv-role-tab" :class="{active: recipeRoleTab === t.key}"
+                      @click="recipeRoleTab = t.key">
+                <span class="deliv-dot" :class="{filled: t.filled}"></span>
+                <b>{{ t.label }}</b>
+              </button>
+            </div>
+
+            <div class="deliv-panel">
+              <!-- Prefill Tab -->
+              <div v-if="isActiveRecipePDDisagg && recipeRoleTab === 'prefill'">
+                <div class="deliv-layer-external" v-if="activeRecipe.pd_artifacts">
+                  <div class="deliv-layer-head">
+                    <div class="deliv-layer-title">镜像和模型权重</div>
+                  </div>
+                  <div class="grid-2" style="font-size:12.5px;">
+                    <div><span class="muted">镜像归档地址</span><div class="mono" style="word-break:break-all; margin-top:3px;">{{ activeRecipe.pd_artifacts.prefill_image || '—' }}</div></div>
+                    <div><span class="muted">模型权重制品</span><div class="mono" style="word-break:break-all; margin-top:3px;">{{ activeRecipe.pd_artifacts.prefill_weight_uri || '—' }}</div></div>
+                  </div>
+                </div>
+                <div class="deliv-layer-hosted">
+                  <div class="deliv-layer-head">
+                    <div class="deliv-layer-title">服务启动配置</div>
+                  </div>
+                  <div v-if="!activeRecipeGroupedSections.prefill.length" class="muted" style="font-size:12px;">暂无 Prefill 启动脚本</div>
+                  <div v-for="sec in activeRecipeGroupedSections.prefill" :key="sec.key" style="margin-bottom:10px;">
+                    <div class="code-wrap">
+                      <div class="code-header">
+                        <span class="mono">{{ sec.filename }} · {{ sec.title }}</span>
+                        <button type="button" class="btn btn-xs btn-primary" @click="copyText(sec.content)">📋 复制代码</button>
+                      </div>
+                      <pre class="code-pre">{{ sec.content }}</pre>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Decode Tab -->
+              <div v-if="isActiveRecipePDDisagg && recipeRoleTab === 'decode'">
+                <div class="deliv-layer-external" v-if="activeRecipe.pd_artifacts">
+                  <div class="deliv-layer-head">
+                    <div class="deliv-layer-title">镜像和模型权重</div>
+                  </div>
+                  <div class="grid-2" style="font-size:12.5px;">
+                    <div><span class="muted">镜像归档地址</span><div class="mono" style="word-break:break-all; margin-top:3px;">{{ activeRecipe.pd_artifacts.decode_image || '—' }}</div></div>
+                    <div><span class="muted">模型权重制品</span><div class="mono" style="word-break:break-all; margin-top:3px;">{{ activeRecipe.pd_artifacts.decode_weight_uri || '—' }}</div></div>
+                  </div>
+                </div>
+                <div class="deliv-layer-hosted">
+                  <div class="deliv-layer-head">
+                    <div class="deliv-layer-title">服务启动配置</div>
+                  </div>
+                  <div v-if="!activeRecipeGroupedSections.decode.length" class="muted" style="font-size:12px;">暂无 Decode 启动脚本</div>
+                  <div v-for="sec in activeRecipeGroupedSections.decode" :key="sec.key" style="margin-bottom:10px;">
+                    <div class="code-wrap">
+                      <div class="code-header">
+                        <span class="mono">{{ sec.filename }} · {{ sec.title }}</span>
+                        <button type="button" class="btn btn-xs btn-primary" @click="copyText(sec.content)">📋 复制代码</button>
+                      </div>
+                      <pre class="code-pre">{{ sec.content }}</pre>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Proxy Tab -->
+              <div v-if="isActiveRecipePDDisagg && recipeRoleTab === 'proxy'">
+                <template v-if="activeRecipe.pd_artifacts && activeRecipe.pd_artifacts.proxy_mode === 'custom'">
+                  <div class="deliv-layer-external" style="margin-bottom:12px;">
+                    <div class="deliv-layer-head">
+                      <div class="deliv-layer-title">P / D 对外编排服务接口</div>
+                      <span class="badge badge-amber">客户提供 Proxy</span>
+                    </div>
+                    <div class="mono" style="font-size:12.5px; color:#5b21b6; word-break:break-all;">
+                      {{ activeRecipe.pd_artifacts.proxy_orchestration_api || '—' }}
+                    </div>
+                  </div>
+                  <div v-if="activeRecipe.pd_artifacts.proxy_interface_doc_url || (activeRecipe.pd_artifacts.proxy_interface_docs || []).length" class="deliv-layer-hosted">
+                    <div class="deliv-layer-head">
+                      <div class="deliv-layer-title">接口说明文档</div>
+                    </div>
+                    <div v-if="activeRecipe.pd_artifacts.proxy_interface_doc_url" style="font-size:12.5px; margin-bottom:8px;">
+                      <span class="muted">远程归档路径 / 文档链接：</span>
+                      <a :href="activeRecipe.pd_artifacts.proxy_interface_doc_url" target="_blank" class="mono" style="color:#2563eb; word-break:break-all;">{{ activeRecipe.pd_artifacts.proxy_interface_doc_url }}</a>
+                    </div>
+                    <div v-for="(att, ai) in (activeRecipe.pd_artifacts.proxy_interface_docs || [])" :key="'rpd-'+ai" style="display:flex; justify-content:space-between; align-items:center; padding:6px 10px; border:1px solid #e2e8f0; border-radius:6px; margin-bottom:6px; font-size:12px;">
+                      <span class="mono">{{ att.filename }} <span class="muted">({{ formatBytes(att.size_bytes) }})</span></span>
+                      <button type="button" class="btn btn-xs btn-outline" @click="downloadAttachment(att)">下载</button>
+                    </div>
+                  </div>
+                </template>
+                <template v-else>
+                  <div class="deliv-layer-external" v-if="activeRecipe.pd_artifacts">
+                    <div class="deliv-layer-head">
+                      <div class="deliv-layer-title">容器镜像</div>
+                    </div>
+                    <div style="font-size:12.5px;">
+                      <span class="muted">镜像归档地址</span>
+                      <div class="mono" style="word-break:break-all; margin-top:3px;">{{ activeRecipe.pd_artifacts.proxy_image || '—' }}</div>
+                    </div>
+                  </div>
+                  <div class="deliv-layer-hosted">
+                    <div class="deliv-layer-head">
+                      <div class="deliv-layer-title">服务启动与路由配置</div>
+                    </div>
+                    <div v-if="!activeRecipeGroupedSections.proxy.length" class="muted" style="font-size:12px;">暂无 Proxy 启动脚本</div>
+                    <div v-for="sec in activeRecipeGroupedSections.proxy" :key="sec.key" style="margin-bottom:10px;">
+                      <div class="code-wrap">
+                        <div class="code-header">
+                          <span class="mono">{{ sec.filename }} · {{ sec.title }}</span>
+                          <button type="button" class="btn btn-xs btn-primary" @click="copyText(sec.content)">📋 复制代码</button>
+                        </div>
+                        <pre class="code-pre">{{ sec.content }}</pre>
+                      </div>
+                    </div>
+                  </div>
+                </template>
+              </div>
+
+              <!-- KV Pool (Memcache) Tab -->
+              <div v-if="isActiveRecipeMemcache && recipeRoleTab === 'kv_pool'">
+                <div class="deliv-layer-hosted">
+                  <div class="deliv-layer-head">
+                    <div class="deliv-layer-title">KV池化（Memcache）启动配置</div>
+                  </div>
+                  <div v-if="!activeRecipeGroupedSections.kv_pool.length" class="muted" style="font-size:12px;">暂无独立 KV 池化启动脚本（相关环境变量已合入全局配置）</div>
+                  <div v-for="sec in activeRecipeGroupedSections.kv_pool" :key="sec.key" style="margin-bottom:10px;">
+                    <div class="code-wrap">
+                      <div class="code-header">
+                        <span class="mono">{{ sec.filename }} · {{ sec.title }}</span>
+                        <button type="button" class="btn btn-xs btn-primary" @click="copyText(sec.content)">📋 复制代码</button>
+                      </div>
+                      <pre class="code-pre">{{ sec.content }}</pre>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Colocated Tab -->
+              <div v-if="!isActiveRecipePDDisagg && recipeRoleTab === 'colocated'">
+                <div class="deliv-layer-external">
+                  <div class="deliv-layer-head">
+                    <div class="deliv-layer-title">镜像和模型权重</div>
+                  </div>
+                  <div class="grid-2" style="font-size:12.5px;">
+                    <div><span class="muted">镜像归档地址</span><div class="mono" style="word-break:break-all; margin-top:3px;">{{ activeRecipe.image_uri || '—' }}</div></div>
+                    <div><span class="muted">模型权重制品</span><div class="mono" style="word-break:break-all; margin-top:3px;">{{ activeRecipe.model_variant }} · {{ activeRecipe.quantization }} / KV:{{ activeRecipe.kv_cache_dtype }}</div></div>
+                  </div>
+                </div>
+                <div class="deliv-layer-hosted">
+                  <div class="deliv-layer-head">
+                    <div class="deliv-layer-title">服务启动配置</div>
+                  </div>
+                  <div v-if="!activeRecipeGroupedSections.colocated.length" class="muted" style="font-size:12px;">暂无推理服务启动脚本</div>
+                  <div v-for="sec in activeRecipeGroupedSections.colocated" :key="sec.key" style="margin-bottom:10px;">
+                    <div class="code-wrap">
+                      <div class="code-header">
+                        <span class="mono">{{ sec.filename }} · {{ sec.title }}</span>
+                        <button type="button" class="btn btn-xs btn-primary" @click="copyText(sec.content)">📋 复制代码</button>
+                      </div>
+                      <pre class="code-pre">{{ sec.content }}</pre>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Host Env & Cluster Config Tab -->
+              <div v-if="recipeRoleTab === 'host_env'">
+                <div v-if="activeRecipe.risk_warnings && activeRecipe.risk_warnings.length" class="alert alert-warn" style="margin-bottom:12px; padding:9px 12px; font-size:12px;">
+                  <b>⚠️ 高危约束与注意事项：</b>
+                  <ul style="margin:4px 0 0; padding-left:18px;">
+                    <li v-for="(rw, ri) in activeRecipe.risk_warnings" :key="ri">{{ rw }}</li>
+                  </ul>
+                </div>
+                <div v-if="hasHostRequirements(activeRecipe.host_requirements)" class="deliv-layer-external" style="margin-bottom:12px;">
+                  <div class="deliv-layer-head">
+                    <div class="deliv-layer-title">宿主机基础软件包（Ascend HDK · NPU 驱动与固件）</div>
+                  </div>
+                  <div class="grid-2" style="font-size:12.5px; gap:10px;">
+                    <div><span class="muted">HDK / NPU 驱动与固件版本</span><div class="mono" style="margin-top:2px;">{{ activeRecipe.host_requirements.npu_driver_hdk || '—' }}</div></div>
+                    <div><span class="muted">归档路径</span><div class="mono" style="margin-top:2px; word-break:break-all;">{{ activeRecipe.host_requirements.npu_driver_hdk_uri || '—' }}</div></div>
+                  </div>
+                </div>
+                <div class="deliv-layer-hosted">
+                  <div class="deliv-layer-head">
+                    <div class="deliv-layer-title">全局部署配置（环境变量 / 网络 / 预检补丁）</div>
+                  </div>
+                  <div v-if="!activeRecipeGroupedSections.global_config.length" class="muted" style="font-size:12px;">暂无全局配置文件</div>
+                  <div v-for="sec in activeRecipeGroupedSections.global_config" :key="sec.key" style="margin-bottom:10px;">
+                    <div class="code-wrap">
+                      <div class="code-header">
+                        <span class="mono">{{ sec.filename }} · {{ sec.title }}</span>
+                        <button type="button" class="btn btn-xs btn-primary" @click="copyText(sec.content)">📋 复制代码</button>
+                      </div>
+                      <pre class="code-pre">{{ sec.content }}</pre>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Verify & Manuals Tab -->
+              <div v-if="recipeRoleTab === 'verify_docs'">
+                <div v-if="activeRecipe.manual_doc_url || (activeRecipe.manual_attachments || []).length" class="deliv-layer-hosted" style="margin-bottom:12px;">
+                  <div class="deliv-layer-head">
+                    <div class="deliv-layer-title">部署与验证指导手册</div>
+                  </div>
+                  <div v-if="activeRecipe.manual_doc_url" style="font-size:12.5px; margin-bottom:8px;">
+                    <span class="muted">外部文档链接：</span>
+                    <a :href="activeRecipe.manual_doc_url" target="_blank" class="mono" style="color:#2563eb; word-break:break-all;">{{ activeRecipe.manual_doc_url }}</a>
+                  </div>
+                  <div v-for="(att, ai) in (activeRecipe.manual_attachments || [])" :key="'rm-'+ai" style="display:flex; justify-content:space-between; align-items:center; padding:6px 10px; border:1px solid #e2e8f0; border-radius:6px; margin-bottom:6px; font-size:12px;">
+                    <span class="mono">{{ att.filename }} <span class="muted">({{ formatBytes(att.size_bytes) }})</span></span>
+                    <button type="button" class="btn btn-xs btn-outline" @click="downloadAttachment(att)">下载</button>
+                  </div>
+                </div>
+
+                <div class="deliv-layer-hosted" style="margin-bottom:12px;">
+                  <div class="deliv-layer-head">
+                    <div class="deliv-layer-title">性能 / 精度测试脚本与测试用例附件</div>
+                  </div>
+                  <div v-if="!(activeRecipe.verify_attachments || []).length" class="muted" style="font-size:12px;">暂无测试附件</div>
+                  <div v-for="(att, ai) in (activeRecipe.verify_attachments || [])" :key="'rv-'+ai" style="display:flex; justify-content:space-between; align-items:center; padding:6px 10px; border:1px solid #e2e8f0; border-radius:6px; margin-bottom:6px; font-size:12px;">
+                    <span>
+                      <span class="badge badge-blue" style="margin-right:6px;">{{ att.category || '测试脚本' }}</span>
+                      <span class="mono">{{ att.filename }}</span>
+                      <span class="muted" style="margin-left:6px;">({{ formatBytes(att.size_bytes) }})</span>
+                    </span>
+                    <button type="button" class="btn btn-xs btn-outline" @click="downloadAttachment(att)">下载</button>
+                  </div>
+                </div>
+
+                <div v-if="activeRecipeGroupedSections.global_verify.length" class="deliv-layer-hosted">
+                  <div class="deliv-layer-head">
+                    <div class="deliv-layer-title">内置验收脚本</div>
+                  </div>
+                  <div v-for="sec in activeRecipeGroupedSections.global_verify" :key="sec.key" style="margin-bottom:10px;">
+                    <div class="code-wrap">
+                      <div class="code-header">
+                        <span class="mono">{{ sec.filename }} · {{ sec.title }}</span>
+                        <button type="button" class="btn btn-xs btn-primary" @click="copyText(sec.content)">📋 复制代码</button>
+                      </div>
+                      <pre class="code-pre">{{ sec.content }}</pre>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== VIEW 2: SCENARIO BASELINES ==================== -->
+      <section v-if="activeView === 'baselines'">
+        <!-- Baseline KPI Overview -->
+        <div class="summary-grid" style="grid-template-columns: repeat(3, minmax(0, 1fr));">
+          <div class="kpi-card">
+            <div class="kpi-label">场景基线总数</div>
+            <div class="kpi-value">{{ baselineKpiStats.total }}</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">已发布</div>
+            <div class="kpi-value" style="color:var(--success);">{{ baselineKpiStats.pubTotal }}</div>
+            <div class="kpi-sub">商用验证 <b>{{ baselineKpiStats.pubProd }}</b> · POC验证 <b>{{ baselineKpiStats.pubPoc }}</b></div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">未发布</div>
+            <div class="kpi-value" style="color:var(--warning);">{{ baselineKpiStats.unpubTotal }}</div>
+            <div class="kpi-sub">商用验证 <b>{{ baselineKpiStats.unpubProd }}</b> · POC验证 <b>{{ baselineKpiStats.unpubPoc }}</b> · 调优中 <b>{{ baselineKpiStats.unpubDraft }}</b></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="filter-bar">
+            <input class="form-control" v-model="blFilter.keyword" placeholder="搜索编号/标题/模型/场景..." @input="loadBaselines" />
+            <select class="form-control" v-model="blFilter.model_id" @change="loadBaselines">
+              <option value="">全部模型</option>
+              <option v-for="m in models" :key="m.id" :value="m.id">{{ m.name }}</option>
+            </select>
+            <select class="form-control" v-model="blFilter.chip_model" @change="loadBaselines">
+              <option value="">全部设备</option>
+              <option v-for="h in hardwareList" :key="h.id" :value="h.chip_model">{{ h.card_name }} ({{ h.chip_model }})</option>
+            </select>
+            <select class="form-control" v-model="blFilter.maturity" @change="loadBaselines">
+              <option value="">全部成熟度</option>
+              <option value="Verified-Prod">商用验证</option>
+              <option value="Verified-Lab">POC验证</option>
+              <option value="Draft">调优中</option>
+            </select>
+            <select class="form-control" v-model="blFilter.publish_status" @change="loadBaselines">
+              <option value="">全部发布状态</option>
+              <option value="published">已发布</option>
+              <option value="unpublished">未发布</option>
+            </select>
+            <select class="form-control" v-model="blFilter.reuse_scope" @change="loadBaselines">
+              <option value="">全部复用范围</option>
+              <option value="general">通用可复用</option>
+              <option value="customer_specific">客户定制</option>
+            </select>
+            <button class="btn btn-sm btn-primary" @click="openNewBaselineModal">+ 新建场景基线</button>
+          </div>
+
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>基线名称</th>
+                  <th>模型</th>
+                  <th>设备与规模</th>
+                  <th>负载 (In/Out/C)</th>
+                  <th>SLA要求</th>
+                  <th>达成的SLA</th>
+                  <th>成熟度</th>
+                  <th>发布状态</th>
+                  <th>更新时间</th>
+                  <th>操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-if="sortedBaselines.length === 0">
+                  <td colspan="10" style="text-align:center; padding:28px;" class="muted">暂无匹配的场景基线</td>
+                </tr>
+                <tr v-for="b in sortedBaselines" :key="b.id">
+                  <td>
+                    <a href="javascript:void(0)" class="mono" style="font-size:12px; color:#2563eb; font-weight:600;" @click="openBaselineDetail(b.id)">{{ b.code }}</a>
+                    <div v-if="b.reuse_scope === 'customer_specific' || b.customer_name" style="margin-top:3px; display:flex; gap:4px; flex-wrap:wrap;">
+                      <span v-if="b.reuse_scope === 'customer_specific'" class="badge badge-amber" style="font-size:10.5px;">客户定制</span>
+                      <span v-if="b.customer_name" class="badge badge-gray" style="font-size:10.5px;">{{ b.customer_name }}</span>
+                    </div>
+                    <div v-if="b.parent_baseline_code" class="muted" style="font-size:11.5px; margin-top:2px;">
+                      ↳ 派生自 <span class="mono">{{ b.parent_baseline_code }}</span>
+                    </div>
+                  </td>
+                  <td>
+                    <div><b>{{ b.model_name }}</b></div>
+                  </td>
+                  <td>
+                    <div><b>{{ b.card_name || b.chip_model }}</b></div>
+                    <div class="muted">{{ b.node_count }}节点 × {{ b.npus_per_node }}卡 = {{ b.total_npus }}卡</div>
+                  </td>
+                  <td class="mono" style="font-size:12px;">
+                    {{ b.input_len_avg }} / {{ b.output_len_avg }}<br/>
+                    <span class="muted">C={{ b.concurrency }}</span>
+                  </td>
+                  <td class="mono" style="font-size:12px;">
+                    <template v-if="b.target_ttft_ms > 0 || b.target_tpot_ms > 0">
+                      <div v-if="b.target_ttft_ms > 0">TTFT ≤ <b>{{ b.target_ttft_ms }}ms</b></div>
+                      <div v-if="b.target_tpot_ms > 0">TPOT ≤ <b>{{ b.target_tpot_ms }}ms</b></div>
+                    </template>
+                    <span v-else class="muted">—</span>
+                  </td>
+                  <td class="mono" style="font-size:12px;">
+                    <template v-if="b.ttft_p90_ms > 0 || b.tpot_p90_ms > 0">
+                      <div v-if="b.ttft_p90_ms > 0">TTFT: <b>{{ b.ttft_p90_ms }}ms</b></div>
+                      <div v-if="b.tpot_p90_ms > 0">TPOT: <b>{{ b.tpot_p90_ms }}ms</b></div>
+                    </template>
+                    <span v-else class="muted">—</span>
+                  </td>
+                  <td>
+                    <span class="badge" :class="b.maturity==='Verified-Prod'?'badge-green':(b.maturity==='Verified-Lab'?'badge-blue':'badge-amber')">{{ maturityLabel(b.maturity) }}</span>
+                  </td>
+                  <td>
+                    <span class="badge" :class="b.publish_status==='published'?'badge-green':'badge-gray'">{{ publishStatusLabel(b.publish_status) }}</span>
+                  </td>
+                  <td class="mono muted" style="font-size:12px; white-space:nowrap;">{{ formatDate(b.updated_at) }}</td>
+                  <td>
+                    <div style="display:flex; gap:4px; white-space:nowrap;">
+                      <button class="btn btn-xs btn-primary" @click="openBaselineDetail(b.id)">查看</button>
+                      <button class="btn btn-xs btn-outline" @click="openEditBaselineModal(b.id)">编辑</button>
+                      <button class="btn btn-xs btn-danger" @click="deleteBaseline(b)">删除</button>
+                    </div>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== VIEW 3: MODEL REGISTRY (2-LEVEL CLASSIFICATION + 2-LEVEL ASSETS) ==================== -->
+      <section v-if="activeView === 'models'">
+        <model-registry-module
+          :initial-page="modelRegistryPage"
+          :nav-token="modelRegistryNavToken"
+          :baselines="baselines"
+          :hardware-list="hardwareList"
+          @notify="showToast"
+          @page-change="modelRegistryPage = $event"
+          @recommend-model="jumpRecommendByName"
+        ></model-registry-module>
+      </section>
+
+      <!-- ==================== VIEW 4: HARDWARE REGISTRY ==================== -->
+      <section v-if="activeView === 'hardware'">
+        <hardware-registry-module
+          :hardware-list="hardwareList"
+          :baselines="baselines"
+          :open-create-token="hwCreateToken"
+          @notify="showToast"
+          @reload="refreshAll"
+          @recommend-chip="jumpRecommendByChip"
+        ></hardware-registry-module>
+      </section>
+    </div>
+  </main>
+
+  <!-- ==================== MODAL: BASELINE DETAIL (3-STEP READ-ONLY WORKBENCH) ==================== -->
+  <div v-if="detailBaseline" class="modal-backdrop" @click.self="detailBaseline = null">
+    <div class="modal bl-modal-wide">
+      <!-- Header -->
+      <div class="modal-header" style="align-items:center;">
+        <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+          <h3 style="margin:0;">查看场景基线</h3>
+          <span class="badge badge-blue mono">{{ detailBaseline.code }}</span>
+          <span class="badge" :class="detailBaseline.maturity==='Verified-Prod'?'badge-green':(detailBaseline.maturity==='Verified-Lab'?'badge-blue':'badge-amber')">{{ maturityLabel(detailBaseline.maturity) }}</span>
+          <span class="badge" :class="detailBaseline.publish_status==='published'?'badge-green':'badge-gray'">{{ publishStatusLabel(detailBaseline.publish_status) }}</span>
+        </div>
+        <button type="button" class="btn btn-sm btn-outline" @click="detailBaseline = null">关闭</button>
+      </div>
+
+      <!-- 3-Step Horizontal Stepper -->
+      <div class="bl-stepper">
+        <button type="button" class="bl-step-item" :class="{ active: detailStep === 1, done: detailStep > 1 }" @click="detailStep = 1">
+          <span class="bl-step-num">{{ detailStep > 1 ? '✓' : '1' }}</span>
+          <div>
+            <div class="bl-step-title">场景与资源画像</div>
+            <div class="bl-step-sub">基础信息、负载特征、SLA 与硬件</div>
+          </div>
+        </button>
+        <button type="button" class="bl-step-item" :class="{ active: detailStep === 2, done: detailStep > 2 }" @click="detailStep = 2">
+          <span class="bl-step-num">{{ detailStep > 2 ? '✓' : '2' }}</span>
+          <div>
+            <div class="bl-step-title">部署架构与实测指标</div>
+            <div class="bl-step-sub">部署模式、并行策略与实测 SLA</div>
+          </div>
+        </button>
+        <button type="button" class="bl-step-item" :class="{ active: detailStep === 3 }" @click="detailStep = 3">
+          <span class="bl-step-num">3</span>
+          <div>
+            <div class="bl-step-title">交付件</div>
+            <div class="bl-step-sub">外链制品与可渲染配置脚本</div>
+          </div>
+        </button>
+      </div>
+
+      <div class="modal-body">
+        <!-- ========== STEP 1: 场景与资源画像 ========== -->
+        <div v-show="detailStep === 1">
+          <div class="bl-section">
+            <h4>基础信息</h4>
+            <div v-if="detailBaseline.optimization_diff" class="alert alert-success" style="margin-bottom:12px;">
+              <b>二次优化变更说明（相对父基线 {{ detailBaseline.parent_baseline_code }}）：</b> {{ detailBaseline.optimization_diff }}
+            </div>
+            <div class="grid-3" style="margin-bottom:12px;">
+              <div class="bl-ro-field">
+                <div class="bl-ro-label">场景名</div>
+                <div class="bl-ro-val mono">{{ detailBaseline.code }}</div>
+              </div>
+              <div class="bl-ro-field" style="grid-column: span 2;">
+                <div class="bl-ro-label">场景描述</div>
+                <div class="bl-ro-val">{{ detailBaseline.title || '—' }}</div>
+              </div>
+            </div>
+            <div class="grid-3">
+              <div class="bl-ro-field">
+                <div class="bl-ro-label">基线成熟度</div>
+                <div class="bl-ro-val">
+                  <span class="badge" :class="detailBaseline.maturity==='Verified-Prod'?'badge-green':(detailBaseline.maturity==='Verified-Lab'?'badge-blue':'badge-amber')">{{ maturityLabel(detailBaseline.maturity) }}</span>
+                </div>
+              </div>
+              <div class="bl-ro-field">
+                <div class="bl-ro-label">复用范围</div>
+                <div class="bl-ro-val">
+                  <span class="badge" :class="detailBaseline.reuse_scope==='customer_specific'?'badge-amber':'badge-green'">{{ reuseScopeLabel(detailBaseline.reuse_scope) }}</span>
+                </div>
+              </div>
+              <div class="bl-ro-field">
+                <div class="bl-ro-label">发布状态</div>
+                <div class="bl-ro-val">
+                  <span class="badge" :class="detailBaseline.publish_status==='published'?'badge-green':'badge-gray'">{{ publishStatusLabel(detailBaseline.publish_status) }}</span>
+                </div>
+              </div>
+            </div>
+            <div class="grid-3" style="margin-top:12px;">
+              <div class="bl-ro-field">
+                <div class="bl-ro-label">客户信息</div>
+                <div class="bl-ro-val">{{ detailBaseline.customer_name || '其它' }}</div>
+              </div>
+              <div class="bl-ro-field">
+                <div class="bl-ro-label">接口人</div>
+                <div class="bl-ro-val">{{ detailBaseline.owner_fde || '—' }}</div>
+              </div>
+            </div>
+            <div v-if="detailBaseline.reuse_scope === 'customer_specific'" class="alert alert-amber" style="margin-top:12px; margin-bottom:0;">
+              <div><b>受限交付件：</b>{{ ((detailPractice.restricted_items || []).map(restrictedItemLabel).join('、')) || '未勾选' }}</div>
+              <div v-if="detailPractice.replacement_guide" style="margin-top:4px;"><b>通用化替代指引：</b>{{ detailPractice.replacement_guide }}</div>
+            </div>
+            <div v-if="detailBaseline.summary" class="bl-ro-field" style="margin-top:12px;">
+              <div class="bl-ro-label">摘要说明</div>
+              <div class="bl-ro-val">{{ detailBaseline.summary }}</div>
+            </div>
+          </div>
+
+          <div class="bl-section">
+            <h4>模型与硬件资源</h4>
+            <div class="bl-model-hw-grid">
+              <div class="bl-ro-field">
+                <div class="bl-ro-label">使用模型</div>
+                <div class="bl-ro-val"><b>{{ detailBaseline.model_name || '—' }}</b></div>
+              </div>
+              <div class="bl-ro-field">
+                <div class="bl-ro-label">设备型号</div>
+                <div class="bl-ro-val"><b>{{ detailBaseline.card_name || detailBaseline.chip_model || '—' }}</b></div>
+              </div>
+              <div class="bl-ro-field">
+                <div class="bl-ro-label">节点数</div>
+                <div class="bl-ro-val mono">{{ detailBaseline.node_count }}</div>
+              </div>
+              <div class="bl-ro-field">
+                <div class="bl-ro-label">单节点卡数</div>
+                <div class="bl-ro-val mono">{{ detailBaseline.npus_per_node }}</div>
+              </div>
+            </div>
+            <div class="muted" style="font-size:12px; margin-top:8px;">
+              共 <b class="mono">{{ detailBaseline.total_npus }}</b> 卡 · 交付形态：<b>{{ deployFormLabel(detailBaseline) }}</b>
+              <span v-if="detailBaseline.interconnect"> · 互联：<span class="mono">{{ detailBaseline.interconnect }}</span></span>
+            </div>
+          </div>
+
+          <div class="bl-section" style="margin-bottom:0;">
+            <h4>推理负载特征与 SLA 目标要求</h4>
+            <div class="grid-4">
+              <div class="bl-ro-field">
+                <div class="bl-ro-label">输入序列长度</div>
+                <div class="bl-ro-val mono">{{ detailBaseline.input_len_avg }}</div>
+              </div>
+              <div class="bl-ro-field">
+                <div class="bl-ro-label">输出序列长度</div>
+                <div class="bl-ro-val mono">{{ detailBaseline.output_len_avg }}</div>
+              </div>
+              <div class="bl-ro-field">
+                <div class="bl-ro-label">目标并发数</div>
+                <div class="bl-ro-val mono">{{ detailBaseline.concurrency }}</div>
+              </div>
+              <div class="bl-ro-field">
+                <div class="bl-ro-label">前缀缓存命中率</div>
+                <div class="bl-ro-val mono">{{ ((detailBaseline.prefix_cache_hit_ratio || 0) * 100).toFixed(0) }}%</div>
+              </div>
+            </div>
+
+            <hr class="bl-divider" />
+
+            <div class="bl-subtitle" style="margin-bottom:10px;">
+              <span>SLA 目标要求</span>
+            </div>
+            <div class="grid-2">
+              <div class="bl-ro-field">
+                <div class="bl-ro-label">目标 TTFT (ms)</div>
+                <div class="bl-ro-val mono">{{ detailBaseline.target_ttft_ms > 0 ? ('≤ ' + detailBaseline.target_ttft_ms + ' ms') : '—' }}</div>
+              </div>
+              <div class="bl-ro-field">
+                <div class="bl-ro-label">目标 TPOT (ms)</div>
+                <div class="bl-ro-val mono">{{ detailBaseline.target_tpot_ms > 0 ? ('≤ ' + detailBaseline.target_tpot_ms + ' ms') : '—' }}</div>
+              </div>
+              <div v-for="(m, idx) in (detailBaselineProfile.sla_requirements_custom || [])" :key="'det-req-'+idx" class="bl-ro-field">
+                <div class="bl-ro-label">{{ m.name }}<span v-if="m.unit"> ({{ m.unit }})</span></div>
+                <div class="bl-ro-val mono">{{ m.target || '—' }}</div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- ========== STEP 2: 部署架构与实测指标 ========== -->
+        <div v-show="detailStep === 2">
+          <div class="bl-section">
+            <h4>部署模式与推理框架</h4>
+            <div class="grid-3" style="margin-bottom:12px;">
+              <div class="bl-ro-field">
+                <div class="bl-ro-label">部署模式</div>
+                <div class="bl-ro-val"><b>{{ deployModeLabel(detailBaseline.deploy_mode) }}</b></div>
+              </div>
+              <div class="bl-ro-field">
+                <div class="bl-ro-label">推理框架</div>
+                <div class="bl-ro-val"><b>{{ detailNormEngine }}</b></div>
+              </div>
+              <div class="bl-ro-field">
+                <div class="bl-ro-label">框架版本</div>
+                <div class="bl-ro-val mono">{{ detailBaseline.engine_version || '—' }}</div>
+              </div>
+            </div>
+            <div class="grid-2">
+              <div class="bl-ro-field">
+                <div class="bl-ro-label">精度策略</div>
+                <div class="bl-ro-val mono">{{ detailBaseline.quantization || '—' }}</div>
+              </div>
+              <div class="bl-ro-field">
+                <div class="bl-ro-label">拓扑摘要</div>
+                <div class="bl-ro-val mono">{{ detailBaseline.topology_summary || '—' }}</div>
+              </div>
+            </div>
+          </div>
+
+          <div class="bl-section">
+            <h4>并行策略配置</h4>
+            <div v-if="!detailParallelRoles.length" class="muted" style="font-size:12.5px;">暂无详细并行策略配置</div>
+            <div v-else class="role-grid">
+              <div v-for="r in detailParallelRoles" :key="r.label" class="role-card">
+                <div class="role-card-title">
+                  <span>{{ r.label }}</span>
+                  <span class="mono muted">{{ r.cfg.nodes }}N / {{ r.cfg.npus }}C</span>
+                </div>
+                <div class="mono" style="font-size:12.5px;">
+                  TP={{ r.cfg.tp }} · DP={{ r.cfg.dp }}<span v-if="r.cfg.pp"> · PP={{ r.cfg.pp }}</span> · EP={{ r.cfg.ep }}<span v-if="r.cfg.pcp"> · PCP={{ r.cfg.pcp }}</span>
+                </div>
+                <div class="muted" style="margin-top:4px; font-size:12px;">max_seqs={{ r.cfg.max_num_seqs }} · max_len={{ r.cfg.max_model_len }}</div>
+                <div v-if="r.cfg.moe_backend" class="muted" style="font-size:12px;">MoE: <span class="mono">{{ r.cfg.moe_backend }}</span></div>
+                <div v-if="r.cfg.enable_spec_decode" class="muted" style="font-size:12px;">投机解码: ON ({{ r.cfg.spec_tokens }} tokens)</div>
+              </div>
+            </div>
+          </div>
+
+          <div class="bl-section" style="margin-bottom:0;">
+            <h4>实测 SLA 指标</h4>
+            <div class="grid-3">
+              <div class="bl-ro-field">
+                <div class="bl-ro-label">实测 TTFT P90 (ms)</div>
+                <div class="bl-ro-val mono">
+                  <span :class="(detailBaseline.target_ttft_ms > 0 && detailBaseline.ttft_p90_ms > detailBaseline.target_ttft_ms) ? 'sla-verdict-fail' : 'sla-verdict-pass'">
+                    {{ detailBaseline.ttft_p90_ms > 0 ? (detailBaseline.ttft_p90_ms + ' ms') : '—' }}
+                  </span>
+                  <span v-if="detailBaseline.target_ttft_ms > 0" class="muted" style="font-size:11px;">(目标 ≤ {{ detailBaseline.target_ttft_ms }})</span>
+                </div>
+              </div>
+              <div class="bl-ro-field">
+                <div class="bl-ro-label">实测 TPOT P90 (ms)</div>
+                <div class="bl-ro-val mono">
+                  <span :class="(detailBaseline.target_tpot_ms > 0 && detailBaseline.tpot_p90_ms > detailBaseline.target_tpot_ms) ? 'sla-verdict-fail' : 'sla-verdict-pass'">
+                    {{ detailBaseline.tpot_p90_ms > 0 ? (detailBaseline.tpot_p90_ms + ' ms') : '—' }}
+                  </span>
+                  <span v-if="detailBaseline.target_tpot_ms > 0" class="muted" style="font-size:11px;">(目标 ≤ {{ detailBaseline.target_tpot_ms }})</span>
+                </div>
+              </div>
+              <div class="bl-ro-field">
+                <div class="bl-ro-label">吞吐 (总 / 单卡)</div>
+                <div class="bl-ro-val mono">
+                  {{ detailBaseline.total_throughput_tps > 0 ? (detailBaseline.total_throughput_tps + ' tok/s') : '—' }}
+                  <span v-if="detailBaseline.throughput_per_npu_tps > 0" class="muted" style="font-size:11px;">({{ detailBaseline.throughput_per_npu_tps }} / NPU)</span>
+                </div>
+              </div>
+              <div v-for="(m, idx) in (detailBaselineProfile.sla_results_custom || [])" :key="'det-res-'+idx" class="bl-ro-field">
+                <div class="bl-ro-label">{{ m.name }}<span v-if="m.unit"> ({{ m.unit }})</span></div>
+                <div class="bl-ro-val mono">{{ m.measured || '—' }}</div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- ========== STEP 3: 交付件 ========== -->
+        <div v-show="detailStep === 3">
+          <div class="deliv-role-tabs">
+            <button
+              v-for="tab in detailRoleTabs"
+              :key="tab.key"
+              type="button"
+              class="deliv-role-tab"
+              :class="{ active: detailDeliverableTab === tab.key }"
+              @click="detailDeliverableTab = tab.key"
+            >
+              <span>{{ tab.label }}</span>
+              <span class="dot" :class="{ filled: tab.filled }"></span>
+            </button>
+          </div>
+
+          <!-- Prefill (P) -->
+          <div v-if="detailDeliverableTab === 'prefill'" class="deliv-panel">
+            <div class="deliv-layer-external">
+              <div class="deliv-layer-head">
+                <div class="deliv-layer-title">1. 镜像与模型权重归档地址</div>
+              </div>
+              <div class="grid-2">
+                <div class="bl-ro-field">
+                  <div class="bl-ro-label">镜像归档地址</div>
+                  <div class="bl-ro-val mono">{{ (detailPDArtifacts && detailPDArtifacts.prefill_image) || detailPractice.prefill_image || detailBaseline.image_uri || '—' }}</div>
+                </div>
+                <div class="bl-ro-field">
+                  <div class="bl-ro-label">模型权重制品</div>
+                  <div class="bl-ro-val mono">{{ (detailPDArtifacts && detailPDArtifacts.prefill_weight_uri) || detailPractice.prefill_weight_uri || detailBaseline.weight_uri || '—' }}</div>
+                </div>
+              </div>
+            </div>
+
+            <div v-if="detailPractice.prefill_docker_args" class="deliv-layer-hosted" style="margin-bottom:12px;">
+              <div class="deliv-layer-head">
+                <div class="deliv-layer-title">2. 运行镜像脚本（docker run）</div>
+              </div>
+              <div class="code-wrap">
+                <div class="code-header">
+                  <span class="mono">docker run (Prefill)</span>
+                  <button type="button" class="btn btn-xs btn-primary" @click="copyText(detailPractice.prefill_docker_args)">📋 复制代码</button>
+                </div>
+                <pre class="code-pre">{{ detailPractice.prefill_docker_args }}</pre>
+              </div>
+            </div>
+
+            <div class="deliv-layer-hosted">
+              <div class="deliv-layer-head">
+                <div class="deliv-layer-title">3. 服务启动脚本 <span class="muted" style="font-weight:400; font-size:11.5px;">（{{ detailBaseline.engine_name || 'vLLM' }}）</span></div>
+              </div>
+              <div v-if="!detailDeliverablesByRole.prefill.length" class="muted" style="font-size:12px;">暂无 Prefill 启动配置</div>
+              <div v-for="d in detailDeliverablesByRole.prefill" :key="d.id" style="margin-bottom:10px;">
+                <div class="code-wrap">
+                  <div class="code-header">
+                    <span class="mono">{{ d.filename }} · {{ d.title }}</span>
+                    <button type="button" class="btn btn-xs btn-primary" @click="copyText(d.content)">📋 复制代码</button>
+                  </div>
+                  <pre class="code-pre">{{ d.content }}</pre>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Decode (D) -->
+          <div v-if="detailDeliverableTab === 'decode'" class="deliv-panel">
+            <div class="deliv-layer-external">
+              <div class="deliv-layer-head">
+                <div class="deliv-layer-title">1. 镜像与模型权重归档地址</div>
+              </div>
+              <div class="grid-2">
+                <div class="bl-ro-field">
+                  <div class="bl-ro-label">镜像归档地址</div>
+                  <div class="bl-ro-val mono">{{ (detailPDArtifacts && detailPDArtifacts.decode_image) || detailPractice.decode_image || detailBaseline.image_uri || '—' }}</div>
+                </div>
+                <div class="bl-ro-field">
+                  <div class="bl-ro-label">模型权重制品</div>
+                  <div class="bl-ro-val mono">{{ (detailPDArtifacts && detailPDArtifacts.decode_weight_uri) || detailPractice.decode_weight_uri || detailBaseline.weight_uri || '—' }}</div>
+                </div>
+              </div>
+            </div>
+
+            <div v-if="detailPractice.decode_docker_args" class="deliv-layer-hosted" style="margin-bottom:12px;">
+              <div class="deliv-layer-head">
+                <div class="deliv-layer-title">2. 运行镜像脚本（docker run）</div>
+              </div>
+              <div class="code-wrap">
+                <div class="code-header">
+                  <span class="mono">docker run (Decode)</span>
+                  <button type="button" class="btn btn-xs btn-primary" @click="copyText(detailPractice.decode_docker_args)">📋 复制代码</button>
+                </div>
+                <pre class="code-pre">{{ detailPractice.decode_docker_args }}</pre>
+              </div>
+            </div>
+
+            <div class="deliv-layer-hosted">
+              <div class="deliv-layer-head">
+                <div class="deliv-layer-title">3. 服务启动脚本 <span class="muted" style="font-weight:400; font-size:11.5px;">（{{ detailBaseline.engine_name || 'vLLM' }}）</span></div>
+              </div>
+              <div v-if="!detailDeliverablesByRole.decode.length" class="muted" style="font-size:12px;">暂无 Decode 启动配置</div>
+              <div v-for="d in detailDeliverablesByRole.decode" :key="d.id" style="margin-bottom:10px;">
+                <div class="code-wrap">
+                  <div class="code-header">
+                    <span class="mono">{{ d.filename }} · {{ d.title }}</span>
+                    <button type="button" class="btn btn-xs btn-primary" @click="copyText(d.content)">📋 复制代码</button>
+                  </div>
+                  <pre class="code-pre">{{ d.content }}</pre>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Proxy -->
+          <div v-if="detailDeliverableTab === 'proxy'" class="deliv-panel">
+            <div class="deliv-layer-external">
+              <div class="deliv-layer-head">
+                <div class="deliv-layer-title">1. Proxy 交付方式与镜像归档</div>
+                <span class="badge" :class="detailPractice.proxy_mode === 'custom' ? 'badge-amber' : 'badge-green'">
+                  {{ detailPractice.proxy_mode === 'custom' ? '客户提供 Proxy' : '交付件自带 Proxy' }}
+                </span>
+              </div>
+              <div v-if="detailPractice.proxy_mode === 'custom'" style="font-size:12.5px;">
+                <div class="bl-ro-field">
+                  <div class="bl-ro-label">P/D 编排服务接口</div>
+                  <div class="bl-ro-val mono" style="color:#5b21b6; font-weight:600;">{{ detailPractice.proxy_orchestration_api || '—' }}</div>
+                </div>
+                <div v-if="detailPractice.proxy_interface_doc_url" class="bl-ro-field" style="margin-top:8px;">
+                  <div class="bl-ro-label">远程归档路径 / 文档链接</div>
+                  <div class="bl-ro-val mono"><a :href="detailPractice.proxy_interface_doc_url" target="_blank" style="color:#2563eb; word-break:break-all;">{{ detailPractice.proxy_interface_doc_url }}</a></div>
+                </div>
+                <div v-if="(detailPractice.proxy_interface_docs || []).length" style="margin-top:8px;">
+                  <div class="bl-ro-label" style="margin-bottom:4px;">接口说明文档附件</div>
+                  <div v-for="(att, ai) in detailPractice.proxy_interface_docs" :key="'dpd-'+ai" style="display:flex; justify-content:space-between; align-items:center; padding:6px 10px; border:1px solid #e2e8f0; border-radius:6px; margin-bottom:6px; font-size:12px;">
+                    <span class="mono">{{ att.filename }} <span class="muted">({{ formatBytes(att.size_bytes) }})</span></span>
+                    <button type="button" class="btn btn-xs btn-outline" @click="downloadAttachment(att)">下载</button>
+                  </div>
+                </div>
+              </div>
+              <div v-else class="bl-ro-field">
+                <div class="bl-ro-label">镜像归档地址</div>
+                <div class="bl-ro-val mono">{{ (detailPDArtifacts && detailPDArtifacts.proxy_image) || detailPractice.proxy_image || detailBaseline.image_uri || '—' }}</div>
+              </div>
+            </div>
+
+            <div v-if="detailPractice.proxy_mode !== 'custom' && detailPractice.proxy_docker_args" class="deliv-layer-hosted" style="margin-bottom:12px;">
+              <div class="deliv-layer-head">
+                <div class="deliv-layer-title">2. 运行镜像脚本（docker run）</div>
+              </div>
+              <div class="code-wrap">
+                <div class="code-header">
+                  <span class="mono">docker run (Proxy)</span>
+                  <button type="button" class="btn btn-xs btn-primary" @click="copyText(detailPractice.proxy_docker_args)">📋 复制代码</button>
+                </div>
+                <pre class="code-pre">{{ detailPractice.proxy_docker_args }}</pre>
+              </div>
+            </div>
+
+            <div v-if="detailPractice.proxy_mode !== 'custom'" class="deliv-layer-hosted">
+              <div class="deliv-layer-head">
+                <div class="deliv-layer-title">3. 服务启动与路由脚本</div>
+              </div>
+              <div v-if="!detailDeliverablesByRole.proxy.length" class="muted" style="font-size:12px;">暂无 Proxy 启动配置</div>
+              <div v-for="d in detailDeliverablesByRole.proxy" :key="d.id" style="margin-bottom:10px;">
+                <div class="code-wrap">
+                  <div class="code-header">
+                    <span class="mono">{{ d.filename }} · {{ d.title }}</span>
+                    <button type="button" class="btn btn-xs btn-primary" @click="copyText(d.content)">📋 复制代码</button>
+                  </div>
+                  <pre class="code-pre">{{ d.content }}</pre>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- KV池化 (Memcache) -->
+          <div v-if="detailDeliverableTab === 'kv_pool'" class="deliv-panel">
+            <div v-if="detailPractice.kv_pool_docker_args" class="deliv-layer-hosted" style="margin-bottom:12px;">
+              <div class="deliv-layer-head">
+                <div class="deliv-layer-title">docker run 挂载与运行脚本</div>
+              </div>
+              <div class="code-wrap">
+                <div class="code-header">
+                  <span class="mono">docker run (KV池化)</span>
+                  <button type="button" class="btn btn-xs btn-primary" @click="copyText(detailPractice.kv_pool_docker_args)">📋 复制代码</button>
+                </div>
+                <pre class="code-pre">{{ detailPractice.kv_pool_docker_args }}</pre>
+              </div>
+            </div>
+
+            <div class="deliv-layer-hosted">
+              <div class="deliv-layer-head">
+                <div class="deliv-layer-title">服务启动配置与附属文件</div>
+              </div>
+              <div v-if="!detailDeliverablesByRole.kv_pool.length" class="muted" style="font-size:12px;">暂无 KV 池化配置</div>
+              <div v-for="d in detailDeliverablesByRole.kv_pool" :key="d.id" style="margin-bottom:10px;">
+                <div class="code-wrap">
+                  <div class="code-header">
+                    <span class="mono">{{ d.filename }} · {{ d.title }}</span>
+                    <button type="button" class="btn btn-xs btn-primary" @click="copyText(d.content)">📋 复制代码</button>
+                  </div>
+                  <pre class="code-pre">{{ d.content }}</pre>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Colocated (合并服务) -->
+          <div v-if="detailDeliverableTab === 'colocated'" class="deliv-panel">
+            <div class="deliv-layer-external">
+              <div class="deliv-layer-head">
+                <div class="deliv-layer-title">1. 镜像与模型权重归档地址</div>
+              </div>
+              <div class="grid-2">
+                <div class="bl-ro-field">
+                  <div class="bl-ro-label">镜像归档地址</div>
+                  <div class="bl-ro-val mono">{{ detailPractice.colocated_image || detailBaseline.image_uri || '—' }}</div>
+                </div>
+                <div class="bl-ro-field">
+                  <div class="bl-ro-label">模型权重制品</div>
+                  <div class="bl-ro-val mono">{{ detailPractice.colocated_weight_uri || detailBaseline.weight_uri || '—' }}</div>
+                </div>
+              </div>
+            </div>
+
+            <div v-if="detailPractice.colocated_docker_args" class="deliv-layer-hosted" style="margin-bottom:12px;">
+              <div class="deliv-layer-head">
+                <div class="deliv-layer-title">2. 运行镜像脚本（docker run）</div>
+              </div>
+              <div class="code-wrap">
+                <div class="code-header">
+                  <span class="mono">docker run</span>
+                  <button type="button" class="btn btn-xs btn-primary" @click="copyText(detailPractice.colocated_docker_args)">📋 复制代码</button>
+                </div>
+                <pre class="code-pre">{{ detailPractice.colocated_docker_args }}</pre>
+              </div>
+            </div>
+
+            <div class="deliv-layer-hosted">
+              <div class="deliv-layer-head">
+                <div class="deliv-layer-title">3. 服务启动脚本 <span class="muted" style="font-weight:400; font-size:11.5px;">（{{ detailBaseline.engine_name || 'vLLM' }}）</span></div>
+              </div>
+              <div v-if="!detailDeliverablesByRole.colocated.length" class="muted" style="font-size:12px;">暂无服务启动配置</div>
+              <div v-for="d in detailDeliverablesByRole.colocated" :key="d.id" style="margin-bottom:10px;">
+                <div class="code-wrap">
+                  <div class="code-header">
+                    <span class="mono">{{ d.filename }} · {{ d.title }}</span>
+                    <button type="button" class="btn btn-xs btn-primary" @click="copyText(d.content)">📋 复制代码</button>
+                  </div>
+                  <pre class="code-pre">{{ d.content }}</pre>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Host Env & Cluster Config (宿主机与集群配置) -->
+          <div v-if="detailDeliverableTab === 'host_env'" class="deliv-panel">
+            <div v-if="detailPractice.risk_notes" class="alert alert-amber" style="margin-bottom:12px; white-space:pre-line;">
+              <b>⚠️ 高危部署约束与注意事项</b><br/>{{ detailPractice.risk_notes }}
+            </div>
+
+            <div v-if="hasHostRequirements(detailPractice.host_requirements)" class="deliv-layer-external" style="margin-bottom:12px;">
+              <div class="deliv-layer-head">
+                <div class="deliv-layer-title">宿主机基础软件包（Ascend HDK · NPU 驱动与固件）</div>
+              </div>
+              <div class="grid-2" style="gap:10px;">
+                <div class="bl-ro-field"><div class="bl-ro-label">HDK / NPU 驱动与固件版本</div><div class="bl-ro-val mono">{{ detailPractice.host_requirements.npu_driver_hdk || '—' }}</div></div>
+                <div class="bl-ro-field"><div class="bl-ro-label">归档路径</div><div class="bl-ro-val mono" style="word-break:break-all;">{{ detailPractice.host_requirements.npu_driver_hdk_uri || '—' }}</div></div>
+              </div>
+            </div>
+
+            <div class="deliv-layer-hosted">
+              <div class="deliv-layer-head">
+                <div class="deliv-layer-title">全局配置与环境脚本</div>
+              </div>
+              <div v-if="!detailDeliverablesByRole.global_config.length" class="muted" style="font-size:12px;">暂无全局配置脚本</div>
+              <div v-for="d in detailDeliverablesByRole.global_config" :key="d.id" style="margin-bottom:10px;">
+                <div class="code-wrap">
+                  <div class="code-header">
+                    <span class="mono">{{ d.filename }} · {{ d.title }}</span>
+                    <button type="button" class="btn btn-xs btn-primary" @click="copyText(d.content)">📋 复制代码</button>
+                  </div>
+                  <pre class="code-pre">{{ d.content }}</pre>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Verify & Manuals (验收测试与手册) -->
+          <div v-if="detailDeliverableTab === 'verify_docs'" class="deliv-panel">
+            <div v-if="detailPractice.manual_doc_url || (detailPractice.manual_attachments || []).length" class="deliv-layer-hosted" style="margin-bottom:12px;">
+              <div class="deliv-layer-head">
+                <div class="deliv-layer-title">部署与验证指导手册</div>
+              </div>
+              <div v-if="detailPractice.manual_doc_url" class="bl-ro-field" style="margin-bottom:8px;">
+                <div class="bl-ro-label">外部文档链接</div>
+                <div class="bl-ro-val mono"><a :href="detailPractice.manual_doc_url" target="_blank" style="color:#2563eb;">{{ detailPractice.manual_doc_url }}</a></div>
+              </div>
+              <div v-for="(att, ai) in (detailPractice.manual_attachments || [])" :key="'dm-'+ai" style="display:flex; justify-content:space-between; align-items:center; padding:6px 10px; border:1px solid #e2e8f0; border-radius:6px; margin-bottom:6px; font-size:12px;">
+                <span class="mono">{{ att.filename }} <span class="muted">({{ formatBytes(att.size_bytes) }})</span></span>
+                <button type="button" class="btn btn-xs btn-outline" @click="downloadAttachment(att)">下载</button>
+              </div>
+            </div>
+
+            <div class="deliv-layer-hosted" style="margin-bottom:12px;">
+              <div class="deliv-layer-head">
+                <div class="deliv-layer-title">性能 / 精度测试脚本与测试用例附件</div>
+              </div>
+              <div v-if="!(detailPractice.verify_attachments || []).length" class="muted" style="font-size:12px;">暂无测试附件</div>
+              <div v-for="(att, ai) in (detailPractice.verify_attachments || [])" :key="'dv-'+ai" style="display:flex; justify-content:space-between; align-items:center; padding:6px 10px; border:1px solid #e2e8f0; border-radius:6px; margin-bottom:6px; font-size:12px;">
+                <span>
+                  <span class="badge badge-blue" style="margin-right:6px;">{{ att.category || '测试脚本' }}</span>
+                  <span class="mono">{{ att.filename }}</span>
+                  <span class="muted" style="margin-left:6px;">({{ formatBytes(att.size_bytes) }})</span>
+                </span>
+                <button type="button" class="btn btn-xs btn-outline" @click="downloadAttachment(att)">下载</button>
+              </div>
+            </div>
+
+            <div v-if="detailDeliverablesByRole.global_verify.length" class="deliv-layer-hosted">
+              <div class="deliv-layer-head">
+                <div class="deliv-layer-title">内置验收脚本</div>
+              </div>
+              <div v-for="d in detailDeliverablesByRole.global_verify" :key="d.id" style="margin-bottom:10px;">
+                <div class="code-wrap">
+                  <div class="code-header">
+                    <span class="mono">{{ d.filename }} · {{ d.title }}</span>
+                    <button type="button" class="btn btn-xs btn-primary" @click="copyText(d.content)">📋 复制代码</button>
+                  </div>
+                  <pre class="code-pre">{{ d.content }}</pre>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Footer -->
+      <div class="modal-footer">
+        <div class="muted" style="font-size:12px;">
+          第 {{ detailStep }} / 3 步
+        </div>
+        <div style="display:flex; gap:8px; flex-wrap:wrap;">
+          <button v-if="detailStep > 1" type="button" class="btn btn-outline" @click="detailStep--">← 上一步</button>
+          <button v-if="detailStep < 3" type="button" class="btn btn-primary" @click="detailStep++">下一步 →</button>
+          <a class="btn btn-success" :href="'/api/v1/baselines/' + detailBaseline.id + '/bundle'">生成交付包</a>
+          <button type="button" class="btn btn-outline" @click="openEditBaselineModal(detailBaseline.id); detailBaseline=null;">✏️ 编辑</button>
+          <button type="button" class="btn btn-outline" @click="detailBaseline = null">关闭</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL: GAP & MATCH INSPECTION ==================== -->
+  <div v-if="gapInspectCandidate" class="modal-backdrop" @click.self="gapInspectCandidate = null">
+    <div class="modal" style="max-width:860px;">
+      <div class="modal-header">
+        <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+          <h3 style="margin:0;">🔍 匹配与差距分析</h3>
+          <span class="badge badge-blue mono">{{ gapInspectCandidate.baseline.code }}</span>
+          <span class="badge badge-gray">匹配分 {{ gapInspectCandidate.total_score }}</span>
+        </div>
+        <button class="btn btn-sm btn-outline" @click="gapInspectCandidate = null">关闭</button>
+      </div>
+      <div class="modal-body">
+        <div v-if="gapInspectCandidate.breakdown" class="rec-score-grid">
+          <div class="rec-score-item">
+            <div>模型 <b>{{ gapInspectCandidate.breakdown.model_score }}/30</b></div>
+            <div class="mini-bar-track"><div class="mini-bar-fill" :style="{width:(gapInspectCandidate.breakdown.model_score/30*100)+'%'}"></div></div>
+          </div>
+          <div class="rec-score-item">
+            <div>设备 <b>{{ gapInspectCandidate.breakdown.hardware_score }}/20</b></div>
+            <div class="mini-bar-track"><div class="mini-bar-fill" :style="{width:(gapInspectCandidate.breakdown.hardware_score/20*100)+'%'}"></div></div>
+          </div>
+          <div class="rec-score-item">
+            <div>规模 <b>{{ gapInspectCandidate.breakdown.scale_score }}/15</b></div>
+            <div class="mini-bar-track"><div class="mini-bar-fill" :style="{width:(gapInspectCandidate.breakdown.scale_score/15*100)+'%'}"></div></div>
+          </div>
+          <div class="rec-score-item">
+            <div>负载 <b>{{ gapInspectCandidate.breakdown.workload_score }}/15</b></div>
+            <div class="mini-bar-track"><div class="mini-bar-fill" :style="{width:(gapInspectCandidate.breakdown.workload_score/15*100)+'%'}"></div></div>
+          </div>
+          <div class="rec-score-item">
+            <div>SLA <b>{{ gapInspectCandidate.breakdown.sla_score }}/15</b></div>
+            <div class="mini-bar-track"><div class="mini-bar-fill" :style="{width:(gapInspectCandidate.breakdown.sla_score/15*100)+'%'}"></div></div>
+          </div>
+          <div class="rec-score-item">
+            <div>偏好 <b>{{ gapInspectCandidate.breakdown.pref_score }}/5</b></div>
+            <div class="mini-bar-track"><div class="mini-bar-fill" :style="{width:(gapInspectCandidate.breakdown.pref_score/5*100)+'%'}"></div></div>
+          </div>
+        </div>
+
+        <div v-if="gapInspectCandidate.gaps && gapInspectCandidate.gaps.length" style="margin-bottom:14px;">
+          <h4 style="margin:0 0 8px; font-size:13.5px;">维度差异明细（Gap Analysis）</h4>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>维度</th><th>风险</th><th>本次诉求</th><th>历史基线</th><th>影响与建议动作</th></tr></thead>
+              <tbody>
+                <tr v-for="(g, i) in gapInspectCandidate.gaps" :key="i">
+                  <td><b>{{ g.dimension }}</b></td>
+                  <td><span class="badge" :class="g.severity==='critical'?'badge-red':(g.severity==='warning'?'badge-amber':'badge-blue')">{{ g.severity }}</span></td>
+                  <td>{{ g.requested }}</td>
+                  <td>{{ g.baseline_val }}</td>
+                  <td><div>{{ g.impact }}</div><div style="color:#2563eb; font-size:12px; margin-top:2px;">→ {{ g.action }}</div></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+        <div v-else class="alert alert-success" style="margin-bottom:14px;">当前基线与目标场景无显著差异项。</div>
+
+        <div v-if="gapInspectCandidate.tuning_hints && gapInspectCandidate.tuning_hints.length" class="alert alert-info" style="margin-bottom:0;">
+          <b>💡 昇腾平台调优建议</b>
+          <ul style="margin:6px 0 0; padding-left:18px; font-size:12.5px;">
+            <li v-for="(h, i) in gapInspectCandidate.tuning_hints" :key="i">{{ h }}</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL: BASELINE COMPARISON ==================== -->
+  <div v-if="showCompareModal" class="modal-backdrop" @click.self="showCompareModal = false">
+    <div class="modal" style="max-width:980px;">
+      <div class="modal-header">
+        <h3 style="margin:0;">⚖️ 寻优方案横向对比（已高亮最优性能指标）</h3>
+        <button class="btn btn-sm btn-outline" @click="showCompareModal = false">关闭</button>
+      </div>
+      <div class="modal-body">
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th style="width:160px;">对比维度</th>
+                <th v-for="b in compareBaselinesList" :key="b.cand_key">
+                  <div class="mono" style="color:var(--primary);">{{ b.code }}</div>
+                  <div style="font-weight:600; font-size:12px;">{{ b.title }}</div>
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><b>方案来源 / 匹配分</b></td>
+                <td v-for="b in compareBaselinesList" :key="'src-'+b.cand_key">
+                  <span class="badge" :class="b.is_simulated ? 'badge-amber' : 'badge-blue'">{{ b.source_label }}</span>
+                  <span class="mono" style="margin-left:6px;"><b>{{ b.total_score }}</b></span>
+                </td>
+              </tr>
+              <tr><td><b>模型 / 权重</b></td><td v-for="b in compareBaselinesList" :key="'m-'+b.cand_key">{{ b.model_name }}<br/><span class="muted">{{ b.model_variant }}</span></td></tr>
+              <tr><td><b>量化 / KV 精度</b></td><td v-for="b in compareBaselinesList" :key="'q-'+b.cand_key" class="mono">{{ b.quantization }} / KV:{{ b.kv_cache_dtype }}</td></tr>
+              <tr><td><b>设备 / 交付形态</b></td><td v-for="b in compareBaselinesList" :key="'h-'+b.cand_key">{{ b.card_name || b.chip_model }}<br/><span class="muted">{{ deployFormLabel(b) }} · {{ b.node_count }}N/{{ b.total_npus }}C</span></td></tr>
+              <tr><td><b>引擎 / 部署模式</b></td><td v-for="b in compareBaselinesList" :key="'e-'+b.cand_key">{{ b.engine_name }} {{ b.engine_version }}<br/><span class="badge badge-blue">{{ deployModeLabel(b.deploy_mode) }}</span></td></tr>
+              <tr><td><b>负载 (In/Out/C)</b></td><td v-for="b in compareBaselinesList" :key="'w-'+b.cand_key" class="mono">{{ b.input_len_avg }} / {{ b.output_len_avg }} / C={{ b.concurrency }}</td></tr>
+              <tr>
+                <td><b>TTFT P90</b></td>
+                <td v-for="b in compareBaselinesList" :key="'ttft-'+b.cand_key" class="mono" :class="{'compare-best': b.ttft_p90_ms > 0 && b.ttft_p90_ms === compareBest.ttft}">
+                  {{ b.ttft_p90_ms }} ms
+                </td>
+              </tr>
+              <tr>
+                <td><b>TPOT P90</b></td>
+                <td v-for="b in compareBaselinesList" :key="'tpot-'+b.cand_key" class="mono" :class="{'compare-best': b.tpot_p90_ms > 0 && b.tpot_p90_ms === compareBest.tpot}">
+                  {{ b.tpot_p90_ms }} ms
+                </td>
+              </tr>
+              <tr>
+                <td><b>总吞吐 (tok/s)</b></td>
+                <td v-for="b in compareBaselinesList" :key="'tps-'+b.cand_key" class="mono" :class="{'compare-best': b.total_throughput_tps > 0 && b.total_throughput_tps === compareBest.tps}">
+                  {{ b.total_throughput_tps }} tok/s
+                </td>
+              </tr>
+              <tr>
+                <td><b>单卡吞吐 (/NPU)</b></td>
+                <td v-for="b in compareBaselinesList" :key="'npu-'+b.cand_key" class="mono" :class="{'compare-best': b.throughput_per_npu_tps > 0 && b.throughput_per_npu_tps === compareBest.tpsNpu}">
+                  {{ b.throughput_per_npu_tps }} tok/s
+                </td>
+              </tr>
+              <tr><td><b>成熟度 / 交付件</b></td><td v-for="b in compareBaselinesList" :key="'mat-'+b.cand_key"><span class="badge" :class="b.maturity==='Verified-Prod'?'badge-green':'badge-blue'">{{ maturityLabel(b.maturity) }}</span> · {{ b.deliverable_count || 0 }} 个</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL: CREATE / EDIT DELIVERABLE ==================== -->
+  <div v-if="showDelModal" class="modal-backdrop" @click.self="showDelModal = false">
+    <div class="modal" style="max-width:780px;">
+      <div class="modal-header">
+        <h3 style="margin:0;">{{ delForm.id ? '✏️ 编辑交付件' : '+ 新增交付件' }}</h3>
+        <button class="btn btn-sm btn-outline" @click="showDelModal = false">关闭</button>
+      </div>
+      <div class="modal-body">
+        <div class="grid-3">
+          <div class="form-group">
+            <label>类别</label>
+            <select class="form-control" v-model="delForm.category">
+              <option value="prereq">前置与补丁 (prereq)</option>
+              <option value="env">环境与配置 (env)</option>
+              <option value="startup_prefill">Prefill 启动 (startup_prefill)</option>
+              <option value="startup_decode">Decode 启动 (startup_decode)</option>
+              <option value="startup_colocated">混布启动 (startup_colocated)</option>
+              <option value="proxy_router">路由代理 (proxy_router)</option>
+              <option value="smoke_test">烟测脚本 (smoke_test)</option>
+              <option value="sla_benchmark">SLA 压测 (sla_benchmark)</option>
+              <option value="runbook">运维手册 (runbook)</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label>文件名 <span class="req">*</span></label>
+            <input class="form-control mono" v-model="delForm.filename" placeholder="如 02_start_prefill.sh" />
+          </div>
+          <div class="form-group">
+            <label>格式</label>
+            <select class="form-control" v-model="delForm.format">
+              <option value="bash">bash</option>
+              <option value="yaml">yaml</option>
+              <option value="json">json</option>
+              <option value="python">python</option>
+              <option value="markdown">markdown</option>
+              <option value="text">text</option>
+            </select>
+          </div>
+        </div>
+        <div class="grid-2">
+          <div class="form-group">
+            <label>交付件标题 <span class="req">*</span></label>
+            <input class="form-control" v-model="delForm.title" placeholder="如 02. Prefill 角色启动脚本" />
+          </div>
+          <div class="form-group">
+            <label>简短说明</label>
+            <input class="form-control" v-model="delForm.description" placeholder="说明该脚本/配置用途" />
+          </div>
+        </div>
+        <div class="form-group" style="margin-bottom:0;">
+          <label>脚本 / 配置内容</label>
+          <textarea class="form-control mono" rows="12" v-model="delForm.content" placeholder="支持占位符 {{PREFILL_HOST_IP}}, {{DECODE_HOST_IP}}, {{NIC_NAME}}, {{WEIGHT_DIR}}"></textarea>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-outline" @click="showDelModal = false">取消</button>
+        <button class="btn btn-primary" @click="submitDeliverable">保存</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL: REGISTER FIELD VALIDATION RUN ==================== -->
+  <div v-if="showValidationModal" class="modal-backdrop" @click.self="showValidationModal = false">
+    <div class="modal" style="max-width:700px;">
+      <div class="modal-header">
+        <h3 style="margin:0;">✅ 登记现场验证结果（自动判定 SLA 达标）</h3>
+        <button class="btn btn-sm btn-outline" @click="showValidationModal = false">关闭</button>
+      </div>
+      <div class="modal-body">
+        <div class="grid-2">
+          <div class="form-group">
+            <label>项目名称 <span class="req">*</span></label>
+            <input class="form-control" v-model="valForm.project_name" placeholder="如 某银行大模型二期上线" />
+          </div>
+          <div class="form-group">
+            <label>验证人 / 接口人</label>
+            <input class="form-control" v-model="valForm.tester" placeholder="如 Zhang Wei" />
+          </div>
+          <div class="form-group">
+            <label>目标昇腾芯片</label>
+            <input class="form-control" v-model="valForm.target_chip" />
+          </div>
+          <div class="form-group">
+            <label>节点数 / 总卡数</label>
+            <div style="display:flex; gap:6px;">
+              <input type="number" class="form-control" v-model.number="valForm.target_nodes" min="1" />
+              <input type="number" class="form-control" v-model.number="valForm.target_npus" min="1" />
+            </div>
+          </div>
+          <div class="form-group" style="grid-column:span 2;">
+            <label>验证负载描述</label>
+            <input class="form-control" v-model="valForm.workload_desc" />
+          </div>
+          <div class="form-group">
+            <label>目标 TTFT (ms)</label>
+            <input type="number" step="0.1" class="form-control" v-model.number="valForm.target_ttft_ms" />
+          </div>
+          <div class="form-group">
+            <label>实测 TTFT P90 (ms)</label>
+            <input type="number" step="0.1" class="form-control" v-model.number="valForm.measured_ttft_p90_ms" />
+          </div>
+          <div class="form-group">
+            <label>目标 TPOT (ms)</label>
+            <input type="number" step="0.1" class="form-control" v-model.number="valForm.target_tpot_ms" />
+          </div>
+          <div class="form-group">
+            <label>实测 TPOT P90 (ms)</label>
+            <input type="number" step="0.1" class="form-control" v-model.number="valForm.measured_tpot_p90_ms" />
+          </div>
+          <div class="form-group">
+            <label>实测总吞吐 (tok/s)</label>
+            <input type="number" class="form-control" v-model.number="valForm.measured_throughput_tps" />
+          </div>
+          <div class="form-group" style="display:flex; align-items:flex-end;">
+            <label style="display:flex; align-items:center; gap:8px; margin:0; cursor:pointer; font-weight:600;">
+              <input type="checkbox" v-model="valForm.accuracy_pass" />
+              <span>精度回归验收通过</span>
+            </label>
+          </div>
+          <div class="form-group" style="grid-column:span 2; margin-bottom:0;">
+            <label>现场备注与调优说明</label>
+            <textarea class="form-control" rows="3" v-model="valForm.notes" placeholder="记录实际调优动作、问题与后续建议..."></textarea>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-outline" @click="showValidationModal = false">取消</button>
+        <button class="btn btn-primary" @click="submitValidation">提交验证记录</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL: FORK / OPTIMIZE BASELINE ==================== -->
+  <div v-if="showForkModal" class="modal-backdrop" @click.self="showForkModal = false">
+    <div class="modal" style="max-width:680px;">
+      <div class="modal-header">
+        <h3 style="margin:0;">🔀 基于历史基线派生新一代优化基线（回流入库）</h3>
+        <button class="btn btn-sm btn-outline" @click="showForkModal = false">关闭</button>
+      </div>
+      <div class="modal-body">
+        <div class="alert alert-info">父基线：<b class="mono">{{ forkParent.code }}</b> — {{ forkParent.title }}（将自动继承全部交付件脚本以便二次微调）</div>
+        <div class="grid-2">
+          <div class="form-group"><label>新基线编号</label><input class="form-control mono" v-model="forkForm.new_code" /></div>
+          <div class="form-group"><label>版本号</label><input class="form-control" v-model="forkForm.new_version" /></div>
+          <div class="form-group" style="grid-column:span 2;"><label>新基线标题</label><input class="form-control" v-model="forkForm.new_title" /></div>
+          <div class="form-group"><label>目标芯片</label><input class="form-control" v-model="forkForm.chip_model" /></div>
+          <div class="form-group"><label>成熟度</label>
+            <select class="form-control" v-model="forkForm.maturity">
+              <option value="Verified-Prod">商用验证</option>
+              <option value="Verified-Lab">POC验证</option>
+              <option value="Draft">调优中</option>
+            </select>
+          </div>
+          <div class="form-group"><label>实测 TTFT P90 (ms)</label><input type="number" step="0.1" class="form-control" v-model.number="forkForm.ttft_p90_ms" /></div>
+          <div class="form-group"><label>实测 TPOT P90 (ms)</label><input type="number" step="0.1" class="form-control" v-model.number="forkForm.tpot_p90_ms" /></div>
+          <div class="form-group"><label>实测总吞吐 (tok/s)</label><input type="number" class="form-control" v-model.number="forkForm.total_throughput_tps" /></div>
+          <div class="form-group"><label>接口人</label><input class="form-control" v-model="forkForm.owner_fde" /></div>
+          <div class="form-group" style="grid-column:span 2;">
+            <label>核心优化点说明（Optimization Diff）</label>
+            <textarea class="form-control" style="min-height:80px;" v-model="forkForm.optimization_diff" placeholder="记录本次二次调优修改了哪些参数、补丁或架构策略，以及带来的 SLA 收益..."></textarea>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-outline" @click="showForkModal = false">取消</button>
+        <button class="btn btn-primary" @click="submitFork">确认派生并入基线库</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL: NEW BASELINE (3-STEP WORKBENCH) ==================== -->
+  <div v-if="showNewBaselineModal" class="modal-backdrop" @click.self="showNewBaselineModal = false">
+    <div class="modal bl-modal-wide">
+      <!-- Header -->
+      <div class="modal-header" style="align-items:center;">
+        <h3 style="margin:0;">{{ editingBaselineId ? '✏️ 编辑场景基线' : '新建场景基线' }}</h3>
+      </div>
+
+      <!-- 3-Step Horizontal Stepper -->
+      <div class="bl-stepper">
+        <button type="button" class="bl-step-item" :class="{ active: newBlStep === 1, done: newBlStep > 1 }" @click="goNewBlStep(1)">
+          <span class="bl-step-num">{{ newBlStep > 1 ? '✓' : '1' }}</span>
+          <div>
+            <div class="bl-step-title">场景与资源画像</div>
+            <div class="bl-step-sub">基础信息、负载特征、SLA 与硬件</div>
+          </div>
+        </button>
+        <button type="button" class="bl-step-item" :class="{ active: newBlStep === 2, done: newBlStep > 2 }" @click="goNewBlStep(2)">
+          <span class="bl-step-num">{{ newBlStep > 2 ? '✓' : '2' }}</span>
+          <div>
+            <div class="bl-step-title">部署架构与实测指标</div>
+            <div class="bl-step-sub">选择部署模式、并行策略与实测 SLA</div>
+          </div>
+        </button>
+        <button type="button" class="bl-step-item" :class="{ active: newBlStep === 3 }" @click="goNewBlStep(3)">
+          <span class="bl-step-num">3</span>
+          <div>
+            <div class="bl-step-title">交付件</div>
+            <div class="bl-step-sub">按模式录入外链制品与可渲染配置脚本</div>
+          </div>
+        </button>
+      </div>
+
+      <!-- Hidden local file inputs for script/config import & attachments -->
+      <input type="file" ref="delivFileInput" style="display:none" accept=".sh,.yaml,.yml,.json,.txt,.env,.conf,.py" @change="handleLocalFileImport" />
+      <input type="file" ref="verifyFileInput" style="display:none" multiple accept=".sh,.py,.json,.jsonl,.yaml,.yml,.csv,.txt,.md,.zip,.tar,.gz,.tgz" @change="handleVerifyFileUpload" />
+      <input type="file" ref="manualFileInput" style="display:none" multiple accept=".md,.pdf,.doc,.docx,.txt,.html" @change="handleManualFileUpload" />
+      <input type="file" ref="proxyDocFileInput" style="display:none" multiple accept=".md,.pdf,.doc,.docx,.txt,.html,.yaml,.yml,.json" @change="handleProxyDocUpload" />
+
+      <div class="modal-body">
+        <!-- ========== STEP 1: 场景与资源画像 ========== -->
+        <div v-show="newBlStep === 1">
+          <div class="bl-section">
+            <h4>基础信息</h4>
+            <div class="grid-3" style="margin-bottom:12px;">
+              <div class="form-group">
+                <label>场景名 <span class="req">*</span></label>
+                <input class="form-control" v-model="newBlForm.code" placeholder="如 DSV41F-950PR-2N16C-PD" />
+              </div>
+              <div class="form-group" style="grid-column: span 2;">
+                <label>场景描述</label>
+                <input class="form-control" v-model="newBlForm.title" placeholder="如 DeepSeek-V4.1-Flash · 950PR 2节点16卡 PD分离低时延场景" />
+              </div>
+            </div>
+            <div class="grid-3">
+              <div class="form-group">
+                <label>基线成熟度 <span class="req">*</span></label>
+                <select class="form-control" v-model="newBlForm.maturity" @change="onNewBlMaturityChange">
+                  <option value="Verified-Prod">商用验证</option>
+                  <option value="Verified-Lab">POC验证</option>
+                  <option value="Draft">调优中</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label>复用范围 <span class="req">*</span></label>
+                <select class="form-control" v-model="newBlForm.reuse_scope">
+                  <option value="general">通用可复用</option>
+                  <option value="customer_specific">客户定制</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label>发布状态 <span class="req">*</span></label>
+                <select class="form-control" v-model="newBlForm.publish_status">
+                  <option value="published" :disabled="newBlForm.maturity === 'Draft'">已发布</option>
+                  <option value="unpublished">未发布</option>
+                </select>
+                <div v-if="newBlForm.maturity === 'Draft'" class="muted" style="font-size:11px; margin-top:3px; color:#b45309;">调优中的基线不允许发布</div>
+              </div>
+            </div>
+            <div v-if="newBlForm.reuse_scope === 'customer_specific'" style="margin-top:8px; padding:8px 12px; border-radius:6px; background:#fffbeb; border:1px solid #fde68a; color:#92400e; font-size:12px;">
+              💡 提示：该基线的镜像或模型权重可能存在客户化定制并归档于客户私有仓，私有交付件无法直接跨客户使用。
+            </div>
+            <div class="grid-3" style="margin-top:12px;">
+              <div class="form-group">
+                <label>客户信息</label>
+                <select class="form-control" v-model="newBlForm.customer_name">
+                  <option v-for="cn in customerOptions" :key="'form-cust-'+cn" :value="cn">{{ cn }}</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label>接口人</label>
+                <input class="form-control" v-model="newBlForm.owner_fde" placeholder="如 张伟" />
+              </div>
+            </div>
+          </div>
+
+          <div class="bl-section">
+            <h4>模型与硬件资源</h4>
+            <div class="bl-model-hw-grid">
+              <div class="form-group">
+                <label>使用模型 <span class="req">*</span></label>
+                <select class="form-control" v-model="newBlForm.model_name" @change="onNewBlModelChange">
+                  <option value="">请选择使用模型</option>
+                  <option v-for="m in baselineModelOptions" :key="m.name" :value="m.name">{{ m.name }}</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label>设备型号 <span class="req">*</span></label>
+                <select class="form-control" v-model.number="newBlForm.card_id" @change="onNewBlHardwareChange">
+                  <option v-if="!hardwareList.length" :value="0">请先在设备档案库创建档案</option>
+                  <option v-for="h in hardwareList" :key="h.id" :value="h.id">
+                    {{ h.card_name || h.hardware_name || h.chip_model }} ({{ h.hbm_capacity_gb || h.hbm_per_npu_gb || 0 }}GB · {{ h.form_factor || 'NPU' }})
+                  </option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label>节点数 <span class="req">*</span></label>
+                <input type="number" class="form-control" v-model.number="newBlForm.deploy_hardware_config.nodes" min="1" @input="syncNewBlCards" />
+              </div>
+              <div class="form-group">
+                <label>单节点卡数 <span class="req">*</span></label>
+                <input type="number" class="form-control" v-model.number="newBlForm.deploy_hardware_config.cards_per_node" min="1" @input="syncNewBlCards" />
+              </div>
+            </div>
+          </div>
+
+          <div class="bl-section" style="margin-bottom:0;">
+            <h4>推理负载与 SLA 目标</h4>
+            <div class="grid-4">
+              <div class="form-group">
+                <label>输入序列长度 <span class="req">*</span></label>
+                <input type="number" class="form-control" v-model.number="newBlForm.input_len_avg" min="1" placeholder="Tokens" />
+              </div>
+              <div class="form-group">
+                <label>输出序列长度 <span class="req">*</span></label>
+                <input type="number" class="form-control" v-model.number="newBlForm.output_len_avg" min="1" placeholder="Tokens" />
+              </div>
+              <div class="form-group">
+                <label>目标并发数 <span class="req">*</span></label>
+                <input type="number" class="form-control" v-model.number="newBlForm.concurrency" min="1" placeholder="如 32 / 64" />
+              </div>
+              <div class="form-group">
+                <label>前缀缓存命中率</label>
+                <input type="number" step="0.05" min="0" max="1" class="form-control" v-model.number="newBlForm.prefix_cache_hit_ratio" placeholder="0 ~ 1，如 0.45" />
+              </div>
+            </div>
+
+            <hr class="bl-divider" />
+
+            <div class="bl-subtitle" style="margin-bottom:10px;">
+              <span>SLA 目标要求（可按需添加自定义指标）</span>
+              <button type="button" class="btn btn-xs btn-outline" @click="addNewBlSlaReqMetric">+ 添加自定义指标</button>
+            </div>
+
+            <div v-if="showAddSlaReq" class="sla-add-inline">
+              <input class="form-control" v-model="newSlaReqDraft.name" placeholder="指标名，如 QPS / 首字 P99" @keyup.enter="confirmAddSlaReqMetric" />
+              <input class="form-control" v-model="newSlaReqDraft.unit" placeholder="单位，如 tok/s" @keyup.enter="confirmAddSlaReqMetric" />
+              <button type="button" class="btn btn-sm btn-primary" @click="confirmAddSlaReqMetric">确认添加</button>
+              <button type="button" class="btn btn-sm btn-outline" @click="showAddSlaReq = false">取消</button>
+            </div>
+
+            <div class="grid-2">
+              <div class="form-group">
+                <label>目标 TTFT (ms)</label>
+                <input type="number" step="0.1" class="form-control" v-model.number="newBlForm.target_ttft_ms" min="0" placeholder="如 150" />
+              </div>
+              <div class="form-group">
+                <label>目标 TPOT (ms)</label>
+                <input type="number" step="0.1" class="form-control" v-model.number="newBlForm.target_tpot_ms" min="0" placeholder="如 10" />
+              </div>
+              <div v-for="(m, idx) in newBlForm.sla_req_custom" :key="'sla-req-'+idx" class="form-group">
+                <label class="sla-label-row">
+                  <span>{{ m.name }}<span v-if="m.unit"> ({{ m.unit }})</span></span>
+                  <button type="button" class="sla-del-btn" @click="removeNewBlSlaReqMetric(idx)">删除</button>
+                </label>
+                <input class="form-control" v-model="m.target" placeholder="目标值" />
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- ========== STEP 2: 部署架构与实测指标 ========== -->
+        <div v-show="newBlStep === 2">
+          <div class="bl-section">
+            <h4>选择部署模式（决定第 3 步交付件结构）</h4>
+            <div class="deploy-mode-grid">
+              <div class="deploy-mode-card" :class="{ active: !isNewBlPDDisagg }" @click="selectNewBlDeployMode('Colocated')">
+                <div class="deploy-mode-title">
+                  <span>PD混合</span>
+                  <span v-if="!isNewBlPDDisagg" class="badge badge-blue">当前</span>
+                </div>
+                <div class="deploy-mode-desc">单实例同时承担 Prefill 与 Decode，部署拓扑简洁，适合中小卡数或吞吐优先交付。</div>
+                <div class="deploy-mode-tags">
+                  <span class="badge badge-gray">单角色服务节点</span>
+                  <span class="badge badge-gray">{{ (newBlForm.node_count || 1) > 1 ? '多节点 · ' + newBlForm.node_count + ' 节点' : '单节点 · 1 节点' }}</span>
+                </div>
+              </div>
+
+              <div class="deploy-mode-card" :class="{ active: isNewBlPDDisagg }" @click="selectNewBlDeployMode('PD-Disaggregated')">
+                <div class="deploy-mode-title">
+                  <span>PD分离</span>
+                  <span v-if="isNewBlPDDisagg" class="badge badge-blue">当前</span>
+                </div>
+                <div class="deploy-mode-desc">Prefill 与 Decode 分离部署、直连传输 KV，适合低时延与长输入高交互场景。</div>
+                <div class="deploy-mode-tags">
+                  <span class="badge badge-gray">Prefill</span>
+                  <span class="badge badge-gray">Decode</span>
+                  <span class="badge badge-gray">Proxy</span>
+                  <span class="badge badge-gray">{{ (newBlForm.node_count || 1) > 1 ? '多节点 · ' + newBlForm.node_count + ' 节点' : '单节点 · 1 节点' }}</span>
+                </div>
+              </div>
+            </div>
+
+            <label v-if="isNewBlPDDisagg && (Number(newBlForm.node_count) || 1) > 1" class="kv-pool-toggle-bar" :class="{ active: isNewBlMemcache }">
+              <input type="checkbox" v-model="newBlForm.kv_pool_enabled" @change="onNewBlKvPoolChange" />
+              <div class="kv-pool-toggle-text">
+                <span>启用 KV 池化（Memcache / Mooncake）</span>
+                <small>适合高命中率多轮对话与长文档复用；勾选后第 3 步将自动增加「KV池化 (Memcache)」交付件页签。</small>
+              </div>
+            </label>
+
+            <div class="grid-3">
+              <div class="form-group">
+                <label>推理框架 <span class="req">*</span></label>
+                <select class="form-control" v-model="newBlForm.engine_name">
+                  <option value="vLLM">vLLM</option>
+                  <option value="MindIE">MindIE</option>
+                  <option value="SGLang">SGLang</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label>框架版本</label>
+                <input class="form-control" v-model="newBlForm.engine_version" placeholder="如 v0.35.0rc1-a5" />
+              </div>
+              <div class="form-group">
+                <label>精度策略</label>
+                <select class="form-control" v-model="newBlForm.quantization">
+                  <option v-for="p in npuPrecisionOptions" :key="'qp-'+p" :value="p">{{ p }}</option>
+                  <option v-if="newBlForm.quantization && !npuPrecisionOptions.includes(newBlForm.quantization)" :value="newBlForm.quantization">{{ newBlForm.quantization }}</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="topo-box">
+              <div class="topo-header">
+                <span class="topo-title">{{ isNewBlPDDisagg ? 'PD 配比与并行策略配置' : '并行策略配置' }}</span>
+                <span class="topo-preview-pill">{{ computedTopologySummary }}</span>
+              </div>
+
+              <div v-if="isNewBlPDDisagg">
+                <div class="topo-pd-ratio">
+                  <span class="muted" style="font-size:12px; font-weight:600;">PD 实例配比：</span>
+                  <div class="topo-ratio-item">
+                    <span>P 实例数</span>
+                    <input type="number" class="form-control" v-model.number="newBlForm.topology_spec.p_instances" min="1" />
+                  </div>
+                  <span class="muted">×</span>
+                  <div class="topo-ratio-item">
+                    <span>D 实例数</span>
+                    <input type="number" class="form-control" v-model.number="newBlForm.topology_spec.d_instances" min="1" />
+                  </div>
+                </div>
+                <div class="parallel-role-row">
+                  <div class="parallel-role-label">Prefill (P)</div>
+                  <div class="parallel-num-cell"><span>TP</span><input type="number" class="form-control" v-model.number="newBlForm.topology_spec.p_tp" min="1" /></div>
+                  <div class="parallel-num-cell"><span>DP</span><input type="number" class="form-control" v-model.number="newBlForm.topology_spec.p_dp" min="1" /></div>
+                  <div class="parallel-num-cell"><span>PCP</span><input type="number" class="form-control" v-model.number="newBlForm.topology_spec.p_pcp" min="1" /></div>
+                  <div class="parallel-num-cell"><span>PP</span><input type="number" class="form-control" v-model.number="newBlForm.topology_spec.p_pp" min="1" /></div>
+                  <div class="parallel-num-cell"><span>EP</span><input type="number" class="form-control" v-model.number="newBlForm.topology_spec.p_ep" min="1" /></div>
+                </div>
+                <div class="parallel-role-row">
+                  <div class="parallel-role-label">Decode (D)</div>
+                  <div class="parallel-num-cell"><span>TP</span><input type="number" class="form-control" v-model.number="newBlForm.topology_spec.d_tp" min="1" /></div>
+                  <div class="parallel-num-cell"><span>DP</span><input type="number" class="form-control" v-model.number="newBlForm.topology_spec.d_dp" min="1" /></div>
+                  <div class="parallel-num-cell"><span>PP</span><input type="number" class="form-control" v-model.number="newBlForm.topology_spec.d_pp" min="1" /></div>
+                  <div class="parallel-num-cell"><span>EP</span><input type="number" class="form-control" v-model.number="newBlForm.topology_spec.d_ep" min="1" /></div>
+                </div>
+              </div>
+
+              <div v-else>
+                <div class="parallel-role-row">
+                  <div class="parallel-role-label">混布实例</div>
+                  <div class="parallel-num-cell"><span>TP</span><input type="number" class="form-control" v-model.number="newBlForm.topology_spec.c_tp" min="1" /></div>
+                  <div class="parallel-num-cell"><span>DP</span><input type="number" class="form-control" v-model.number="newBlForm.topology_spec.c_dp" min="1" /></div>
+                  <div class="parallel-num-cell"><span>PP</span><input type="number" class="form-control" v-model.number="newBlForm.topology_spec.c_pp" min="1" /></div>
+                  <div class="parallel-num-cell"><span>EP</span><input type="number" class="form-control" v-model.number="newBlForm.topology_spec.c_ep" min="1" /></div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="bl-section" style="margin-bottom:0;">
+            <div class="bl-subtitle" style="margin-bottom:10px;">
+              <span>实测 SLA 指标（默认继承第 1 步目标项）</span>
+              <button type="button" class="btn btn-xs btn-outline" @click="addNewBlSlaResMetric">+ 添加自定义指标</button>
+            </div>
+
+            <div v-if="showAddSlaRes" class="sla-add-inline">
+              <input class="form-control" v-model="newSlaResDraft.name" placeholder="指标名，如 HBM峰值 / QPS" @keyup.enter="confirmAddSlaResMetric" />
+              <input class="form-control" v-model="newSlaResDraft.unit" placeholder="单位，如 GB" @keyup.enter="confirmAddSlaResMetric" />
+              <button type="button" class="btn btn-sm btn-primary" @click="confirmAddSlaResMetric">确认添加</button>
+              <button type="button" class="btn btn-sm btn-outline" @click="showAddSlaRes = false">取消</button>
+            </div>
+
+            <div class="grid-2">
+              <div class="form-group">
+                <label>
+                  实测 TTFT P90 (ms)
+                  <span v-if="newBlForm.target_ttft_ms > 0" class="sla-target-hint">目标 ≤ {{ newBlForm.target_ttft_ms }}</span>
+                </label>
+                <input type="number" step="0.1" class="form-control" v-model.number="newBlForm.ttft_p90_ms" min="0" placeholder="如 128.5" />
+              </div>
+              <div class="form-group">
+                <label>
+                  实测 TPOT P90 (ms)
+                  <span v-if="newBlForm.target_tpot_ms > 0" class="sla-target-hint">目标 ≤ {{ newBlForm.target_tpot_ms }}</span>
+                </label>
+                <input type="number" step="0.1" class="form-control" v-model.number="newBlForm.tpot_p90_ms" min="0" placeholder="如 8.6" />
+              </div>
+              <div v-for="(m, idx) in newBlForm.sla_res_custom" :key="'sla-res-'+idx" class="form-group">
+                <label class="sla-label-row">
+                  <span>
+                    {{ m.name }}<span v-if="m.unit"> ({{ m.unit }})</span>
+                    <span v-if="m.target_ref" class="sla-target-hint">目标: {{ m.target_ref }}</span>
+                  </span>
+                  <button v-if="!m.inherited" type="button" class="sla-del-btn" @click="removeNewBlSlaResMetric(idx)">删除</button>
+                </label>
+                <input class="form-control" v-model="m.measured" placeholder="实测值" />
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- ========== STEP 3: 交付件工作台 ========== -->
+        <div v-show="newBlStep === 3">
+          <!-- Dynamic mode-aware Role Tabs -->
+          <div class="deliv-role-tabs">
+            <button type="button" v-for="tab in newBlDeliverableTabs" :key="tab.key"
+              class="deliv-role-tab" :class="{ active: newBlDeliverableTab === tab.key }"
+              @click="newBlDeliverableTab = tab.key">
+              <span class="deliv-dot" :class="tab.filled ? 'filled' : 'empty'"></span>
+              <span>{{ tab.label }}</span>
+            </button>
+          </div>
+
+          <!-- Role Editor Workspace -->
+          <div class="deliv-workspace-pane">
+            <!-- Prefill Tab -->
+            <div v-if="isNewBlPDDisagg && newBlDeliverableTab === 'prefill'">
+              <div class="deliv-layer-external">
+                <div class="deliv-layer-head">
+                  <div class="deliv-layer-title">1. 镜像与模型权重归档地址</div>
+                </div>
+                <div class="grid-2" style="align-items:start;">
+                  <div class="form-group" style="margin-bottom:0;">
+                    <label>镜像归档地址</label>
+                    <input class="form-control mono" v-model="newBlForm.practice.prefill_image" placeholder="swr.../vllm-ascend:prefill-tag" />
+                  </div>
+                  <div class="form-group" style="margin-bottom:0;">
+                    <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:4px;">
+                      <label style="margin-bottom:0;">模型权重制品</label>
+                      <div style="display:inline-flex; gap:4px; font-size:11px;">
+                        <button type="button" class="btn btn-xs" :class="newBlForm.practice.prefill_weight_mode !== 'custom' ? 'btn-primary' : 'btn-outline'" @click="newBlForm.practice.prefill_weight_mode = 'registry'">引用档案库</button>
+                        <button type="button" class="btn btn-xs" :class="newBlForm.practice.prefill_weight_mode === 'custom' ? 'btn-primary' : 'btn-outline'" @click="newBlForm.practice.prefill_weight_mode = 'custom'">客户定制权重</button>
+                      </div>
+                    </div>
+                    <template v-if="newBlForm.practice.prefill_weight_mode === 'custom'">
+                      <input class="form-control" v-model="newBlForm.practice.prefill_custom_weight_label" placeholder="权重说明（如 某客户定制 W4A8，不入公共库）" />
+                      <input class="form-control mono" style="margin-top:6px;" v-model="newBlForm.practice.prefill_weight_uri" placeholder="客户内网权重路径 / URI" />
+                    </template>
+                    <template v-else>
+                      <select class="form-control" v-model="newBlForm.practice.prefill_weight_uri">
+                        <option value="">{{ selectedBaselineModelArtifacts.length ? '请选择模型权重制品' : '当前模型档案库暂无权重制品' }}</option>
+                        <option v-for="a in selectedBaselineModelArtifacts" :key="'pa-'+a.key" :value="artifactOptionValue(a)">{{ a.label }}</option>
+                        <option v-if="newBlForm.practice.prefill_weight_uri && !findArtifactByUri(newBlForm.practice.prefill_weight_uri)" :value="newBlForm.practice.prefill_weight_uri">{{ newBlForm.practice.prefill_weight_uri }}（历史记录）</option>
+                      </select>
+                      <div v-if="newBlForm.practice.prefill_weight_uri" class="muted mono" style="font-size:11px; margin-top:3px; word-break:break-all;">
+                        归档路径：{{ (findArtifactByUri(newBlForm.practice.prefill_weight_uri) && findArtifactByUri(newBlForm.practice.prefill_weight_uri).weight_uri) || newBlForm.practice.prefill_weight_uri }}
+                      </div>
+                    </template>
+                  </div>
+                </div>
+              </div>
+              <div class="deliv-layer-external">
+                <div class="deliv-layer-head">
+                  <div class="deliv-layer-title">2. 运行镜像脚本（docker run）</div>
+                </div>
+                <div class="form-group" style="margin-bottom:0;">
+                  <textarea class="form-control mono" rows="3" v-model="newBlForm.practice.prefill_docker_args" placeholder="docker run -itd --net=host --shm-size=512g -v /usr/local/Ascend/driver:/usr/local/Ascend/driver -v {{WEIGHT_DIR}}:/models ..."></textarea>
+                </div>
+              </div>
+              <div class="deliv-layer-hosted">
+                <div class="deliv-layer-head">
+                  <div class="deliv-layer-title">3. 服务启动脚本 <span class="muted" style="font-weight:400; font-size:11.5px;">（{{ newBlForm.engine_name || 'vLLM' }}）</span></div>
+                  <div class="deliv-toolbar-actions">
+                    <button type="button" class="btn btn-xs btn-outline" @click="triggerLocalFileImport('prefill_node_config')">导入本地文件</button>
+                    <button type="button" class="btn btn-xs btn-outline" @click="fillPracticeTemplate('prefill_node_config')">填充标准模板</button>
+                  </div>
+                </div>
+                <textarea class="form-control mono deliv-code-area" v-model="newBlForm.practice.prefill_node_config" placeholder="填写 Prefill 节点 YAML/Shell 启动配置，支持占位符在配方生成时自动替换"></textarea>
+              </div>
+            </div>
+
+            <!-- Decode Tab -->
+            <div v-if="isNewBlPDDisagg && newBlDeliverableTab === 'decode'">
+              <div class="deliv-layer-external">
+                <div class="deliv-layer-head">
+                  <div class="deliv-layer-title">1. 镜像与模型权重归档地址</div>
+                </div>
+                <div class="grid-2" style="align-items:start;">
+                  <div class="form-group" style="margin-bottom:0;">
+                    <label>镜像归档地址</label>
+                    <input class="form-control mono" v-model="newBlForm.practice.decode_image" placeholder="swr.../vllm-ascend:decode-tag" />
+                  </div>
+                  <div class="form-group" style="margin-bottom:0;">
+                    <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:4px;">
+                      <label style="margin-bottom:0;">模型权重制品</label>
+                      <div style="display:inline-flex; gap:4px; font-size:11px;">
+                        <button type="button" class="btn btn-xs" :class="newBlForm.practice.decode_weight_mode !== 'custom' ? 'btn-primary' : 'btn-outline'" @click="newBlForm.practice.decode_weight_mode = 'registry'">引用档案库</button>
+                        <button type="button" class="btn btn-xs" :class="newBlForm.practice.decode_weight_mode === 'custom' ? 'btn-primary' : 'btn-outline'" @click="newBlForm.practice.decode_weight_mode = 'custom'">客户定制权重</button>
+                      </div>
+                    </div>
+                    <template v-if="newBlForm.practice.decode_weight_mode === 'custom'">
+                      <input class="form-control" v-model="newBlForm.practice.decode_custom_weight_label" placeholder="权重说明（如 某客户定制 W4A8，不入公共库）" />
+                      <input class="form-control mono" style="margin-top:6px;" v-model="newBlForm.practice.decode_weight_uri" placeholder="客户内网权重路径 / URI" />
+                    </template>
+                    <template v-else>
+                      <select class="form-control" v-model="newBlForm.practice.decode_weight_uri">
+                        <option value="">{{ selectedBaselineModelArtifacts.length ? '请选择模型权重制品' : '当前模型档案库暂无权重制品' }}</option>
+                        <option v-for="a in selectedBaselineModelArtifacts" :key="'da-'+a.key" :value="artifactOptionValue(a)">{{ a.label }}</option>
+                        <option v-if="newBlForm.practice.decode_weight_uri && !findArtifactByUri(newBlForm.practice.decode_weight_uri)" :value="newBlForm.practice.decode_weight_uri">{{ newBlForm.practice.decode_weight_uri }}（历史记录）</option>
+                      </select>
+                      <div v-if="newBlForm.practice.decode_weight_uri" class="muted mono" style="font-size:11px; margin-top:3px; word-break:break-all;">
+                        归档路径：{{ (findArtifactByUri(newBlForm.practice.decode_weight_uri) && findArtifactByUri(newBlForm.practice.decode_weight_uri).weight_uri) || newBlForm.practice.decode_weight_uri }}
+                      </div>
+                    </template>
+                  </div>
+                </div>
+              </div>
+              <div class="deliv-layer-external">
+                <div class="deliv-layer-head">
+                  <div class="deliv-layer-title">2. 运行镜像脚本（docker run）</div>
+                </div>
+                <div class="form-group" style="margin-bottom:0;">
+                  <textarea class="form-control mono" rows="3" v-model="newBlForm.practice.decode_docker_args" placeholder="docker run -itd --net=host --shm-size=512g -v /usr/local/Ascend/driver:/usr/local/Ascend/driver -v {{WEIGHT_DIR}}:/models ..."></textarea>
+                </div>
+              </div>
+              <div class="deliv-layer-hosted">
+                <div class="deliv-layer-head">
+                  <div class="deliv-layer-title">3. 服务启动脚本 <span class="muted" style="font-weight:400; font-size:11.5px;">（{{ newBlForm.engine_name || 'vLLM' }}）</span></div>
+                  <div class="deliv-toolbar-actions">
+                    <button type="button" class="btn btn-xs btn-outline" @click="triggerLocalFileImport('decode_node_config')">导入本地文件</button>
+                    <button type="button" class="btn btn-xs btn-outline" @click="fillPracticeTemplate('decode_node_config')">填充标准模板</button>
+                  </div>
+                </div>
+                <textarea class="form-control mono deliv-code-area" v-model="newBlForm.practice.decode_node_config" placeholder="填写 Decode 节点 YAML/Shell 启动配置，支持占位符自动替换"></textarea>
+              </div>
+            </div>
+
+            <!-- Proxy Tab -->
+            <div v-if="isNewBlPDDisagg && newBlDeliverableTab === 'proxy'">
+              <label class="kv-pool-toggle-bar" :class="{ active: newBlForm.practice.proxy_mode === 'custom' }">
+                <input type="checkbox" :checked="newBlForm.practice.proxy_mode === 'custom'" @change="newBlForm.practice.proxy_mode = $event.target.checked ? 'custom' : 'bundled'" />
+                <div class="kv-pool-toggle-text">
+                  <span>客户提供 Proxy</span>
+                  <small>勾选后无需提供独立 Proxy 镜像与启动脚本，仅需提供 P/D 对外编排接口说明文档（附件或远程归档路径）。</small>
+                </div>
+              </label>
+
+              <template v-if="newBlForm.practice.proxy_mode !== 'custom'">
+                <div class="deliv-layer-external">
+                  <div class="deliv-layer-head">
+                    <div class="deliv-layer-title">1. 容器镜像归档地址</div>
+                  </div>
+                  <div class="form-group" style="margin-bottom:0;">
+                    <label>镜像归档地址</label>
+                    <input class="form-control mono" v-model="newBlForm.practice.proxy_image" placeholder="swr.../pd-proxy-router:tag" />
+                  </div>
+                </div>
+                <div class="deliv-layer-external">
+                  <div class="deliv-layer-head">
+                    <div class="deliv-layer-title">2. 运行镜像脚本（docker run）</div>
+                  </div>
+                  <div class="form-group" style="margin-bottom:0;">
+                    <textarea class="form-control mono" rows="3" v-model="newBlForm.practice.proxy_docker_args" placeholder="docker run -itd --net=host ..."></textarea>
+                  </div>
+                </div>
+                <div class="deliv-layer-hosted">
+                  <div class="deliv-layer-head">
+                    <div class="deliv-layer-title">3. 服务启动与路由脚本</div>
+                    <div class="deliv-toolbar-actions">
+                      <button type="button" class="btn btn-xs btn-outline" @click="triggerLocalFileImport('proxy_node_config')">导入本地文件</button>
+                      <button type="button" class="btn btn-xs btn-outline" @click="fillPracticeTemplate('proxy_node_config')">填充标准模板</button>
+                    </div>
+                  </div>
+                  <textarea class="form-control mono deliv-code-area" v-model="newBlForm.practice.proxy_node_config" placeholder="Proxy 节点 IP / 监听端口 / P-D 路由策略"></textarea>
+                </div>
+              </template>
+
+              <template v-else>
+                <div class="deliv-layer-external">
+                  <div class="deliv-layer-head">
+                    <div class="deliv-layer-title">接口说明文档</div>
+                    <button type="button" class="btn btn-xs btn-primary" @click="triggerProxyDocUpload">+ 上传说明文档</button>
+                  </div>
+                  <div class="form-group" style="margin-bottom:8px;">
+                    <label>远程归档路径 / 文档链接</label>
+                    <input class="form-control mono" v-model="newBlForm.practice.proxy_interface_doc_url" placeholder="https://... 或 obs://...（与附件上传二选一或同时提供）" />
+                  </div>
+                  <div v-if="!(newBlForm.practice.proxy_interface_docs || []).length" class="muted" style="font-size:11.5px;">支持上传 .md / .pdf / .docx / .txt / .yaml / .json（单文件 ≤ 5MB），将自动打入部署包 `docs/proxy/` 目录。</div>
+                  <div v-for="(att, ai) in (newBlForm.practice.proxy_interface_docs || [])" :key="'npd-'+ai" style="display:flex; justify-content:space-between; align-items:center; padding:6px 10px; border:1px solid #e2e8f0; border-radius:6px; margin-top:6px; font-size:12px; background:#f8fafc;">
+                    <span class="mono">{{ att.filename }} <span class="muted">({{ formatBytes(att.size_bytes) }})</span></span>
+                    <div style="display:flex; gap:6px;">
+                      <button type="button" class="btn btn-xs btn-outline" @click="downloadAttachment(att)">下载</button>
+                      <button type="button" class="btn btn-xs btn-danger" @click="removeProxyDocAttachment(ai)">删除</button>
+                    </div>
+                  </div>
+                </div>
+              </template>
+            </div>
+
+            <!-- KV Pool (Memcache) Tab -->
+            <div v-if="isNewBlMemcache && newBlDeliverableTab === 'kv_pool'">
+              <div class="deliv-layer-external">
+                <div class="deliv-layer-head">
+                  <div class="deliv-layer-title">容器镜像</div>
+                </div>
+                <div class="form-group">
+                  <label>镜像归档地址</label>
+                  <input class="form-control mono" v-model="newBlForm.practice.memcache_image" placeholder="swr.../mooncake-memcache:tag" />
+                </div>
+              </div>
+              <div class="deliv-layer-hosted">
+                <div class="deliv-layer-head">
+                  <div class="deliv-layer-title">服务启动配置</div>
+                  <div class="deliv-toolbar-actions">
+                    <button type="button" class="btn btn-xs btn-outline" @click="triggerLocalFileImport('memcache_node_config')">导入本地文件</button>
+                    <button type="button" class="btn btn-xs btn-outline" @click="fillPracticeTemplate('memcache_node_config')">填充标准模板</button>
+                  </div>
+                </div>
+                <textarea class="form-control mono deliv-code-area" v-model="newBlForm.practice.memcache_node_config" placeholder="填写 KV 池化容量、监听端口、RDMA/NIC 参数等配置"></textarea>
+              </div>
+            </div>
+
+            <!-- Colocated Tab -->
+            <div v-if="!isNewBlPDDisagg && newBlDeliverableTab === 'colocated'">
+              <div class="deliv-layer-external">
+                <div class="deliv-layer-head">
+                  <div class="deliv-layer-title">1. 镜像与模型权重归档地址</div>
+                </div>
+                <div class="grid-2" style="align-items:start;">
+                  <div class="form-group" style="margin-bottom:0;">
+                    <label>镜像归档地址</label>
+                    <input class="form-control mono" v-model="newBlForm.practice.colocated_image" placeholder="swr.../vllm-ascend:tag" />
+                  </div>
+                  <div class="form-group" style="margin-bottom:0;">
+                    <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:4px;">
+                      <label style="margin-bottom:0;">模型权重制品</label>
+                      <div style="display:inline-flex; gap:4px; font-size:11px;">
+                        <button type="button" class="btn btn-xs" :class="newBlForm.practice.colocated_weight_mode !== 'custom' ? 'btn-primary' : 'btn-outline'" @click="newBlForm.practice.colocated_weight_mode = 'registry'">引用档案库</button>
+                        <button type="button" class="btn btn-xs" :class="newBlForm.practice.colocated_weight_mode === 'custom' ? 'btn-primary' : 'btn-outline'" @click="newBlForm.practice.colocated_weight_mode = 'custom'">客户定制权重</button>
+                      </div>
+                    </div>
+                    <template v-if="newBlForm.practice.colocated_weight_mode === 'custom'">
+                      <input class="form-control" v-model="newBlForm.practice.colocated_custom_weight_label" placeholder="权重说明（如 某客户定制 W4A8，不入公共库）" />
+                      <input class="form-control mono" style="margin-top:6px;" v-model="newBlForm.practice.colocated_weight_uri" placeholder="客户内网权重路径 / URI" />
+                    </template>
+                    <template v-else>
+                      <select class="form-control" v-model="newBlForm.practice.colocated_weight_uri">
+                        <option value="">{{ selectedBaselineModelArtifacts.length ? '请选择模型权重制品' : '当前模型档案库暂无权重制品' }}</option>
+                        <option v-for="a in selectedBaselineModelArtifacts" :key="'ca-'+a.key" :value="artifactOptionValue(a)">{{ a.label }}</option>
+                        <option v-if="newBlForm.practice.colocated_weight_uri && !findArtifactByUri(newBlForm.practice.colocated_weight_uri)" :value="newBlForm.practice.colocated_weight_uri">{{ newBlForm.practice.colocated_weight_uri }}（历史记录）</option>
+                      </select>
+                      <div v-if="newBlForm.practice.colocated_weight_uri" class="muted mono" style="font-size:11px; margin-top:3px; word-break:break-all;">
+                        归档路径：{{ (findArtifactByUri(newBlForm.practice.colocated_weight_uri) && findArtifactByUri(newBlForm.practice.colocated_weight_uri).weight_uri) || newBlForm.practice.colocated_weight_uri }}
+                      </div>
+                    </template>
+                  </div>
+                </div>
+              </div>
+              <div class="deliv-layer-external">
+                <div class="deliv-layer-head">
+                  <div class="deliv-layer-title">2. 运行镜像脚本（docker run）</div>
+                </div>
+                <div class="form-group" style="margin-bottom:0;">
+                  <textarea class="form-control mono" rows="3" v-model="newBlForm.practice.colocated_docker_args" placeholder="docker run -itd --net=host --shm-size=512g -v /usr/local/Ascend/driver:/usr/local/Ascend/driver -v {{WEIGHT_DIR}}:/models ..."></textarea>
+                </div>
+              </div>
+              <div class="deliv-layer-hosted">
+                <div class="deliv-layer-head">
+                  <div class="deliv-layer-title">3. 服务启动脚本 <span class="muted" style="font-weight:400; font-size:11.5px;">（{{ newBlForm.engine_name || 'vLLM' }}）</span></div>
+                  <div class="deliv-toolbar-actions">
+                    <button type="button" class="btn btn-xs btn-outline" @click="triggerLocalFileImport('colocated_node_config')">导入本地文件</button>
+                    <button type="button" class="btn btn-xs btn-outline" @click="fillPracticeTemplate('colocated_node_config')">填充标准模板</button>
+                  </div>
+                </div>
+                <textarea class="form-control mono deliv-code-area" v-model="newBlForm.practice.colocated_node_config" placeholder="填写节点 IP / 卡号 / TP/DP 并行参数与启动命令"></textarea>
+              </div>
+            </div>
+
+            <!-- Host Env & Cluster Config Tab -->
+            <div v-if="newBlDeliverableTab === 'host_env'">
+              <div class="deliv-layer-external" style="margin-bottom:12px;">
+                <div class="deliv-layer-head">
+                  <div class="deliv-layer-title">宿主机基础软件包（Ascend HDK · NPU 驱动与固件）</div>
+                </div>
+                <div class="muted" style="font-size:11.5px; margin-bottom:8px;">CANN Toolkit 已随推理容器镜像交付，宿主机仅需预装驱动与固件；纯环境约束检查项（OS/内核、DDR/锁页内存、MTU、NVMe）请在下方环境预检脚本中实现。</div>
+                <div class="grid-2" style="gap:10px;">
+                  <div class="form-group" style="margin-bottom:0;">
+                    <label>HDK / NPU 驱动与固件版本</label>
+                    <input class="form-control mono" v-model="newBlForm.practice.host_requirements.npu_driver_hdk" placeholder="如 HDK 25.2.RC1 (Driver 25.2.RC1 / Firmware 7.7.0.1)" />
+                  </div>
+                  <div class="form-group" style="margin-bottom:0;">
+                    <label>归档路径</label>
+                    <input class="form-control mono" v-model="newBlForm.practice.host_requirements.npu_driver_hdk_uri" placeholder="如 obs://ascend-releases/hdk/25.2.RC1/Ascend-hdk-950-driver_firmware.tar.gz" />
+                  </div>
+                </div>
+              </div>
+
+              <div class="deliv-layer-hosted" style="margin-bottom:12px;">
+                <div class="deliv-layer-head">
+                  <div class="deliv-layer-title">集群环境变量配置（ENV / HCCL / KV 传输）</div>
+                  <div class="deliv-toolbar-actions">
+                    <button type="button" class="btn btn-xs btn-outline" @click="triggerLocalFileImport('deploy_config')">导入本地文件</button>
+                    <button type="button" class="btn btn-xs btn-outline" @click="fillPracticeTemplate('deploy_config')">填充标准模板</button>
+                  </div>
+                </div>
+                <textarea class="form-control mono deliv-code-area" style="min-height:130px !important;" v-model="newBlForm.practice.deploy_config" placeholder="填写全局 HCCL 环境变量、Mooncake/KV 传输协议、调度参数等"></textarea>
+              </div>
+
+              <div class="deliv-layer-hosted">
+                <div class="deliv-layer-head">
+                  <div class="deliv-layer-title">环境预检脚本</div>
+                  <div class="deliv-toolbar-actions">
+                    <button type="button" class="btn btn-xs btn-outline" @click="triggerLocalFileImport('preflight_script')">上传脚本文件</button>
+                    <button type="button" class="btn btn-xs btn-outline" @click="fillPracticeTemplate('preflight_script')">填充标准模板</button>
+                  </div>
+                </div>
+                <textarea class="form-control mono deliv-code-area" style="min-height:130px !important;" v-model="newBlForm.practice.preflight_script" placeholder="检查 npu-smi info、Host OS/内核、DDR 与 ulimit -l 锁页内存、网卡 MTU、权重盘/独立 NVMe 等宿主机环境约束"></textarea>
+              </div>
+            </div>
+
+            <!-- Verify & Manuals Tab -->
+            <div v-if="newBlDeliverableTab === 'verify_docs'">
+              <div class="deliv-layer-external">
+                <div class="deliv-layer-head">
+                  <div class="deliv-layer-title">部署与验证指导手册</div>
+                  <button type="button" class="btn btn-xs btn-primary" @click="triggerManualUpload">+ 上传手册附件</button>
+                </div>
+                <div class="form-group" style="margin-bottom:8px;">
+                  <label>外部文档链接（Wiki / Git / OBS）</label>
+                  <input class="form-control mono" v-model="newBlForm.practice.manual_doc_url" placeholder="https://... 或 obs://..." />
+                </div>
+                <div v-if="!(newBlForm.practice.manual_attachments || []).length" class="muted" style="font-size:11.5px;">支持上传 .md / .pdf / .docx / .txt（单文件 ≤ 5MB），将自动打入部署包 `docs/` 目录。</div>
+                <div v-for="(att, ai) in (newBlForm.practice.manual_attachments || [])" :key="'nm-'+ai" style="display:flex; justify-content:space-between; align-items:center; padding:6px 10px; border:1px solid #e2e8f0; border-radius:6px; margin-top:6px; font-size:12px; background:#f8fafc;">
+                  <span class="mono">{{ att.filename }} <span class="muted">({{ formatBytes(att.size_bytes) }})</span></span>
+                  <div style="display:flex; gap:6px;">
+                    <button type="button" class="btn btn-xs btn-outline" @click="downloadAttachment(att)">下载</button>
+                    <button type="button" class="btn btn-xs btn-danger" @click="removeManualAttachment(ai)">删除</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="deliv-layer-external">
+                <div class="deliv-layer-head">
+                  <div class="deliv-layer-title">性能 / 精度测试脚本与测试用例附件</div>
+                  <div style="display:flex; gap:6px; align-items:center;">
+                    <select class="form-control" style="width:120px; padding:3px 6px; font-size:12px;" v-model="verifyUploadCategory">
+                      <option value="性能压测">性能压测</option>
+                      <option value="精度评测">精度评测</option>
+                      <option value="测试用例">测试用例</option>
+                      <option value="功能冒烟">功能冒烟</option>
+                      <option value="Proxy Demo">Proxy Demo</option>
+                      <option value="其他脚本">其他脚本</option>
+                    </select>
+                    <button type="button" class="btn btn-xs btn-primary" @click="triggerVerifyUpload">+ 上传测试附件</button>
+                  </div>
+                </div>
+                <div v-if="!(newBlForm.practice.verify_attachments || []).length" class="muted" style="font-size:11.5px;">支持批量上传 .sh / .py / .json / .jsonl / .csv / .yaml / .zip / .tar.gz（单文件 ≤ 5MB），将自动打入部署包 `tests/` 目录。</div>
+                <div v-for="(att, ai) in (newBlForm.practice.verify_attachments || [])" :key="'nv-'+ai" style="display:flex; justify-content:space-between; align-items:center; padding:6px 10px; border:1px solid #e2e8f0; border-radius:6px; margin-top:6px; font-size:12px; background:#f8fafc;">
+                  <span>
+                    <span class="badge badge-blue" style="margin-right:6px;">{{ att.category || '性能压测' }}</span>
+                    <span class="mono">{{ att.filename }}</span>
+                    <span class="muted" style="margin-left:6px;">({{ formatBytes(att.size_bytes) }})</span>
+                  </span>
+                  <div style="display:flex; gap:6px;">
+                    <button type="button" class="btn btn-xs btn-outline" @click="downloadAttachment(att)">下载</button>
+                    <button type="button" class="btn btn-xs btn-danger" @click="removeVerifyAttachment(ai)">删除</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="modal-footer">
+        <div class="muted" style="font-size:12px;">
+          第 {{ newBlStep }} / 3 步
+          <span v-if="newBlStep === 3"> · 可随时保存，缺失项支持在详情页继续补充</span>
+        </div>
+        <div style="display:flex; gap:8px;">
+          <button type="button" class="btn btn-outline" @click="showNewBaselineModal = false">取消</button>
+          <button v-if="newBlStep > 1" type="button" class="btn btn-outline" @click="goNewBlStep(newBlStep - 1)">← 上一步</button>
+          <button v-if="newBlStep < 3" type="button" class="btn btn-primary" @click="goNewBlStep(newBlStep + 1)">下一步 →</button>
+          <button type="button" :class="newBlStep === 3 ? 'btn btn-success' : 'btn btn-outline'" @click="submitNewBaseline">
+            保存
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL: CREATE / EDIT MODEL ==================== -->
+  <div v-if="showModelModal" class="modal-backdrop" @click.self="showModelModal = false">
+    <div class="modal" style="max-width:740px;">
+      <div class="modal-header">
+        <h3 style="margin:0;">{{ modelForm.id ? '✏️ 更新模型档案' : '+ 新增模型档案' }}</h3>
+        <button class="btn btn-sm btn-outline" @click="showModelModal = false">关闭</button>
+      </div>
+      <div class="modal-body">
+        <div v-if="modelForm.id && (modelForm.baseline_count || 0) > 0" class="alert alert-warn">
+          ⚠️ <b>引用影响提示</b>：当前模型已被场景基线库中 <b>{{ modelForm.baseline_count }}</b> 条基线引用。更新核心架构/参数信息将影响关联基线的展示、显存估算与寻优推荐结果，请谨慎修改！
+        </div>
+        <div class="grid-3">
+          <div class="form-group"><label>模型名称 <span class="req">*</span></label><input class="form-control" v-model="modelForm.name" placeholder="如 DeepSeek-V4.2" /></div>
+          <div class="form-group"><label>模型编码（唯一）</label><input class="form-control mono" v-model="modelForm.code" :disabled="!!modelForm.id" placeholder="留空自动生成" /></div>
+          <div class="form-group"><label>模型家族 <span class="req">*</span></label><input class="form-control" v-model="modelForm.family" placeholder="DeepSeek / Qwen / Llama" /></div>
+          <div class="form-group"><label>架构类型 <span class="req">*</span></label>
+            <select class="form-control" v-model="modelForm.arch_type">
+              <option value="MoE">MoE</option>
+              <option value="Encoder-Decoder MoE">Encoder-Decoder MoE</option>
+              <option value="Dense">Dense</option>
+            </select>
+          </div>
+          <div class="form-group"><label>任务类型</label>
+            <select class="form-control" v-model="modelForm.task_type">
+              <option value="LLM">LLM</option>
+              <option value="Reasoning">Reasoning</option>
+              <option value="MultiModal">MultiModal</option>
+              <option value="VLM">VLM</option>
+              <option value="Code">Code</option>
+            </select>
+          </div>
+          <div class="form-group"><label>注意力机制</label><input class="form-control" v-model="modelForm.attention_type" placeholder="MLA / Two-tier Sparse MLA / GQA" /></div>
+
+          <div class="form-group"><label>总参数 (B)</label><input type="number" step="0.1" class="form-control" v-model.number="modelForm.total_params_b" /></div>
+          <div class="form-group"><label>Prefill 激活参数 (B)</label><input type="number" step="0.1" class="form-control" v-model.number="modelForm.prefill_active_params_b" /></div>
+          <div class="form-group"><label>Decode 激活参数 (B)</label><input type="number" step="0.1" class="form-control" v-model.number="modelForm.active_params_b" /></div>
+
+          <div class="form-group"><label>最大上下文长度</label><input type="number" class="form-control" v-model.number="modelForm.max_context_len" /></div>
+          <div class="form-group"><label>单 Token KV 占用 (Bytes)</label><input type="number" class="form-control" v-model.number="modelForm.kv_bytes_per_token" /></div>
+          <div class="form-group"><label>投机解码方案</label><input class="form-control" v-model="modelForm.spec_decode_method" placeholder="DSpark / MTP / Eagle3 / 无" /></div>
+
+          <div class="form-group"><label>Tokenizer 模式</label><input class="form-control mono" v-model="modelForm.tokenizer_mode" placeholder="auto / deepseek_v41" /></div>
+          <div class="form-group"><label>Reasoning Parser</label><input class="form-control mono" v-model="modelForm.reasoning_parser" placeholder="deepseek_v41 / qwen3" /></div>
+          <div class="form-group"><label>Tool Call Parser</label><input class="form-control mono" v-model="modelForm.tool_call_parser" placeholder="deepseek_v41 / hermes" /></div>
+
+          <div class="form-group">
+            <label>含视觉塔 (ViT)</label>
+            <select class="form-control" v-model="modelForm.has_vision_tower">
+              <option :value="false">否（纯文本）</option>
+              <option :value="true">是（纯文本可裁剪 --language-model-only）</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label>含 Engram 外挂记忆</label>
+            <select class="form-control" v-model="modelForm.has_engram_memory">
+              <option :value="false">否</option>
+              <option :value="true">是（需规划 CPU Offload / DRAM）</option>
+            </select>
+          </div>
+          <div class="form-group"><label>Engram 容量 (GB)</label><input type="number" step="0.1" class="form-control" v-model.number="modelForm.engram_size_gb" :disabled="!modelForm.has_engram_memory" /></div>
+
+          <div class="form-group" style="grid-column:span 3;"><label>部署寻优与适配要点（如采样约束、显存与算子坑点）</label><textarea class="form-control" style="min-height:70px;" v-model="modelForm.architecture_notes"></textarea></div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-outline" @click="showModelModal = false">取消</button>
+        <button class="btn btn-primary" @click="submitModelForm">{{ modelForm.id ? '确认更新模型' : '创建并入库' }}</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL: MODEL DETAIL & WEIGHT ARCHIVE VARIANTS ==================== -->
+  <div v-if="selectedModelDetail" class="modal-backdrop" @click.self="closeModelVariantsModal">
+    <div class="modal" style="max-width:1040px;">
+      <div class="modal-header">
+        <div>
+          <span class="badge badge-blue">{{ selectedModelDetail.family }}</span>
+          <span class="badge badge-gray" style="margin-left:6px;">{{ selectedModelDetail.arch_type }}</span>
+          <span class="badge badge-green" style="margin-left:6px;">{{ selectedModelDetail.task_type }}</span>
+          <h3 style="margin:6px 0 0;">{{ selectedModelDetail.name }} · 架构详情与权重归档版本管理</h3>
+        </div>
+        <button class="btn btn-sm btn-outline" @click="closeModelVariantsModal">关闭</button>
+      </div>
+      <div class="modal-body">
+        <div v-if="(selectedModelDetail.baseline_count || 0) > 0" class="alert alert-warn" style="margin-bottom:12px;">
+          ⚠️ 当前模型已被 <b>{{ selectedModelDetail.baseline_count }}</b> 条场景基线引用，修改或删除权重归档版本时请确认不影响已有基线的权重获取。
+        </div>
+        <div class="grid-4" style="font-size:12.5px; background:#f8fafc; border:1px solid var(--border); border-radius:8px; padding:12px; margin-bottom:12px;">
+          <div><span class="muted">模型编码 / 家族</span><br/><b class="mono">{{ selectedModelDetail.code }}</b> · {{ selectedModelDetail.family }}</div>
+          <div><span class="muted">参数规模 (总 / P激活 / D激活)</span><br/><b class="mono">{{ selectedModelDetail.total_params_b }}B / {{ selectedModelDetail.prefill_active_params_b || selectedModelDetail.active_params_b }}B / {{ selectedModelDetail.active_params_b }}B</b></div>
+          <div><span class="muted">注意力 / 上下文 / KV</span><br/><b>{{ selectedModelDetail.attention_type }}</b><div class="muted">Max {{ (selectedModelDetail.max_context_len/1024).toFixed(0) }}K · {{ selectedModelDetail.kv_bytes_per_token }} B/tok</div></div>
+          <div><span class="muted">推理协议与加速特性</span><br/><span class="mono">{{ selectedModelDetail.reasoning_parser || '-' }} / {{ selectedModelDetail.tool_call_parser || '-' }}</span><div class="muted">{{ selectedModelDetail.spec_decode_method || '无投机解码' }}</div></div>
+        </div>
+        <div style="font-size:12.5px; color:#334155; margin-bottom:14px;">{{ selectedModelDetail.architecture_notes }}</div>
+
+        <div class="card-header" style="margin-bottom:10px;">
+          <h4 style="margin:0; font-size:14px;">📦 不同量化版本 / 参数版本的权重归档清单 ({{ (selectedModelDetail.variants || []).length }})</h4>
+          <button class="btn btn-sm btn-primary" @click="startAddVariant">+ 新增量化 / 参数权重版本</button>
+        </div>
+
+        <!-- Inline Add / Edit Variant Form -->
+        <div v-if="editingVariantIdx !== null" class="card" style="background:#f8fbff; border-color:#93c5fd; margin-bottom:14px;">
+          <div style="font-weight:700; margin-bottom:10px; font-size:13px;">
+            {{ editingVariantIdx === -1 ? '+ 新增权重归档版本' : '✏️ 编辑权重归档版本' }}
+          </div>
+          <div class="grid-3">
+            <div class="form-group"><label>版本名称 <span class="req">*</span></label><input class="form-control" v-model="variantForm.name" placeholder="如 FP8 (1214) / W4A8 (Ascend)" /></div>
+            <div class="form-group"><label>参数规格 / 权重日期</label><input class="form-control" v-model="variantForm.param_spec" placeholder="如 552B · 2026-12-14 或 32B" /></div>
+            <div class="form-group"><label>量化格式 <span class="req">*</span></label><input class="form-control" v-model="variantForm.quant_format" placeholder="MXFP4/MXFP8, W4A8, W8A8, BF16" /></div>
+            <div class="form-group"><label>磁盘占用 (GB) / 最低 HBM (GB)</label>
+              <div style="display:flex; gap:6px;">
+                <input type="number" class="form-control" v-model.number="variantForm.disk_gb" placeholder="磁盘GB" />
+                <input type="number" class="form-control" v-model.number="variantForm.min_vram_gb" placeholder="HBM GB" />
+              </div>
+            </div>
+            <div class="form-group" style="grid-column:span 2;"><label>推荐昇腾芯片（逗号分隔）</label><input class="form-control" v-model="variantForm.recommended_chips_str" placeholder="Ascend 950PR, Ascend 950DT" /></div>
+            <div class="form-group" style="grid-column:span 3;"><label>开源权重归档链接 (HF / ModelScope URL)</label><input class="form-control mono" v-model="variantForm.archive_url" placeholder="https://modelscope.cn/models/... 或 https://huggingface.co/..." /></div>
+            <div class="form-group" style="grid-column:span 3;"><label>内网镜像 / OBS / NAS 归档路径</label><input class="form-control mono" v-model="variantForm.internal_mirror_url" placeholder="obs://ascend-model-hub/... 或 /mnt/nas/models/..." /></div>
+            <div class="form-group" style="grid-column:span 3;"><label>版本说明</label><input class="form-control" v-model="variantForm.notes" placeholder="精度/适用芯片/特性备注..." /></div>
+          </div>
+          <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:10px;">
+            <button class="btn btn-sm btn-outline" @click="editingVariantIdx = null">取消</button>
+            <button class="btn btn-sm btn-primary" @click="saveVariantToModel">保存</button>
+          </div>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>版本 / 参数规格</th>
+                <th>量化</th>
+                <th>体积 / 最低HBM</th>
+                <th>权重归档链接（开源 & 内网镜像）</th>
+                <th>推荐芯片</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="(v, idx) in (selectedModelDetail.variants || [])" :key="idx">
+                <td>
+                  <div style="font-weight:700;">{{ v.name }}</div>
+                  <div class="muted">{{ v.param_spec || v.checkpoint }}</div>
+                </td>
+                <td><span class="badge badge-blue">{{ v.quant_format }}</span></td>
+                <td class="mono" style="font-size:12px;">
+                  <div>磁盘: {{ v.disk_gb }} GB</div>
+                  <div><b>HBM ≥ {{ v.min_vram_gb }} GB</b></div>
+                </td>
+                <td>
+                  <div v-if="v.archive_url" style="margin-bottom:4px; display:flex; align-items:center; gap:6px;">
+                    <a class="link-pill mono" :href="v.archive_url" target="_blank" rel="noopener noreferrer" :title="v.archive_url">🔗 {{ v.archive_url }}</a>
+                    <button class="btn btn-xs btn-outline" @click="copyText(v.archive_url)">复制</button>
+                  </div>
+                  <div v-if="v.internal_mirror_url" style="display:flex; align-items:center; gap:6px;">
+                    <span class="badge badge-gray mono" style="max-width:240px; overflow:hidden; text-overflow:ellipsis;" :title="v.internal_mirror_url">🗄️ {{ v.internal_mirror_url }}</span>
+                    <button class="btn btn-xs btn-outline" @click="copyText(v.internal_mirror_url)">复制</button>
+                  </div>
+                  <div v-if="v.notes" class="muted" style="margin-top:4px; font-size:11.5px;">{{ v.notes }}</div>
+                </td>
+                <td>
+                  <div style="display:flex; gap:4px; flex-wrap:wrap; max-width:160px;">
+                    <span v-for="ch in (v.recommended_chips || [])" :key="ch" class="badge badge-gray">{{ ch }}</span>
+                  </div>
+                </td>
+                <td>
+                  <div style="display:flex; gap:4px;">
+                    <button class="btn btn-xs btn-outline" @click="startEditVariant(idx, v)">编辑</button>
+                    <button class="btn btn-xs btn-danger" @click="removeVariantFromModel(idx)">删除</button>
+                  </div>
+                </td>
+              </tr>
+              <tr v-if="!selectedModelDetail.variants || !selectedModelDetail.variants.length">
+                <td colspan="6" style="text-align:center; padding:18px;" class="muted">暂无归档权重版本，点击右上角新增</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast -->
+  <div v-if="toastMsg" class="toast">{{ toastMsg }}</div>
+</div>
+<script src="/assets/model-registry-store.js?v=20261228-02"></script>
+<script src="/assets/model-registry.js?v=20261228-09"></script>
+<script src="/assets/hardware-registry.js?v=20261228-06"></script>
+<script src="/assets/app.js?v=20261228-18"></script>
+</body>
+</html>

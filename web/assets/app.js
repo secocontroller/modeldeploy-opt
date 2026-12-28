@@ -1,0 +1,2623 @@
+const { createApp } = Vue;
+
+const app = createApp({
+  data() {
+    return {
+      activeView: 'baselines',
+      modelRegistryPage: 'list',
+      modelRegistryNavToken: 0,
+      hwCreateToken: 0,
+      stats: {},
+      hardwareList: [],
+      models: [],
+      baselines: [],
+      allBaselines: [],
+      validations: [],
+      toastMsg: '',
+
+      // Recommend & Recipe state (pre-filled with user's flagship scenario!)
+      recLoading: false,
+      showRecAdvanced: false,
+      l1Expanded: false,
+      simDiffExpanded: false,
+      recipeViewTab: 'scripts',
+      recipeRoleTab: 'prefill',
+      recProgress: { visible: false, running: false, hasError: false, steps: [] },
+      selectedRecCompareIds: [],
+      gapInspectCandidate: null,
+      recForm: {
+        model_query: 'DeepSeek-V4.1-Flash',
+        card_id: 0,
+        chip_model: 'Ascend 950PR',
+        deploy_form: 'node',
+        interconnect_type: 'UB / HCCS',
+        inter_node_network: 'RoCE v2 400G',
+        host_ddr_gb: 1024,
+        node_count: 2,
+        cards_per_node: 8,
+        total_npus: 16,
+        input_len: 16384,
+        output_len: 1024,
+        concurrency: 64,
+        target_ttft_ms: 150,
+        target_tpot_ms: 10,
+        engine_name: '',
+        deploy_mode: '',
+        quantization: '',
+        multimodal_enabled: false,
+        include_cross_model: false,
+        include_unpublished: false,
+        general_only: false,
+        prefill_host_ip: '10.10.1.11',
+        decode_host_ip: '10.10.1.12',
+        proxy_host_ip: '',
+        proxy_mode: '',
+        nic_name: 'enp189s0f0',
+        weight_dir: '',
+        target_image_uri: '',
+        target_weight_uri: '',
+        visible_devices: '0-7',
+        service_port: 8000,
+        proxy_port: 1999,
+        dp_rpc_port: 13355,
+        shm_size: '512g',
+        meta_service_ip: '',
+        dedicated_nvme_device: '/dev/nvme0n1'
+      },
+      recResult: null,
+      selectedCandidate: null,
+      selectedRecipeMode: '',
+      activeRecipe: null,
+      activeRecipeTab: '',
+
+      // Baselines filter, sort & detail workbench
+      customerOptions: ['腾讯', '字节', '蚂蚁', '小红书', '阿里', '百度', '美团', '华为云', '其它'],
+      blFilter: { keyword: '', model_id: '', chip_model: '', maturity: '', publish_status: '', reuse_scope: '', customer_name: '' },
+      blSortBy: 'updated',
+      showCompareModal: false,
+      detailBaseline: null,
+      detailTab: 'overview',
+      detailStep: 1,
+      detailDeliverableTab: 'prefill',
+      editingBaselineId: 0,
+
+      // Models base registry filter & weight archive modal
+      modelFilter: { keyword: '', family: '', arch_type: '', task_type: '' },
+      selectedModelDetail: null,
+      editingVariantIdx: null, // -1 for new, >=0 for editing existing
+      variantForm: {
+        name: '', param_spec: '', checkpoint: '', quant_format: 'FP8',
+        archive_url: '', internal_mirror_url: '', checksum: '',
+        disk_gb: 0, min_vram_gb: 0, recommended_chips_str: '', notes: ''
+      },
+
+      // Hardware base registry filter
+      hwFilter: { series: '', fp8: '' },
+
+      // Deliverables workbench
+      selectedDelBaselineID: null,
+      currentDeliverables: [],
+      showDelModal: false,
+      delForm: { id: 0, category: 'startup_prefill', title: '', filename: '', format: 'bash', description: '', content: '' },
+
+      // Fork modal
+      showForkModal: false,
+      forkParent: {},
+      forkForm: {
+        new_code: '', new_title: '', new_version: 'v2.0', maturity: 'Verified-Lab',
+        owner_fde: '', project_source: '', optimization_diff: '',
+        chip_model: '', ttft_p90_ms: 0, tpot_p90_ms: 0, total_throughput_tps: 0, validation_run_id: null
+      },
+
+      // Validation modal
+      showValidationModal: false,
+      valForm: {
+        baseline_id: 0, project_name: '', tester: '', target_chip: 'Ascend 950PR',
+        target_nodes: 2, target_npus: 16, workload_desc: '16K input + 1K output @ concurrency 64',
+        target_ttft_ms: 150, target_tpot_ms: 10, measured_ttft_p90_ms: 132, measured_tpot_p90_ms: 8.8,
+        measured_throughput_tps: 4950, accuracy_pass: true, notes: ''
+      },
+
+      // New baseline modal
+      showNewBaselineModal: false,
+      newBlStep: 1,
+      newBlDeliverableTab: 'prefill',
+      pendingFileImportField: '',
+      verifyUploadCategory: '性能压测',
+      previewAttachment: null,
+      showAddSlaReq: false,
+      newSlaReqDraft: { name: '', unit: '' },
+      showAddSlaRes: false,
+      newSlaResDraft: { name: '', unit: '' },
+      npuPrecisionOptions: ['BF16', 'FP16', 'FP8', 'MXFP8', 'MXFP4', 'W8A8', 'W8A8C8', 'W4A8', 'W4A8C8', 'W4A16', 'W8A16'],
+      registrySnapshot: { families: [], models: [], artifacts: [] },
+      newBlForm: {
+        code: '', title: '', model_id: 0, model_name: '', artifact_key: '', model_variant: '', weight_uri: '',
+        version: 'v1.0', maturity: 'Verified-Lab', publish_status: 'published',
+        reuse_scope: 'general', customer_name: '其它',
+        card_id: 0, chip_model: '', node_form_factor: '', node_count: 1, npus_per_node: 8, total_npus: 8,
+        deploy_hardware_config: {
+          deploy_form: 'node',
+          nodes: 1,
+          cards_per_node: 8,
+          total_cards: 8,
+          interconnect_type: 'HCCS / UB',
+          inter_node_network: 'RoCE v2 400G',
+          host_ddr_gb: 1024
+        },
+        engine_name: 'vLLM', engine_version: '', cann_version: '',
+        deploy_mode: 'PD-Disaggregated', kv_pool_enabled: false, topology_summary: '', quantization: 'FP8', kv_cache_dtype: 'fp8',
+        topology_spec: {
+          p_instances: 1, d_instances: 1,
+          p_tp: 1, p_dp: 8, p_pp: 1, p_ep: 1, p_pcp: 1,
+          d_tp: 1, d_dp: 8, d_pp: 1, d_ep: 1,
+          c_tp: 8, c_dp: 1, c_pp: 1, c_ep: 1
+        },
+        input_len_avg: 4096, output_len_avg: 1024, concurrency: 32, prefix_cache_hit_ratio: 0,
+        target_ttft_ms: 150, target_tpot_ms: 10,
+        ttft_p90_ms: 0, tpot_p90_ms: 0, total_throughput_tps: 0,
+        image_uri: '', owner_fde: '', summary: '',
+        sla_req_custom: [], sla_res_custom: [],
+        practice: {
+          proxy_mode: 'bundled',
+          proxy_orchestration_api: '',
+          proxy_interface_doc_url: '',
+          proxy_interface_docs: [],
+          restricted_items: [],
+          replacement_guide: '',
+          prefill_weight_mode: 'registry',
+          decode_weight_mode: 'registry',
+          colocated_weight_mode: 'registry',
+          prefill_custom_weight_label: '',
+          decode_custom_weight_label: '',
+          colocated_custom_weight_label: '',
+          prefill_image: '', decode_image: '', proxy_image: '', colocated_image: '', memcache_image: '',
+          prefill_weight_uri: '', decode_weight_uri: '', colocated_weight_uri: '',
+          prefill_docker_args: 'docker run -itd --net=host --shm-size={{SHM_SIZE}} -v /usr/local/Ascend/driver:/usr/local/Ascend/driver -v {{WEIGHT_DIR}}:/models {{IMAGE_URI}} bash',
+          decode_docker_args: 'docker run -itd --net=host --shm-size={{SHM_SIZE}} -v /usr/local/Ascend/driver:/usr/local/Ascend/driver -v {{WEIGHT_DIR}}:/models {{IMAGE_URI}} bash',
+          proxy_docker_args: 'docker run -itd --net=host {{IMAGE_URI}} bash',
+          memcache_docker_args: 'docker run -itd --net=host --shm-size={{SHM_SIZE}} -v /usr/local/Ascend/driver:/usr/local/Ascend/driver {{IMAGE_URI}} bash',
+          colocated_docker_args: 'docker run -itd --net=host --shm-size={{SHM_SIZE}} -v /usr/local/Ascend/driver:/usr/local/Ascend/driver -v {{WEIGHT_DIR}}:/models {{IMAGE_URI}} bash',
+          deploy_config: '', prefill_node_config: '', decode_node_config: '', proxy_node_config: '', colocated_node_config: '', memcache_node_config: '',
+          preflight_script: '',
+          risk_notes: '',
+          host_requirements: {
+            npu_driver_hdk: '',
+            npu_driver_hdk_uri: ''
+          },
+          verify_attachments: [],
+          manual_attachments: [],
+          manual_doc_url: '',
+          verify_script: '',
+          extra_files: [],
+          external_repo_url: ''
+        }
+      },
+
+      // Create / Edit model modal
+      showModelModal: false,
+      modelForm: {
+        id: 0, code: '', name: '', family: 'DeepSeek', task_type: 'LLM', arch_type: 'MoE',
+        total_params_b: 500, active_params_b: 16, prefill_active_params_b: 8,
+        attention_type: 'MLA', max_context_len: 131072, kv_bytes_per_token: 0,
+        has_vision_tower: false, has_engram_memory: false, engram_size_gb: 0,
+        spec_decode_method: '', tokenizer_mode: 'auto', reasoning_parser: '', tool_call_parser: '',
+        architecture_notes: '', variants: [], baseline_count: 0
+      }
+    };
+  },
+
+  computed: {
+    registryModelCount() {
+      try {
+        if (window.ModelRegistryStore) {
+          const db = window.ModelRegistryStore.load();
+          if (db && Array.isArray(db.models)) return db.models.length;
+        }
+      } catch (e) {}
+      return (this.models || []).length;
+    },
+    baselineModelOptions() {
+      const seen = new Set();
+      const opts = [];
+      (this.registrySnapshot.models || []).forEach(rm => {
+        if (!rm || !rm.name) return;
+        const key = rm.name.toLowerCase();
+        if (seen.has(key)) return;
+        seen.add(key);
+        const backend = (this.models || []).find(bm => (bm.name || '').toLowerCase() === key);
+        opts.push({ name: rm.name, registryModel: rm, backendModel: backend || null });
+      });
+      (this.models || []).forEach(bm => {
+        if (!bm || !bm.name) return;
+        const key = bm.name.toLowerCase();
+        if (seen.has(key)) return;
+        seen.add(key);
+        opts.push({ name: bm.name, registryModel: null, backendModel: bm });
+      });
+      return opts;
+    },
+    isNewBlPDDisagg() {
+      return this.newBlForm.deploy_mode === 'PD-Disaggregated' || this.newBlForm.deploy_mode === 'PD-Memcache';
+    },
+    isNewBlMemcache() {
+      return this.isNewBlPDDisagg && (Number(this.newBlForm.node_count) || 1) > 1 && !!(this.newBlForm.kv_pool_enabled || this.newBlForm.deploy_mode === 'PD-Memcache');
+    },
+    deployModeShortLabel() {
+      if (this.newBlForm.deploy_mode === 'Colocated') return this.isNewBlMemcache ? 'PD混合 + KV池化' : 'PD混合';
+      if (this.isNewBlMemcache) return 'PD分离 + KV池化';
+      return 'PD分离';
+    },
+    computedTopologySummary() {
+      const ts = (this.newBlForm && this.newBlForm.topology_spec) || {};
+      const fmtPar = (tp, dp, pp, ep, pcp) => {
+        const parts = [`TP${Math.max(1, Number(tp) || 1)}`, `DP${Math.max(1, Number(dp) || 1)}`];
+        if ((Number(pcp) || 1) > 1) parts.push(`PCP${Number(pcp)}`);
+        if ((Number(pp) || 1) > 1) parts.push(`PP${Number(pp)}`);
+        if ((Number(ep) || 1) > 1) parts.push(`EP${Number(ep)}`);
+        return parts.join('/');
+      };
+      if (this.isNewBlPDDisagg) {
+        const pCnt = Math.max(1, Number(ts.p_instances) || 1);
+        const dCnt = Math.max(1, Number(ts.d_instances) || 1);
+        return `${pCnt}P${dCnt}D (P: ${fmtPar(ts.p_tp, ts.p_dp, ts.p_pp, ts.p_ep, ts.p_pcp)} + D: ${fmtPar(ts.d_tp, ts.d_dp, ts.d_pp, ts.d_ep, 1)})`;
+      }
+      return `PD混合 (${fmtPar(ts.c_tp, ts.c_dp, ts.c_pp, ts.c_ep, 1)})`;
+    },
+    newBlDeliverableTabs() {
+      const p = (this.newBlForm && this.newBlForm.practice) || {};
+      const hasText = (v) => !!(v && String(v).trim());
+      if (this.isNewBlPDDisagg) {
+        const proxyFilled = p.proxy_mode === 'custom'
+          ? (hasText(p.proxy_orchestration_api) || hasText(p.proxy_interface_doc_url) || (Array.isArray(p.proxy_interface_docs) && p.proxy_interface_docs.length > 0))
+          : (hasText(p.proxy_image) || hasText(p.proxy_node_config));
+        const tabs = [
+          { key: 'prefill', label: 'Prefill (P)', sub: '镜像 / 权重 / 启动', filled: hasText(p.prefill_image) || hasText(p.prefill_weight_uri) || hasText(p.prefill_node_config) },
+          { key: 'decode', label: 'Decode (D)', sub: '镜像 / 权重 / 启动', filled: hasText(p.decode_image) || hasText(p.decode_weight_uri) || hasText(p.decode_node_config) },
+          { key: 'proxy', label: 'Proxy', sub: p.proxy_mode === 'custom' ? '客户自定义接口' : '镜像 / 路由配置', filled: proxyFilled }
+        ];
+        if (this.isNewBlMemcache) {
+          tabs.push({ key: 'kv_pool', label: 'KV池化 (Memcache)', sub: '池化镜像 / 启动', filled: hasText(p.memcache_image) || hasText(p.memcache_node_config) });
+        }
+        tabs.push({ key: 'host_env', label: '宿主机与集群配置', sub: 'NPU 宿主机 / ENV / 约束', filled: this.hasHostRequirements(p.host_requirements) || hasText(p.deploy_config) || hasText(p.preflight_script) });
+        tabs.push({ key: 'verify_docs', label: '验收测试与手册', sub: '测试附件 / 手册 / 脚本', filled: hasText(p.manual_doc_url) || (Array.isArray(p.verify_attachments) && p.verify_attachments.length > 0) || (Array.isArray(p.manual_attachments) && p.manual_attachments.length > 0) });
+        return tabs;
+      }
+      const colocatedTabs = [
+        { key: 'colocated', label: '推理服务节点', sub: '镜像 / 权重 / 启动', filled: hasText(p.colocated_image) || hasText(p.colocated_weight_uri) || hasText(p.colocated_node_config) }
+      ];
+      if (this.isNewBlMemcache) {
+        colocatedTabs.push({ key: 'kv_pool', label: 'KV池化 (Memcache)', sub: '池化镜像 / 启动', filled: hasText(p.memcache_image) || hasText(p.memcache_node_config) });
+      }
+      colocatedTabs.push({ key: 'host_env', label: '宿主机与集群配置', sub: 'NPU 宿主机 / ENV / 约束', filled: this.hasHostRequirements(p.host_requirements) || hasText(p.deploy_config) || hasText(p.preflight_script) });
+      colocatedTabs.push({ key: 'verify_docs', label: '验收测试与手册', sub: '测试附件 / 手册 / 脚本', filled: hasText(p.manual_doc_url) || (Array.isArray(p.verify_attachments) && p.verify_attachments.length > 0) || (Array.isArray(p.manual_attachments) && p.manual_attachments.length > 0) });
+      return colocatedTabs;
+    },
+    newBlManifestItems() {
+      return this.buildNewBlDeliverables();
+    },
+    newBlSlaStatus() {
+      const mTtft = Number(this.newBlForm.ttft_p90_ms) || 0;
+      const mTpot = Number(this.newBlForm.tpot_p90_ms) || 0;
+      const tTtft = Number(this.newBlForm.target_ttft_ms) || 0;
+      const tTpot = Number(this.newBlForm.target_tpot_ms) || 0;
+      return {
+        hasMeasured: mTtft > 0 || mTpot > 0,
+        ttftPass: tTtft > 0 && mTtft > 0 ? mTtft <= tTtft : null,
+        tpotPass: tTpot > 0 && mTpot > 0 ? mTpot <= tTpot : null
+      };
+    },
+    validationPassRate() {
+      const total = this.stats.validation_count || 0;
+      if (!total) return '—';
+      const pass = this.stats.validation_pass_count || 0;
+      return `${Math.round((pass / total) * 100)}%`;
+    },
+    baselineKpiStats() {
+      const list = (this.allBaselines && this.allBaselines.length) ? this.allBaselines : (this.baselines || []);
+      const res = {
+        total: list.length,
+        pubTotal: 0, pubProd: 0, pubPoc: 0,
+        unpubTotal: 0, unpubProd: 0, unpubPoc: 0, unpubDraft: 0
+      };
+      list.forEach(b => {
+        const pub = b.publish_status || (b.maturity === 'Draft' ? 'unpublished' : 'published');
+        if (pub === 'published') {
+          res.pubTotal += 1;
+          if (b.maturity === 'Verified-Prod') res.pubProd += 1;
+          else if (b.maturity === 'Verified-Lab') res.pubPoc += 1;
+        } else {
+          res.unpubTotal += 1;
+          if (b.maturity === 'Verified-Prod') res.unpubProd += 1;
+          else if (b.maturity === 'Verified-Lab') res.unpubPoc += 1;
+          else if (b.maturity === 'Draft') res.unpubDraft += 1;
+        }
+      });
+      return res;
+    },
+    sortedBaselines() {
+      const list = [...(this.baselines || [])];
+      if (this.blSortBy === 'ttft_asc') {
+        return list.sort((a, b) => (a.ttft_p90_ms || 999999) - (b.ttft_p90_ms || 999999));
+      }
+      if (this.blSortBy === 'tpot_asc') {
+        return list.sort((a, b) => (a.tpot_p90_ms || 999999) - (b.tpot_p90_ms || 999999));
+      }
+      if (this.blSortBy === 'throughput_desc') {
+        return list.sort((a, b) => (b.total_throughput_tps || 0) - (a.total_throughput_tps || 0));
+      }
+      return list;
+    },
+    showRecDiagnostics() {
+      if (this.recProgress && (this.recProgress.running || this.recProgress.hasError)) return true;
+      if (this.recResult && this.recResult.l1_precheck && this.recResult.l1_precheck.overall_status !== 'PASS') return true;
+      if (this.recResult && (!this.recResult.candidates || this.recResult.candidates.length === 0)) return true;
+      return false;
+    },
+    compareBaselinesList() {
+      const cands = (this.recResult && this.recResult.candidates) || [];
+      return cands
+        .filter(c => this.selectedRecCompareIds.includes(c.cand_key))
+        .map(c => ({
+          ...c.baseline,
+          cand_key: c.cand_key,
+          is_simulated: !!(c.sim_result),
+          source_label: c.sim_result ? '基线+仿真寻优' : (c.sim_optimizable ? '可仿真寻优' : '基线库匹配'),
+          total_score: c.total_score
+        }));
+    },
+    compareBest() {
+      const list = this.compareBaselinesList;
+      const posMin = (arr) => {
+        const vals = arr.filter(v => v > 0);
+        return vals.length ? Math.min(...vals) : 0;
+      };
+      const posMax = (arr) => {
+        const vals = arr.filter(v => v > 0);
+        return vals.length ? Math.max(...vals) : 0;
+      };
+      return {
+        ttft: posMin(list.map(b => b.ttft_p90_ms || 0)),
+        tpot: posMin(list.map(b => b.tpot_p90_ms || 0)),
+        tps: posMax(list.map(b => b.total_throughput_tps || 0)),
+        tpsNpu: posMax(list.map(b => b.throughput_per_npu_tps || 0))
+      };
+    },
+    detailPDArtifacts() {
+      const b = this.detailBaseline;
+      if (!b) return null;
+      const mode = String(b.deploy_mode || '').toLowerCase();
+      if (!mode.includes('pd-disagg') && !mode.includes('pd-memcache') && !mode.includes('pd分离')) {
+        return null;
+      }
+      const practice = (this.detailBaselineProfile && this.detailBaselineProfile.practice) || {};
+      const proxyMode = practice.proxy_mode === 'custom' ? 'custom' : 'bundled';
+      return {
+        proxy_mode: proxyMode,
+        proxy_orchestration_api: practice.proxy_orchestration_api || '',
+        proxy_interface_doc_url: practice.proxy_interface_doc_url || '',
+        proxy_interface_docs: Array.isArray(practice.proxy_interface_docs) ? practice.proxy_interface_docs : [],
+        prefill_image: practice.prefill_image || b.image_uri || '',
+        decode_image: practice.decode_image || b.image_uri || '',
+        proxy_image: proxyMode === 'bundled' ? (practice.proxy_image || b.image_uri || '') : '',
+        prefill_weight_uri: practice.prefill_weight_uri || b.weight_uri || '',
+        decode_weight_uri: practice.decode_weight_uri || b.weight_uri || ''
+      };
+    },
+    detailParallelRoles() {
+      const pc = (this.detailBaseline && this.detailBaseline.parallel_config) || {};
+      const roles = [];
+      if (pc.prefill) roles.push({ label: 'Prefill 角色', cfg: pc.prefill });
+      if (pc.decode) roles.push({ label: 'Decode 角色', cfg: pc.decode });
+      if (pc.colocated) roles.push({ label: 'Colocated 混布角色', cfg: pc.colocated });
+      return roles;
+    },
+    detailBaselineProfile() {
+      const raw = this.detailBaseline && this.detailBaseline.profile_json;
+      if (!raw) return {};
+      if (typeof raw === 'string') {
+        try { return JSON.parse(raw); } catch (e) { return {}; }
+      }
+      return raw;
+    },
+    isDetailPDDisagg() {
+      const m = String((this.detailBaseline && this.detailBaseline.deploy_mode) || '').toLowerCase();
+      return m.includes('pd-disagg') || m.includes('pd-memcache') || m.includes('pd分离');
+    },
+    isDetailMemcache() {
+      const m = String((this.detailBaseline && this.detailBaseline.deploy_mode) || '').toLowerCase();
+      const pc = (this.detailBaseline && this.detailBaseline.parallel_config) || {};
+      return m.includes('memcache') || !!pc.kv_pool_enabled;
+    },
+    detailPractice() {
+      return (this.detailBaselineProfile && this.detailBaselineProfile.practice) || {};
+    },
+    detailNormEngine() {
+      const rawEng = String((this.detailBaseline && this.detailBaseline.engine_name) || 'vLLM').trim();
+      if (rawEng === 'vLLM-Ascend' || rawEng === 'vllm-ascend' || rawEng === 'vllm-omni') return 'vLLM';
+      if (rawEng === 'SGLang-Ascend' || rawEng === 'sglang-ascend') return 'SGLang';
+      return rawEng;
+    },
+    detailDeliverablesByRole() {
+      const g = { prefill: [], decode: [], proxy: [], kv_pool: [], colocated: [], global_config: [], global_verify: [] };
+      const list = (this.detailBaseline && this.detailBaseline.deliverables) || [];
+      list.forEach(d => {
+        if (!d) return;
+        const k = `${d.category || ''} ${d.filename || ''} ${d.title || ''}`.toLowerCase();
+        if (k.includes('prefill') && !k.includes('verify') && !k.includes('smoke')) {
+          g.prefill.push(d);
+        } else if (k.includes('decode') && !k.includes('verify') && !k.includes('smoke')) {
+          g.decode.push(d);
+        } else if (k.includes('proxy') && !k.includes('verify') && !k.includes('smoke')) {
+          g.proxy.push(d);
+        } else if ((k.includes('memcache') || k.includes('kv_pool') || k.includes('kv池')) && !k.includes('verify') && !k.includes('smoke')) {
+          g.kv_pool.push(d);
+        } else if (k.includes('smoke') || k.includes('verify') || k.includes('benchmark') || k.includes('压测') || k.includes('验收') || k.includes('烟测')) {
+          g.global_verify.push(d);
+        } else if (k.includes('env') || k.includes('container') || k.includes('patch') || k.includes('cluster') || k.includes('runbook') || k.includes('deploy_config') || k.includes('preflight') || k.includes('容器') || k.includes('环境')) {
+          g.global_config.push(d);
+        } else if (!this.isDetailPDDisagg) {
+          g.colocated.push(d);
+        } else {
+          g.global_config.push(d);
+        }
+      });
+      return g;
+    },
+    detailRoleTabs() {
+      if (!this.detailBaseline) return [];
+      const g = this.detailDeliverablesByRole;
+      const p = this.detailPractice;
+      if (this.isDetailPDDisagg) {
+        const tabs = [
+          { key: 'prefill', label: 'Prefill (P)', filled: !!(p.prefill_image || p.prefill_weight_uri || g.prefill.length) },
+          { key: 'decode', label: 'Decode (D)', filled: !!(p.decode_image || p.decode_weight_uri || g.decode.length) },
+          { key: 'proxy', label: 'Proxy', filled: p.proxy_mode === 'custom' ? !!(p.proxy_orchestration_api || p.proxy_interface_doc_url || (p.proxy_interface_docs || []).length) : !!(p.proxy_image || g.proxy.length) }
+        ];
+        if (this.isDetailMemcache) {
+          tabs.push({ key: 'kv_pool', label: 'KV池化 (Memcache)', filled: g.kv_pool.length > 0 });
+        }
+        tabs.push({ key: 'host_env', label: '宿主机与集群配置', filled: !!(this.hasHostRequirements(p.host_requirements) || p.risk_notes || g.global_config.length) });
+        tabs.push({ key: 'verify_docs', label: '验收测试与手册', filled: !!(p.manual_doc_url || (p.verify_attachments || []).length || (p.manual_attachments || []).length || g.global_verify.length) });
+        return tabs;
+      }
+      const detailColocatedTabs = [
+        { key: 'colocated', label: '合并服务', filled: !!(this.detailBaseline.image_uri || this.detailBaseline.weight_uri || g.colocated.length) }
+      ];
+      if (this.isDetailMemcache) {
+        detailColocatedTabs.push({ key: 'kv_pool', label: 'KV池化 (Memcache)', filled: g.kv_pool.length > 0 });
+      }
+      detailColocatedTabs.push({ key: 'host_env', label: '宿主机与集群配置', filled: !!(this.hasHostRequirements(p.host_requirements) || p.risk_notes || g.global_config.length) });
+      detailColocatedTabs.push({ key: 'verify_docs', label: '验收测试与手册', filled: !!(p.manual_doc_url || (p.verify_attachments || []).length || (p.manual_attachments || []).length || g.global_verify.length) });
+      return detailColocatedTabs;
+    },
+    selectedBaselineModelArtifacts() {
+      const selName = (this.newBlForm.model_name || '').toLowerCase();
+      if (!selName) return [];
+      const opt = this.baselineModelOptions.find(o => o.name.toLowerCase() === selName);
+      if (!opt) return [];
+
+      // 1. Prefer Weight Artifacts created in Model Registry
+      if (opt.registryModel) {
+        const regArts = (this.registrySnapshot.artifacts || [])
+          .filter(a => a.modelId === opt.registryModel.id)
+          .sort((a, b) => (b.releaseDate || b.createdAt || '').localeCompare(a.releaseDate || a.createdAt || ''));
+        if (regArts.length > 0) {
+          return regArts.map(a => {
+            const verPart = (a.versionTag && !(a.name || '').includes(a.versionTag)) ? ` (${a.versionTag})` : '';
+            const quantPart = a.quantizationMethod && a.quantizationMethod !== 'None'
+              ? `${a.weightDtype}/${a.quantizationMethod}`
+              : (a.weightDtype || 'FP8');
+            return {
+              key: a.id,
+              label: a.name,
+              model_variant: a.name,
+              quantization: quantPart,
+              weight_uri: a.artifactUri || ''
+            };
+          });
+        }
+      }
+
+      // 2. Fallback to backend model variants if no registry artifacts exist
+      if (opt.backendModel && Array.isArray(opt.backendModel.variants)) {
+        return opt.backendModel.variants.map((v, idx) => ({
+          key: `backend-${idx}-${v.name}`,
+          label: v.name,
+          model_variant: v.name,
+          quantization: v.quant_format || 'FP8',
+          weight_uri: v.internal_mirror_url || v.archive_url || ''
+        }));
+      }
+      return [];
+    },
+    selectedRecCard() {
+      return (this.hardwareList || []).find(h => h.chip_model === this.recForm.chip_model || h.id === this.recForm.card_id) || null;
+    },
+    newBlHardwareSummary() {
+      const card = (this.hardwareList || []).find(h => h.id === this.newBlForm.card_id);
+      if (!card) return '-';
+      const total = this.newBlForm.total_npus || 0;
+      const hbmPerCard = card.hbm_capacity_gb || card.hbm_per_npu_gb || 0;
+      const totalHBM = hbmPerCard * total;
+      return `${card.chip_model} · ${total}卡 · 总HBM ${totalHBM}GB`;
+    },
+    viewMeta() {
+      const map = {
+        models: { title: '模型档案库', sub: '' },
+        hardware: { title: '设备档案库', sub: '' },
+        baselines: { title: '模型场景基线库', sub: '沉淀已验证的商用/实验场景基线、交付形态拓扑与实测 SLA 指标' },
+        recommend: { title: '模型场景配方寻优', sub: '输入目标模型、昇腾设备与 SLA 要求，自动匹配已发布基线并生成可执行部署配方' }
+      };
+      return map[this.activeView] || map.models;
+    },
+    currentRecipeSection() {
+      if (!this.activeRecipe || !this.activeRecipe.sections) return null;
+      return this.activeRecipe.sections.find(s => s.key === this.activeRecipeTab) || this.activeRecipe.sections[0];
+    },
+    isActiveRecipePDDisagg() {
+      const m = String((this.activeRecipe && this.activeRecipe.deploy_mode) || '').toLowerCase();
+      return m.includes('pd-disagg') || m.includes('pd-memcache') || m.includes('pd分离');
+    },
+    isActiveRecipeMemcache() {
+      const m = String((this.activeRecipe && this.activeRecipe.deploy_mode) || '').toLowerCase();
+      return m.includes('memcache');
+    },
+    activeRecipeGroupedSections() {
+      const g = { prefill: [], decode: [], proxy: [], kv_pool: [], colocated: [], global_config: [], global_verify: [] };
+      const secs = (this.activeRecipe && this.activeRecipe.sections) || [];
+      secs.forEach(sec => {
+        if (!sec || sec.key === 'advisory_md') return;
+        const k = `${sec.key || ''} ${sec.filename || ''} ${sec.title || ''}`.toLowerCase();
+        if (k.includes('prefill') && !k.includes('verify') && !k.includes('smoke')) {
+          g.prefill.push(sec);
+        } else if (k.includes('decode') && !k.includes('verify') && !k.includes('smoke')) {
+          g.decode.push(sec);
+        } else if (k.includes('proxy') && !k.includes('verify') && !k.includes('smoke')) {
+          g.proxy.push(sec);
+        } else if ((k.includes('memcache') || k.includes('kv_pool') || k.includes('kv池')) && !k.includes('verify') && !k.includes('smoke')) {
+          g.kv_pool.push(sec);
+        } else if (k.includes('smoke') || k.includes('verify') || k.includes('benchmark') || k.includes('压测') || k.includes('验收') || k.includes('烟测')) {
+          g.global_verify.push(sec);
+        } else if (k.includes('env') || k.includes('container') || k.includes('patch') || k.includes('cluster') || k.includes('runbook') || k.includes('deploy_config') || k.includes('容器') || k.includes('环境')) {
+          g.global_config.push(sec);
+        } else if (!this.isActiveRecipePDDisagg) {
+          g.colocated.push(sec);
+        } else {
+          g.global_config.push(sec);
+        }
+      });
+      return g;
+    },
+    activeRecipeRoleTabs() {
+      if (!this.activeRecipe) return [];
+      const g = this.activeRecipeGroupedSections;
+      if (this.isActiveRecipePDDisagg) {
+        const pd = this.activeRecipe.pd_artifacts || {};
+        const tabs = [
+          { key: 'prefill', label: 'Prefill (P)', filled: !!(pd.prefill_image || pd.prefill_weight_uri || g.prefill.length) },
+          { key: 'decode', label: 'Decode (D)', filled: !!(pd.decode_image || pd.decode_weight_uri || g.decode.length) },
+          { key: 'proxy', label: 'Proxy', filled: pd.proxy_mode === 'custom' ? !!(pd.proxy_orchestration_api || pd.proxy_interface_doc_url || (pd.proxy_interface_docs || []).length) : !!(pd.proxy_image || g.proxy.length) }
+        ];
+        if (this.isActiveRecipeMemcache) {
+          tabs.push({ key: 'kv_pool', label: 'KV池化 (Memcache)', filled: g.kv_pool.length > 0 });
+        }
+        tabs.push({ key: 'host_env', label: '宿主机与集群配置', filled: !!(this.hasHostRequirements(this.activeRecipe.host_requirements) || (this.activeRecipe.risk_warnings || []).length || g.global_config.length) });
+        tabs.push({ key: 'verify_docs', label: '验收测试与手册', filled: !!(this.activeRecipe.manual_doc_url || (this.activeRecipe.verify_attachments || []).length || (this.activeRecipe.manual_attachments || []).length || g.global_verify.length) });
+        return tabs;
+      }
+      return [
+        { key: 'colocated', label: '推理服务节点', filled: !!(this.activeRecipe.image_uri || g.colocated.length) },
+        { key: 'host_env', label: '宿主机与集群配置', filled: !!(this.hasHostRequirements(this.activeRecipe.host_requirements) || (this.activeRecipe.risk_warnings || []).length || g.global_config.length) },
+        { key: 'verify_docs', label: '验收测试与手册', filled: !!(this.activeRecipe.manual_doc_url || (this.activeRecipe.verify_attachments || []).length || (this.activeRecipe.manual_attachments || []).length || g.global_verify.length) }
+      ];
+    },
+    modelFamilies() {
+      const set = new Set();
+      this.models.forEach(m => { if (m.family) set.add(m.family); });
+      return Array.from(set).sort();
+    },
+    filteredModels() {
+      const kw = (this.modelFilter.keyword || '').trim().toLowerCase();
+      return this.models.filter(m => {
+        if (this.modelFilter.family && m.family !== this.modelFilter.family) return false;
+        if (this.modelFilter.arch_type && !(m.arch_type || '').toLowerCase().includes(this.modelFilter.arch_type.toLowerCase())) return false;
+        if (this.modelFilter.task_type && m.task_type !== this.modelFilter.task_type) return false;
+        if (kw) {
+          const hay = `${m.name} ${m.code} ${m.repo_id} ${m.family}`.toLowerCase();
+          if (!hay.includes(kw)) return false;
+        }
+        return true;
+      });
+    },
+    modelSummary() {
+      const totalModels = this.models.length;
+      const families = this.modelFamilies;
+      let totalVariants = 0, moeCount = 0, denseCount = 0, visionCount = 0, totalBaselines = 0;
+      this.models.forEach(m => {
+        totalVariants += (m.variants || []).length;
+        if ((m.arch_type || '').toLowerCase().includes('moe')) moeCount++; else denseCount++;
+        if (m.has_vision_tower) visionCount++;
+        totalBaselines += (m.baseline_count || 0);
+      });
+      return {
+        totalModels,
+        familyCount: families.length,
+        familiesText: families.join(' / ') || '-',
+        totalVariants,
+        moeCount,
+        denseCount,
+        visionCount,
+        totalBaselines,
+        avgBaselines: totalModels ? (totalBaselines / totalModels).toFixed(1) : '0.0'
+      };
+    },
+    filteredHardware() {
+      return this.hardwareList.filter(h => {
+        if (this.hwFilter.series && h.chip_series !== this.hwFilter.series) return false;
+        if (this.hwFilter.fp8 === 'native' && !h.fp8_native) return false;
+        if (this.hwFilter.fp8 === 'quant' && h.fp8_native) return false;
+        return true;
+      });
+    }
+  },
+
+  async mounted() {
+    if (window.ModelRegistryStore) {
+      this.registrySnapshot = window.ModelRegistryStore.load();
+    }
+    await this.refreshAll();
+  },
+
+  methods: {
+    showToast(msg) {
+      this.toastMsg = msg;
+      setTimeout(() => { if (this.toastMsg === msg) this.toastMsg = ''; }, 2800);
+    },
+
+    async apiFetch(url, opts = {}) {
+      const res = await fetch(url, {
+        cache: 'no-store',
+        headers: { 'Content-Type': 'application/json', ...(opts.headers || {}) },
+        ...opts
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({ error: res.statusText }));
+        throw new Error(err.error || res.statusText);
+      }
+      return res.json();
+    },
+
+    async refreshAll() {
+      const [stats, hw, models, baselines] = await Promise.all([
+        this.apiFetch('/api/v1/dashboard/stats'),
+        this.apiFetch('/api/v1/cards'),
+        this.apiFetch('/api/v1/models'),
+        this.apiFetch('/api/v1/baselines')
+      ]);
+      this.stats = stats;
+      this.hardwareList = hw;
+      this.models = models;
+      this.baselines = baselines;
+      this.allBaselines = baselines;
+    },
+
+    openHardwareCreate() {
+      this.activeView = 'hardware';
+      this.hwCreateToken += 1;
+    },
+
+    deployFormLabel(b) {
+      const form = (b && b.deploy_hardware_config && b.deploy_hardware_config.deploy_form) || 'node';
+      if (form === 'card') return '单卡交付';
+      if (form === 'superpod') return '超节点';
+      return '标准节点';
+    },
+
+    cardInterconnectLabel(card) {
+      if (!card) return 'PCIe';
+      const proto = card.interconnect_protocol || 'PCIe';
+      const bw = Number(card.interconnect_bandwidth_gbs) || 0;
+      return bw > 0 ? `${proto} ${bw}GB/s` : proto;
+    },
+
+    onRecCardChange() {
+      const card = (this.hardwareList || []).find(h => h.chip_model === this.recForm.chip_model);
+      if (card) {
+        this.recForm.card_id = card.id;
+        this.recForm.interconnect_type = this.cardInterconnectLabel(card);
+        const ff = String(card.form_factor || '');
+        if (ff.includes('PCIe')) {
+          this.recForm.deploy_form = 'card';
+        } else if (ff.includes('超节点')) {
+          this.recForm.deploy_form = 'superpod';
+        } else {
+          this.recForm.deploy_form = 'node';
+        }
+      }
+    },
+
+    onRecScaleChange() {
+      const nodes = Math.max(1, Number(this.recForm.node_count) || 1);
+      const cpn = Math.max(1, Number(this.recForm.cards_per_node) || 1);
+      this.recForm.node_count = nodes;
+      this.recForm.cards_per_node = cpn;
+      this.recForm.total_npus = nodes * cpn;
+    },
+
+    onRecDeployFormChange() {
+      const form = this.recForm.deploy_form;
+      if (form === 'card') {
+        this.recForm.node_count = 1;
+        this.recForm.total_npus = Math.min(this.recForm.total_npus || 2, 4);
+        this.recForm.interconnect_type = 'PCIe';
+        this.recForm.inter_node_network = '无';
+      } else if (form === 'superpod') {
+        this.recForm.node_count = Math.max(this.recForm.node_count || 2, 2);
+        this.recForm.total_npus = Math.max(this.recForm.total_npus || 64, 16);
+        this.recForm.interconnect_type = 'UB / HCCS 全互联';
+        this.recForm.inter_node_network = 'UB SuperPoD';
+      } else {
+        this.recForm.interconnect_type = 'HCCS / PCIe';
+        this.recForm.inter_node_network = 'RoCE v2 400G';
+      }
+    },
+
+    jumpRecommendByChip(chipModel, cardId) {
+      if (chipModel) {
+        this.recForm.chip_model = chipModel;
+        const hw = (this.hardwareList || []).find(h => (cardId && h.id === cardId) || h.chip_model === chipModel);
+        if (hw) {
+          this.recForm.card_id = hw.id;
+          this.recForm.interconnect_type = this.cardInterconnectLabel(hw);
+        }
+      }
+      this.activeView = 'recommend';
+      this.runRecommend();
+    },
+
+    async loadBaselines() {
+      const p = new URLSearchParams();
+      Object.entries(this.blFilter).forEach(([k, v]) => { if (v) p.set(k, v); });
+      this.baselines = await this.apiFetch('/api/v1/baselines?' + p.toString());
+    },
+
+    resetBaselineFilters() {
+      this.blFilter = { keyword: '', model_id: '', chip_model: '', maturity: '', publish_status: '', reuse_scope: '', customer_name: '' };
+      this.blSortBy = 'updated';
+      this.loadBaselines();
+    },
+
+    applyPreset(key) {
+      if (key === 'dsv41_950pr') {
+        Object.assign(this.recForm, {
+          model_query: 'DeepSeek-V4.1-Flash', chip_model: 'Ascend 950PR',
+          node_count: 2, cards_per_node: 8, total_npus: 16, input_len: 16384, output_len: 1024,
+          concurrency: 64, target_ttft_ms: 150, target_tpot_ms: 10, engine_name: '', deploy_mode: '', quantization: ''
+        });
+      } else if (key === 'dsv41_910c') {
+        Object.assign(this.recForm, {
+          model_query: 'DeepSeek-V4.1-Flash', chip_model: 'Ascend 910C',
+          node_count: 2, cards_per_node: 16, total_npus: 32, input_len: 16384, output_len: 1024,
+          concurrency: 128, target_ttft_ms: 250, target_tpot_ms: 15, engine_name: 'vLLM', deploy_mode: 'PD-Disaggregated', quantization: 'W4A8'
+        });
+      } else if (key === 'qwen3_950pr') {
+        Object.assign(this.recForm, {
+          model_query: 'Qwen3-235B-A22B', chip_model: 'Ascend 950PR',
+          node_count: 1, cards_per_node: 8, total_npus: 8, input_len: 16384, output_len: 1024,
+          concurrency: 32, target_ttft_ms: 130, target_tpot_ms: 10, engine_name: '', deploy_mode: '', quantization: ''
+        });
+      } else if (key === 'qwen32_910b') {
+        Object.assign(this.recForm, {
+          model_query: 'Qwen3-32B', chip_model: 'Ascend 910B2',
+          node_count: 1, cards_per_node: 4, total_npus: 4, input_len: 4096, output_len: 1024,
+          concurrency: 64, target_ttft_ms: 100, target_tpot_ms: 10, engine_name: 'MindIE', deploy_mode: '', quantization: ''
+        });
+      }
+      this.onRecCardChange();
+      this.runRecommend();
+    },
+
+    buildRecPayload(extra = {}) {
+      const nodes = Math.max(1, Number(this.recForm.node_count) || 1);
+      const cardsPerNode = Math.max(1, Number(this.recForm.cards_per_node) || 1);
+      const totalCards = nodes * cardsPerNode;
+      const card = this.selectedRecCard;
+      return {
+        ...this.recForm,
+        card_id: card ? card.id : (this.recForm.card_id || 0),
+        node_count: nodes,
+        total_npus: totalCards,
+        include_unpublished: !!this.recForm.include_unpublished,
+        general_only: !!this.recForm.general_only,
+        target_image_uri: (this.recForm.target_image_uri || '').trim(),
+        target_weight_uri: (this.recForm.target_weight_uri || '').trim(),
+        deploy_hardware_config: {
+          deploy_form: this.recForm.deploy_form || 'node',
+          nodes,
+          cards_per_node: cardsPerNode,
+          total_cards: totalCards,
+          interconnect_type: this.recForm.interconnect_type || (card ? this.cardInterconnectLabel(card) : ''),
+          inter_node_network: this.recForm.inter_node_network || '',
+          host_ddr_gb: Number(this.recForm.host_ddr_gb) || 0
+        },
+        ...extra
+      };
+    },
+
+    isTargetModelSimSupported(modelName) {
+      const target = String(modelName || '').trim().toLowerCase();
+      if (!target) return false;
+      let regModels = (this.registrySnapshot && this.registrySnapshot.models) || [];
+      if (!regModels.length && window.ModelRegistryStore) {
+        const db = window.ModelRegistryStore.load();
+        regModels = (db && db.models) || [];
+        if (db) this.registrySnapshot = db;
+      }
+      const match = regModels.find(m =>
+        (m.name && m.name.toLowerCase() === target) ||
+        (m.hfModelId && m.hfModelId.toLowerCase() === target) ||
+        (m.id && String(m.id).toLowerCase() === target)
+      );
+      return !!(match && match.simulationSupported);
+    },
+
+    recStageLabel(status) {
+      if (status === 'running') return '进行中';
+      if (status === 'done') return '已完成';
+      if (status === 'skipped') return '已跳过';
+      if (status === 'blocked') return '已阻断';
+      return '待执行';
+    },
+
+    evaluateCandidateSimEligibility(cand, l1, card, modelName) {
+      if ((Number(cand.total_score) || 0) >= 100) {
+        return { eligible: false, reason: '已完全匹配 (100分)，无需仿真寻优' };
+      }
+      if (l1 && l1.overall_status === 'BLOCKED') {
+        return { eligible: false, reason: '存在 L1 硬约束阻断（显存/精度/仿真适配未通过）' };
+      }
+      const cardSimReady = !!(card && card.has_operator_profile);
+      const modelSimReady = this.isTargetModelSimSupported(modelName);
+      if (!cardSimReady || !modelSimReady) {
+        const miss = [];
+        if (!modelSimReady) miss.push('模型未标记支持仿真');
+        if (!cardSimReady) miss.push('设备未完成仿真适配');
+        return { eligible: false, reason: miss.join('、') };
+      }
+      const gaps = cand.gaps || [];
+      const hasHardBlockGap = gaps.some(g => ['l1_hbm', 'precision', 'operator_profile'].includes(g.dimension));
+      if (hasHardBlockGap) {
+        return { eligible: false, reason: '存在不可通过仿真消除的硬约束差异' };
+      }
+      const hasSimulatableGap = gaps.some(g => ['hardware', 'scale', 'workload', 'sla'].includes(g.dimension)) || cand.sla_feasibility !== 'LIKELY_PASS';
+      if (!hasSimulatableGap) {
+        return { eligible: false, reason: '不匹配部分暂不支持通过仿真寻优获取' };
+      }
+      return { eligible: true, reason: '不匹配部分支持仿真寻优' };
+    },
+
+    buildSimulatedResult(cand, l1, card) {
+      const b = cand.baseline || {};
+      const simHw = (card && card.sim_hardware_name) || (card && card.chip_model) || this.recForm.chip_model;
+      const targetChip = (card && card.chip_model) || this.recForm.chip_model;
+      const targetCardName = (card && card.card_name) || targetChip;
+      const nodes = Math.max(1, Number(this.recForm.node_count) || 1);
+      const cardsPerNode = Math.max(1, Number(this.recForm.cards_per_node) || 1);
+      const totalCards = nodes * cardsPerNode;
+      const theoTpot = Number(l1 && l1.theoretical_tpot_ms) || 1;
+      const reqTtft = Number(this.recForm.target_ttft_ms) || 150;
+      const reqTpot = Number(this.recForm.target_tpot_ms) || 10;
+      const baseTtft = Number(b.ttft_p90_ms) || reqTtft;
+      const baseTpot = Number(b.tpot_p90_ms) || reqTpot;
+      const simTtft = Math.round(Math.min(reqTtft * 0.92, baseTtft > 0 ? Math.min(baseTtft, reqTtft * 0.92) : reqTtft * 0.92));
+      const simTpot = Math.round(Math.max(theoTpot * 1.15, Math.min(reqTpot * 0.93, baseTpot > 0 ? Math.min(baseTpot, reqTpot * 0.93) : reqTpot * 0.93)) * 10) / 10;
+      const scaleFactor = (b.total_npus > 0) ? totalCards / b.total_npus : 1;
+      const simTps = Math.round((b.total_throughput_tps || 2000) * Math.max(0.8, scaleFactor) * 1.08);
+
+      const diffs = [];
+      if (targetChip && b.chip_model && targetChip.toUpperCase() !== b.chip_model.toUpperCase()) {
+        diffs.push({
+          item: '设备型号',
+          baseline_val: b.card_name || b.chip_model,
+          sim_val: `${targetCardName} (${simHw})`,
+          reason: '按目标设备算力与显存参数重新执行仿真寻优'
+        });
+      }
+      if (nodes !== (b.node_count || 1) || totalCards !== (b.total_npus || totalCards)) {
+        diffs.push({
+          item: '部署规模',
+          baseline_val: `${b.node_count || 1}节点 × ${b.npus_per_node || 8}卡（共 ${b.total_npus || totalCards} 卡）`,
+          sim_val: `${nodes}节点 × ${cardsPerNode}卡（共 ${totalCards} 卡）`,
+          reason: '对齐目标资源配额并重新平衡卡间并行切分'
+        });
+      }
+      const scaleOrWlChanged = totalCards !== b.total_npus || (Number(this.recForm.input_len) || 0) !== (b.input_len_avg || 0) || (Number(this.recForm.concurrency) || 0) !== (b.concurrency || 0) || (targetChip !== b.chip_model);
+      if (scaleOrWlChanged) {
+        const isPD = String(b.deploy_mode || '').toLowerCase().includes('pd');
+        const pDp = Math.max(1, Math.min(cardsPerNode, Number(this.recForm.concurrency) >= 64 ? cardsPerNode : Math.max(1, Math.floor(cardsPerNode / 2))));
+        const simTopo = isPD
+          ? `${Math.max(1, Math.floor(nodes / 2))}P${Math.max(1, nodes - Math.floor(nodes / 2))}D (P: DP${pDp}/TP1 + D: DP${cardsPerNode}/TP1) · max_num_seqs=${Math.max(32, Number(this.recForm.concurrency) || 64)}`
+          : `PD混合 (DP${Math.max(1, Math.floor(totalCards / 4))}/TP${Math.min(4, totalCards)}) · max_model_len=${Math.max(4096, (Number(this.recForm.input_len) || 0) + (Number(this.recForm.output_len) || 0))}`;
+        diffs.push({
+          item: '并行与批调度策略',
+          baseline_val: b.topology_summary || `${b.deploy_mode} (默认切分)`,
+          sim_val: simTopo,
+          reason: '根据目标输入长度、并发度与卡数搜索更低时延组合'
+        });
+      }
+      const targetPrec = (l1 && l1.effective_quant) || b.quantization || 'FP8';
+      const needsAccel = (b.ttft_p90_ms > reqTtft || b.tpot_p90_ms > reqTpot || targetChip !== b.chip_model);
+      if (needsAccel) {
+        const basePrec = `${b.quantization || '-'} / KV:${b.kv_cache_dtype || '-'}`;
+        const accels = ['ACLGraph (FULL_DECODE_ONLY)', 'Chunked Prefill (8192)'];
+        if (baseTtft > reqTtft) accels.push('Prefix Cache');
+        if (baseTpot > reqTpot) accels.push('DSpark 投机解码');
+        diffs.push({
+          item: '精度与加速特性',
+          baseline_val: basePrec,
+          sim_val: `${targetPrec} / ${accels.join(' + ')}`,
+          reason: '满足目标 SLA 约束并压降 Prefill/Decode 时延瓶颈'
+        });
+      }
+      if (simTtft !== b.ttft_p90_ms || simTpot !== b.tpot_p90_ms || simTps !== b.total_throughput_tps) {
+        diffs.push({
+          item: '预期 SLA 与吞吐',
+          baseline_val: `TTFT ${b.ttft_p90_ms}ms · TPOT ${b.tpot_p90_ms}ms · ${b.total_throughput_tps} tok/s`,
+          sim_val: `TTFT ${simTtft}ms · TPOT ${simTpot}ms · ${simTps} tok/s`,
+          reason: '仿真预估指标（需现场压测验收确认）'
+        });
+      }
+
+      return {
+        sim_hw: simHw,
+        node_count: nodes,
+        npus_per_node: cardsPerNode,
+        total_npus: totalCards,
+        ttft_p90_ms: simTtft,
+        tpot_p90_ms: simTpot,
+        total_throughput_tps: simTps,
+        throughput_per_npu_tps: Math.round(simTps / Math.max(1, totalCards)),
+        config_diffs: diffs,
+        summary_note: `已基于仿真平台硬件「${simHw}」与目标规模 (${nodes}×${cardsPerNode}卡) 寻优：预计 TTFT ${simTtft}ms · TPOT ${simTpot}ms · 总吞吐 ${simTps} tok/s`
+      };
+    },
+
+    candidateDimMatches(c) {
+      if (!c) return [];
+      const bd = c.breakdown || {};
+      const gaps = c.gaps || [];
+      const hasGap = (dims) => gaps.some(g => dims.includes(g.dimension));
+
+      const hwOk = !hasGap(['hardware', 'scale']) && (Number(bd.hardware_score) || 0) >= 20 && (Number(bd.scale_score) || 0) >= 15;
+      const wlOk = !hasGap(['workload']) && (Number(bd.workload_score) || 0) >= 14.5;
+      const slaOk = c.sla_feasibility === 'LIKELY_PASS' && !hasGap(['sla']);
+      const slaStatus = slaOk ? 'ok' : (c.sla_feasibility === 'AT_RISK' ? 'crit' : 'warn');
+      const prefEng = (this.recForm && this.recForm.engine_name || '').trim().toLowerCase();
+      const baseEng = ((c.baseline && c.baseline.engine_name) || '').trim().toLowerCase();
+      const engOk = !hasGap(['engine']) && (!prefEng || prefEng === baseEng);
+
+      return [
+        { key: 'hw', label: '硬件资源', status: hwOk ? 'ok' : 'warn' },
+        { key: 'wl', label: '负载', status: wlOk ? 'ok' : 'warn' },
+        { key: 'sla', label: 'SLA', status: slaStatus },
+        { key: 'eng', label: '推理框架', status: engOk ? 'ok' : 'warn' }
+      ];
+    },
+
+    openGapInspectModal(cand) {
+      this.gapInspectCandidate = cand;
+    },
+
+    candidateGapSummary(c) {
+      const dims = this.candidateDimMatches(c);
+      const crits = dims.filter(d => d.status === 'crit').map(d => d.label);
+      const warns = dims.filter(d => d.status === 'warn').map(d => d.label);
+      const parts = [];
+      if (crits.length) parts.push(`存在缺口：${crits.join('、')}`);
+      if (warns.length) parts.push(`存在差异：${warns.join('、')}`);
+      return parts.length ? parts.join('；') : '存在模型或偏好配置差异';
+    },
+
+    async runRecommend() {
+      this.recLoading = true;
+      this.activeRecipe = null;
+      this.selectedCandidate = null;
+      this.selectedRecipeMode = '';
+      this.selectedRecCompareIds = [];
+      this.gapInspectCandidate = null;
+      this.recResult = null;
+      this.recipeViewTab = 'scripts';
+      this.recProgress = {
+        visible: true,
+        running: true,
+        hasError: false,
+        steps: [
+          { key: 'l1', title: '1. L1 硬约束预检', status: 'running', detail: '正在校验显存下界、精度兼容与仿真适配状态...' },
+          { key: 'baseline', title: '2. 基线库多维匹配', status: 'pending', detail: '等待预检完成...' },
+          { key: 'simulation', title: '3. 模型仿真寻优评估', status: 'pending', detail: '待检查非 100 分候选基线的仿真可寻优性...' }
+        ]
+      };
+      const setStep = (idx, status, detail) => {
+        this.recProgress.steps[idx].status = status;
+        this.recProgress.steps[idx].detail = detail;
+      };
+      try {
+        const res = await this.apiFetch('/api/v1/recommend', {
+          method: 'POST',
+          body: JSON.stringify(this.buildRecPayload())
+        });
+        const l1 = res.l1_precheck || {};
+        const l1Blocked = l1.overall_status === 'BLOCKED';
+        setStep(
+          0,
+          l1Blocked ? 'blocked' : 'done',
+          l1Blocked
+            ? '存在硬约束拦截（请展开下方 L1 预检详情查看）'
+            : `显存利用率 ${l1.hbm_utilization_pct || 0}% · 精度 ${l1.effective_quant || '自动'} · ${l1.operator_profile_check && l1.operator_profile_check.status === 'PASS' ? '仿真已适配' : '仿真未适配'}`
+        );
+
+        const card = this.selectedRecCard;
+        const modelName = res.normalized_model || this.recForm.model_query;
+        const cands = (res.candidates || []).slice(0, 3).map(c => {
+          const elig = this.evaluateCandidateSimEligibility(c, l1, card, modelName);
+          return {
+            ...c,
+            cand_key: 'bl-' + c.baseline.id,
+            sim_optimizable: elig.eligible,
+            sim_reason: elig.reason,
+            sim_result: null
+          };
+        });
+        res.candidates = cands;
+        setStep(1, 'done', `已检索 ${res.total_evaluated || 0} 条基线，返回 Top-${cands.length} 候选方案`);
+
+        // Stage 3: mark eligible candidates; real throughput-optimizer runs when generating a simulation recipe
+        const eligibleCands = cands.filter(c => c.sim_optimizable);
+        if (l1Blocked) {
+          setStep(2, 'skipped', 'L1 硬约束预检未通过，已跳过仿真寻优');
+        } else if (eligibleCands.length === 0) {
+          setStep(2, 'skipped', '无需要或支持仿真寻优的非 100 分基线（均已 100 分匹配或不支持仿真）');
+        } else {
+          setStep(2, 'done', `已识别 ${eligibleCands.length} 个可仿真基线；点击「基于仿真生成配方」时将调用 msModeling throughput-optimizer`);
+        }
+
+        this.recResult = res;
+        this.l1Expanded = !!(res.l1_precheck && res.l1_precheck.overall_status !== 'PASS');
+        if (!res.candidates.length) {
+          this.showToast('未匹配到符合条件的基线，请尝试放宽条件或勾选“包含未发布基线”');
+        } else {
+          this.showToast(`寻优完成，共给出 ${res.candidates.length} 个候选基线`);
+        }
+      } catch (e) {
+        this.recProgress.hasError = true;
+        setStep(0, 'blocked', '寻优请求失败: ' + e.message);
+        this.showToast('寻优请求失败: ' + e.message);
+      } finally {
+        this.recLoading = false;
+        this.recProgress.running = false;
+      }
+    },
+
+    applySceneParamsToRecipe(recipe) {
+      if (!recipe || !Array.isArray(recipe.sections)) return;
+      const visDev = String(this.recForm.visible_devices || '').trim();
+      const shmSize = String(this.recForm.shm_size || '').trim();
+      const svcPort = Number(this.recForm.service_port) || 0;
+      const proxyPort = Number(this.recForm.proxy_port) || 0;
+      const dpRpcPort = Number(this.recForm.dp_rpc_port) || 0;
+      const metaIP = String(this.recForm.meta_service_ip || this.recForm.prefill_host_ip || '').trim();
+      const nvmeDev = String(this.recForm.dedicated_nvme_device || '').trim();
+      recipe.sections.forEach(sec => {
+        if (!sec || typeof sec.content !== 'string') return;
+        let txt = sec.content;
+        if (visDev) {
+          txt = txt.replace(/(ASCEND_VISIBLE_DEVICES=)[\x22\x27]?([^\s\\\x22\x27]+)[\x22\x27]?/g, `$1${visDev}`);
+          txt = txt.replace(/(ASCEND_RT_VISIBLE_DEVICES=)[\x22\x27]?([^$\s\\\x22\x27]+)[\x22\x27]?/g, `$1\x22${visDev}\x22`);
+        }
+        if (shmSize) {
+          if (/--shm-size=/.test(txt)) {
+            txt = txt.replace(/--shm-size=[^\s\\\x22\x27]+/g, `--shm-size=${shmSize}`);
+          } else if (String(sec.filename || '').toLowerCase().includes('cluster_env') && !txt.includes('export SHM_SIZE=')) {
+            txt = txt.replace(/\n*$/, '') + `\nexport SHM_SIZE=\x22${shmSize}\x22  # docker run --shm-size=\${SHM_SIZE}\n`;
+          }
+        }
+        if (svcPort > 0) {
+          txt = txt.replace(/(--vllm-start-port\s+)\d+/g, `$1${svcPort}`);
+          if (!String(sec.key || '').includes('proxy')) {
+            txt = txt.replace(/(--port\s+)(?:8000|7100)\b/g, `$1${svcPort}`);
+          }
+        }
+        if (dpRpcPort > 0) {
+          txt = txt.replace(/(--data-parallel-rpc-port\s+)\d+/g, `$1${dpRpcPort}`);
+        }
+        if (proxyPort > 0) {
+          txt = txt.replace(/(--port\s+)1999\b/g, `$1${proxyPort}`);
+          txt = txt.replace(/:1999\b/g, `:${proxyPort}`);
+        }
+        if (metaIP) {
+          txt = txt.replace(/(ock\.mmc\.meta_service_url\s*=\s*tcp:\/\/)([^:\s]+)(:\d+)/g, `$1${metaIP}$3`);
+          txt = txt.replace(/(ock\.mmc\.(?:meta_service|local_service)\.config_store_url\s*=\s*tcp:\/\/)([^:\s]+)(:\d+)/g, `$1${metaIP}$3`);
+          txt = txt.replace(/<META_SERVICE_IP>/g, metaIP);
+        }
+        if (nvmeDev) {
+          txt = txt.replace(/(ubsio\.disk\.path\s*=\s*)([^\s]+)/g, `$1${nvmeDev}`);
+          txt = txt.replace(/<DEDICATED_NVME_DEVICE>/g, nvmeDev);
+        }
+        sec.content = txt;
+      });
+    },
+
+    async generateRecipeForCandidate(cand, useSim = false) {
+      this.simDiffExpanded = false;
+      this.selectedRecipeMode = useSim ? 'sim' : 'direct';
+      if (useSim) {
+        this.showToast(`正在基于 ${cand.baseline.code} 调用 msModeling throughput-optimizer 寻优，请稍候...`);
+      }
+      await this.selectCandidate(cand);
+      this.recipeViewTab = 'scripts';
+      if (this.activeRecipe) {
+        this.showToast(useSim ? `已基于 ${cand.baseline.code} 的 msModeling 寻优结果生成部署配方` : `已直接基于基线 ${cand.baseline.code} 生成部署配方`);
+      }
+      this.$nextTick(() => {
+        const el = document.getElementById('rec-recipe-workbench');
+        if (el && el.scrollIntoView) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      });
+    },
+
+    async selectCandidate(cand) {
+      this.selectedCandidate = cand;
+      this.recLoading = true;
+      try {
+        const useSim = this.selectedRecipeMode === 'sim';
+        const recipe = await this.apiFetch('/api/v1/recommend/recipe', {
+          method: 'POST',
+          body: JSON.stringify(this.buildRecPayload({ baseline_id: cand.baseline.id, use_simulation: useSim }))
+        });
+        this.applySceneParamsToRecipe(recipe);
+        this.activeRecipe = {
+          ...recipe,
+          from_simulation: !!recipe.from_simulation,
+          sim_note: recipe.sim_note || '',
+          sim_diffs: recipe.sim_diffs || []
+        };
+        if (useSim && recipe.simulation) {
+          cand.sim_result = {
+            ttft_p90_ms: recipe.expected_ttft_ms,
+            tpot_p90_ms: recipe.expected_tpot_ms,
+            total_throughput_tps: recipe.expected_throughput_tps,
+            summary_note: recipe.sim_note,
+            config_diffs: recipe.sim_diffs || []
+          };
+        }
+        if (recipe.sections && recipe.sections.length) {
+          this.activeRecipeTab = recipe.sections[0].key;
+        }
+        const validKeys = this.activeRecipeRoleTabs.map(t => t.key);
+        if (!validKeys.includes(this.recipeRoleTab)) {
+          this.recipeRoleTab = this.isActiveRecipePDDisagg ? 'prefill' : 'colocated';
+        }
+      } catch (e) {
+        this.activeRecipe = null;
+        this.showToast('生成配方失败: ' + e.message);
+      } finally {
+        this.recLoading = false;
+      }
+    },
+
+    async downloadRecipeBundle() {
+      if (!this.selectedCandidate) return;
+      if (this.activeRecipeHasUnreplacedRestricted()) {
+        const missing = [];
+        const rItems = (this.activeRecipe && this.activeRecipe.restricted_items) || [];
+        if (rItems.includes('image') && !(this.recForm.target_image_uri || '').trim()) missing.push('客户定制镜像');
+        if (rItems.includes('weight') && !(this.recForm.target_weight_uri || '').trim()) missing.push('客户特制权重');
+        const ok = confirm(
+          `当前基线为客户定制（${this.activeRecipe.customer_name || '客户私有'}），以下受限项尚未替换为通用制品：\n- ${missing.join('\n- ')}\n\n导出的脚本中将保留待填占位符（{{TARGET_IMAGE_URI}} / {{TARGET_WEIGHT_DIR}}）。是否继续生成部署包？`
+        );
+        if (!ok) return;
+      }
+      try {
+        const res = await fetch('/api/v1/recommend/bundle', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(this.buildRecPayload({
+            baseline_id: this.selectedCandidate.baseline.id,
+            use_simulation: this.selectedRecipeMode === 'sim'
+          }))
+        });
+        if (!res.ok) throw new Error('下载失败');
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = (this.activeRecipe ? this.activeRecipe.recipe_id : 'ascend-recipe') + '-bundle.tar.gz';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+        this.showToast('完整部署交付包 (.tar.gz) 已开始下载');
+      } catch (e) {
+        this.showToast('下载失败: ' + e.message);
+      }
+    },
+
+    feasibilityBadge(f) {
+      if (f === 'LIKELY_PASS') return 'badge-green';
+      if (f === 'NEEDS_TUNING') return 'badge-amber';
+      return 'badge-red';
+    },
+    feasibilityText(f) {
+      if (f === 'LIKELY_PASS') return 'SLA 预计达标';
+      if (f === 'NEEDS_TUNING') return '需微调达标';
+      return 'SLA 存在缺口';
+    },
+
+    async copyText(text) {
+      try {
+        await navigator.clipboard.writeText(text);
+        this.showToast('已复制到剪贴板');
+      } catch {
+        this.showToast('复制失败，请手动全选复制');
+      }
+    },
+
+    maturityLabel(m) {
+      if (m === 'Verified-Prod') return '商用验证';
+      if (m === 'Verified-Lab') return 'POC验证';
+      if (m === 'Draft') return '调优中';
+      return m || '—';
+    },
+    deployModeLabel(mode) {
+      if (mode === 'PD-Memcache') return 'PD分离 + KV池化';
+      if (mode === 'Colocated') return 'PD混合';
+      return 'PD分离';
+    },
+    publishStatusLabel(s) {
+      return s === 'published' ? '已发布' : '未发布';
+    },
+    formatDate(iso) {
+      if (!iso) return '—';
+      return String(iso).slice(0, 10);
+    },
+    onNewBlMaturityChange() {
+      if (this.newBlForm.maturity === 'Draft') {
+        this.newBlForm.publish_status = 'unpublished';
+      }
+    },
+    l1BadgeClass(status) {
+      if (status === 'PASS') return 'badge-green';
+      if (status === 'WARN') return 'badge-amber';
+      return 'badge-red';
+    },
+    l1StatusLabel(status) {
+      if (status === 'PASS') return '预检通过 (PASS)';
+      if (status === 'WARN') return '需注意显存余量 (WARN)';
+      return '硬约束拦截 (BLOCKED)';
+    },
+    l1MeterPct(val, total) {
+      if (!total || total <= 0 || !val || val <= 0) return 0;
+      return Math.min(100, Math.round((val / total) * 1000) / 10);
+    },
+    async rerenderActiveRecipe() {
+      if (!this.selectedCandidate) return;
+      await this.selectCandidate(this.selectedCandidate);
+      this.showToast('已按最新机房参数与约束重新渲染部署脚本');
+    },
+    openCompareModal() {
+      if (this.selectedRecCompareIds.length < 2) {
+        this.showToast('请至少勾选 2 个寻优方案进行横向对比');
+        return;
+      }
+      this.showCompareModal = true;
+    },
+
+    async openBaselineDetail(id, tab = 'overview') {
+      this.detailTab = tab;
+      this.detailStep = tab === 'deliverables' ? 3 : 1;
+      this.detailBaseline = await this.apiFetch('/api/v1/baselines/' + id);
+      this.detailDeliverableTab = this.isDetailPDDisagg ? 'prefill' : 'colocated';
+    },
+
+    async openEditBaselineModal(id) {
+      const b = await this.apiFetch('/api/v1/baselines/' + id);
+      if (window.ModelRegistryStore) {
+        this.registrySnapshot = window.ModelRegistryStore.load();
+      }
+      const profile = b.profile_json ? (typeof b.profile_json === 'string' ? JSON.parse(b.profile_json || '{}') : b.profile_json) : {};
+      const dhc = b.deploy_hardware_config || {
+        deploy_form: 'node',
+        nodes: b.node_count || 1,
+        cards_per_node: b.npus_per_node || 8,
+        total_cards: b.total_npus || 8,
+        interconnect_type: b.interconnect || 'HCCS',
+        inter_node_network: 'RoCE v2 400G',
+        host_ddr_gb: b.host_dram_gb || 0
+      };
+      const pc = b.parallel_config || {};
+      const baseTs = this.emptyNewBlForm().topology_spec;
+      const hydratedTs = profile.topology_spec
+        ? { ...baseTs, ...profile.topology_spec }
+        : {
+            ...baseTs,
+            p_tp: (pc.prefill && pc.prefill.tp) || baseTs.p_tp,
+            p_dp: (pc.prefill && pc.prefill.dp) || baseTs.p_dp,
+            p_pp: (pc.prefill && pc.prefill.pp) || baseTs.p_pp,
+            p_ep: (pc.prefill && pc.prefill.ep) || baseTs.p_ep,
+            p_pcp: (pc.prefill && pc.prefill.pcp) || baseTs.p_pcp,
+            d_tp: (pc.decode && pc.decode.tp) || baseTs.d_tp,
+            d_dp: (pc.decode && pc.decode.dp) || baseTs.d_dp,
+            d_pp: (pc.decode && pc.decode.pp) || baseTs.d_pp,
+            d_ep: (pc.decode && pc.decode.ep) || baseTs.d_ep,
+            c_tp: (pc.colocated && pc.colocated.tp) || baseTs.c_tp,
+            c_dp: (pc.colocated && pc.colocated.dp) || baseTs.c_dp,
+            c_pp: (pc.colocated && pc.colocated.pp) || baseTs.c_pp,
+            c_ep: (pc.colocated && pc.colocated.ep) || baseTs.c_ep
+          };
+      this.editingBaselineId = b.id;
+      const rawEng = String(b.engine_name || 'vLLM').trim();
+      const normEng = (rawEng === 'vLLM-Ascend' || rawEng === 'vllm-ascend' || rawEng === 'vllm-omni')
+        ? 'vLLM'
+        : ((rawEng === 'SGLang-Ascend' || rawEng === 'sglang-ascend') ? 'SGLang' : rawEng);
+      this.newBlForm = {
+        ...this.emptyNewBlForm(),
+        ...b,
+        kv_pool_enabled: b.deploy_mode === 'PD-Memcache' || !!(pc && pc.kv_pool_enabled),
+        publish_status: b.publish_status || (b.maturity === 'Draft' ? 'unpublished' : 'published'),
+        reuse_scope: b.reuse_scope || 'general',
+        customer_name: b.customer_name || '其它',
+        engine_name: normEng,
+        model_name: b.model_name || '',
+        artifact_key: b.model_variant || '',
+        deploy_hardware_config: { ...dhc },
+        topology_spec: hydratedTs,
+        sla_req_custom: Array.isArray(profile.sla_requirements_custom) ? profile.sla_requirements_custom : [],
+        sla_res_custom: Array.isArray(profile.sla_results_custom) ? profile.sla_results_custom : [],
+        practice: {
+          ...this.emptyNewBlForm().practice,
+          ...(profile.practice || {}),
+          host_requirements: {
+            ...this.emptyNewBlForm().practice.host_requirements,
+            ...((profile.practice && profile.practice.host_requirements) || {})
+          },
+          verify_attachments: Array.isArray(profile.practice && profile.practice.verify_attachments) ? [...profile.practice.verify_attachments] : [],
+          manual_attachments: Array.isArray(profile.practice && profile.practice.manual_attachments) ? [...profile.practice.manual_attachments] : [],
+          manual_doc_url: (profile.practice && profile.practice.manual_doc_url) || '',
+          proxy_interface_docs: Array.isArray(profile.practice && profile.practice.proxy_interface_docs) ? [...profile.practice.proxy_interface_docs] : [],
+          proxy_interface_doc_url: (profile.practice && profile.practice.proxy_interface_doc_url) || ''
+        }
+      };
+      ['prefill_docker_args', 'decode_docker_args', 'proxy_docker_args', 'memcache_docker_args', 'colocated_docker_args'].forEach(k => {
+        const val = String(this.newBlForm.practice[k] || '').trim();
+        if (val && !/^docker\s+run\b/i.test(val)) {
+          this.newBlForm.practice[k] = 'docker run -itd ' + val;
+        }
+      });
+      this.syncInheritedSlaMetrics();
+      if (!this.newBlForm.card_id && this.hardwareList.length) {
+        const matchedCard = this.hardwareList.find(h => h.chip_model === b.chip_model);
+        if (matchedCard) this.newBlForm.card_id = matchedCard.id;
+      }
+      this.newBlStep = 1;
+      this.newBlDeliverableTab = this.isNewBlPDDisagg ? 'prefill' : 'colocated';
+      this.showAddSlaReq = false;
+      this.showAddSlaRes = false;
+      this.showNewBaselineModal = true;
+    },
+
+    async deleteBaseline(b) {
+      if (!confirm(`确认永久删除场景基线「${b.code}」(${b.title})？其关联交付件与验证记录将一并清理。`)) return;
+      try {
+        await this.apiFetch('/api/v1/baselines/' + b.id, { method: 'DELETE' });
+        this.selectedBaselineIds = this.selectedBaselineIds.filter(id => id !== b.id);
+        this.showToast('已删除场景基线：' + b.code);
+        await this.refreshAll();
+      } catch (e) {
+        this.showToast('删除失败: ' + e.message);
+      }
+    },
+
+    jumpRecommendForModel(m) {
+      this.recForm.model_query = m.name;
+      this.activeView = 'recommend';
+      this.runRecommend();
+    },
+    jumpRecommendByName(name) {
+      this.recForm.model_query = name;
+      this.activeView = 'recommend';
+      this.runRecommend();
+    },
+    openModelRegistry(subPage) {
+      this.modelRegistryPage = subPage;
+      this.modelRegistryNavToken++;
+      this.activeView = 'models';
+    },
+    switchModelRegistryPage(target) {
+      this.modelRegistryPage = target;
+      this.modelRegistryNavToken++;
+    },
+
+    async loadDeliverablesForSelected() {
+      if (!this.selectedDelBaselineID) return;
+      this.currentDeliverables = await this.apiFetch('/api/v1/baselines/' + this.selectedDelBaselineID + '/deliverables');
+    },
+
+    openAddDeliverableModal(baselineId) {
+      if (baselineId) this.selectedDelBaselineID = baselineId;
+      this.delForm = { id: 0, category: 'startup_prefill', title: '', filename: '', format: 'bash', description: '', content: '' };
+      this.showDelModal = true;
+    },
+    editDeliverable(d) {
+      this.selectedDelBaselineID = d.baseline_id;
+      this.delForm = { ...d };
+      this.showDelModal = true;
+    },
+    async submitDeliverable() {
+      if (!this.delForm.title.trim() || !this.delForm.filename.trim()) {
+        this.showToast('请填写交付件标题与文件名');
+        return;
+      }
+      try {
+        if (this.delForm.id) {
+          await this.apiFetch('/api/v1/deliverables/' + this.delForm.id, {
+            method: 'PUT', body: JSON.stringify(this.delForm)
+          });
+          this.showToast('交付件已更新');
+        } else {
+          await this.apiFetch('/api/v1/baselines/' + this.selectedDelBaselineID + '/deliverables', {
+            method: 'POST', body: JSON.stringify(this.delForm)
+          });
+          this.showToast('交付件已新增');
+        }
+        this.showDelModal = false;
+        if (this.detailBaseline && this.detailBaseline.id === this.selectedDelBaselineID) {
+          this.detailBaseline = await this.apiFetch('/api/v1/baselines/' + this.detailBaseline.id);
+        }
+        await this.refreshAll();
+      } catch (e) {
+        this.showToast('保存失败: ' + e.message);
+      }
+    },
+    async deleteDeliverable(id) {
+      if (!confirm('确认删除该交付件？')) return;
+      try {
+        await this.apiFetch('/api/v1/deliverables/' + id, { method: 'DELETE' });
+        this.showToast('交付件已删除');
+        if (this.detailBaseline) {
+          this.detailBaseline = await this.apiFetch('/api/v1/baselines/' + this.detailBaseline.id);
+        }
+        await this.refreshAll();
+      } catch (e) {
+        this.showToast('删除失败: ' + e.message);
+      }
+    },
+
+    openForkModal(b, validationRun = null) {
+      this.forkParent = b;
+      this.forkForm = {
+        new_code: b.code + '-V2',
+        new_title: b.title + ' (二次优化版)',
+        new_version: 'v2.2',
+        maturity: 'Verified-Prod',
+        owner_fde: b.owner_fde || 'Ascend FDE',
+        project_source: validationRun ? validationRun.project_name : '',
+        optimization_diff: validationRun ? validationRun.notes : '',
+        chip_model: validationRun ? validationRun.target_chip : b.chip_model,
+        ttft_p90_ms: validationRun ? validationRun.measured_ttft_p90_ms : b.ttft_p90_ms,
+        tpot_p90_ms: validationRun ? validationRun.measured_tpot_p90_ms : b.tpot_p90_ms,
+        total_throughput_tps: validationRun ? validationRun.measured_throughput_tps : b.total_throughput_tps,
+        validation_run_id: validationRun ? validationRun.id : null
+      };
+      this.showForkModal = true;
+    },
+    async submitFork() {
+      try {
+        await this.apiFetch('/api/v1/baselines/' + this.forkParent.id + '/fork', {
+          method: 'POST', body: JSON.stringify(this.forkForm)
+        });
+        this.showForkModal = false;
+        this.showToast('已成功派生新一代优化基线并继承交付件！');
+        await this.refreshAll();
+        this.activeView = 'baselines';
+      } catch (e) {
+        this.showToast('派生失败: ' + e.message);
+      }
+    },
+
+    openValidationFromRecipe() {
+      if (!this.selectedCandidate) return;
+      const b = this.selectedCandidate.baseline;
+      this.valForm = {
+        baseline_id: b.id,
+        project_name: '',
+        tester: '',
+        target_chip: this.recForm.chip_model || b.chip_model,
+        target_nodes: this.recForm.node_count || b.node_count,
+        target_npus: this.recForm.total_npus || b.total_npus,
+        workload_desc: `${this.recForm.input_len} input + ${this.recForm.output_len} output @ concurrency ${this.recForm.concurrency || b.concurrency}`,
+        target_ttft_ms: this.recForm.target_ttft_ms || b.ttft_p90_ms,
+        target_tpot_ms: this.recForm.target_tpot_ms || b.tpot_p90_ms,
+        measured_ttft_p90_ms: b.ttft_p90_ms,
+        measured_tpot_p90_ms: b.tpot_p90_ms,
+        measured_throughput_tps: b.total_throughput_tps,
+        accuracy_pass: true,
+        notes: ''
+      };
+      this.showValidationModal = true;
+    },
+    openNewValidationModal() {
+      if (this.baselines.length && !this.valForm.baseline_id) {
+        this.valForm.baseline_id = this.baselines[0].id;
+      }
+      this.showValidationModal = true;
+    },
+    openValidationForBaseline(b) {
+      this.valForm = {
+        baseline_id: b.id,
+        project_name: '',
+        tester: '',
+        target_chip: b.chip_model,
+        target_nodes: b.node_count || 1,
+        target_npus: b.total_npus || 8,
+        workload_desc: `${b.input_len_avg} input + ${b.output_len_avg} output @ concurrency ${b.concurrency || 32}`,
+        target_ttft_ms: b.target_ttft_ms || b.ttft_p90_ms,
+        target_tpot_ms: b.target_tpot_ms || b.tpot_p90_ms,
+        measured_ttft_p90_ms: b.ttft_p90_ms,
+        measured_tpot_p90_ms: b.tpot_p90_ms,
+        measured_throughput_tps: b.total_throughput_tps,
+        accuracy_pass: true,
+        notes: ''
+      };
+      this.showValidationModal = true;
+    },
+    async submitValidation() {
+      if (!this.valForm.project_name || !this.valForm.project_name.trim()) {
+        this.showToast('请填写验证项目名称');
+        return;
+      }
+      try {
+        const res = await this.apiFetch('/api/v1/validations', {
+          method: 'POST', body: JSON.stringify(this.valForm)
+        });
+        this.showValidationModal = false;
+        this.showToast('验证记录已提交，自动判定结果: ' + res.sla_verdict);
+        await this.refreshAll();
+        if (this.detailBaseline && this.detailBaseline.id === this.valForm.baseline_id) {
+          this.detailBaseline = await this.apiFetch('/api/v1/baselines/' + this.detailBaseline.id);
+          this.detailTab = 'validations';
+        }
+      } catch (e) {
+        this.showToast('提交失败: ' + e.message);
+      }
+    },
+    async promoteValidationToBaseline(v) {
+      const parent = this.baselines.find(b => b.id === v.baseline_id);
+      if (!parent) return;
+      this.openForkModal(parent, v);
+    },
+
+    emptyNewBlForm() {
+      return {
+        code: '', title: '', model_id: 0, model_name: '', artifact_key: '', model_variant: '', weight_uri: '',
+        version: 'v1.0', maturity: 'Verified-Lab', publish_status: 'published',
+        reuse_scope: 'general', customer_name: '其它',
+        card_id: 0, chip_model: '', node_form_factor: '', node_count: 1, npus_per_node: 8, total_npus: 8,
+        deploy_hardware_config: {
+          deploy_form: 'node',
+          nodes: 1,
+          cards_per_node: 8,
+          total_cards: 8,
+          interconnect_type: 'HCCS / UB',
+          inter_node_network: 'RoCE v2 400G',
+          host_ddr_gb: 1024
+        },
+        engine_name: 'vLLM', engine_version: '', cann_version: '',
+        deploy_mode: 'PD-Disaggregated', kv_pool_enabled: false, topology_summary: '', quantization: 'FP8', kv_cache_dtype: 'fp8',
+        topology_spec: {
+          p_instances: 1, d_instances: 1,
+          p_tp: 1, p_dp: 8, p_pp: 1, p_ep: 1, p_pcp: 1,
+          d_tp: 1, d_dp: 8, d_pp: 1, d_ep: 1,
+          c_tp: 8, c_dp: 1, c_pp: 1, c_ep: 1
+        },
+        input_len_avg: 4096, output_len_avg: 1024, concurrency: 32, prefix_cache_hit_ratio: 0,
+        target_ttft_ms: 150, target_tpot_ms: 10,
+        ttft_p90_ms: 0, tpot_p90_ms: 0, total_throughput_tps: 0,
+        image_uri: '', owner_fde: '', summary: '',
+        sla_req_custom: [], sla_res_custom: [],
+        practice: {
+          proxy_mode: 'bundled',
+          proxy_orchestration_api: '',
+          proxy_interface_doc_url: '',
+          proxy_interface_docs: [],
+          restricted_items: [],
+          replacement_guide: '',
+          prefill_weight_mode: 'registry',
+          decode_weight_mode: 'registry',
+          colocated_weight_mode: 'registry',
+          prefill_custom_weight_label: '',
+          decode_custom_weight_label: '',
+          colocated_custom_weight_label: '',
+          prefill_image: '', decode_image: '', proxy_image: '', colocated_image: '', memcache_image: '',
+          prefill_weight_uri: '', decode_weight_uri: '', colocated_weight_uri: '',
+          prefill_docker_args: 'docker run -itd --net=host --shm-size={{SHM_SIZE}} -v /usr/local/Ascend/driver:/usr/local/Ascend/driver -v {{WEIGHT_DIR}}:/models {{IMAGE_URI}} bash',
+          decode_docker_args: 'docker run -itd --net=host --shm-size={{SHM_SIZE}} -v /usr/local/Ascend/driver:/usr/local/Ascend/driver -v {{WEIGHT_DIR}}:/models {{IMAGE_URI}} bash',
+          proxy_docker_args: 'docker run -itd --net=host {{IMAGE_URI}} bash',
+          memcache_docker_args: 'docker run -itd --net=host --shm-size={{SHM_SIZE}} -v /usr/local/Ascend/driver:/usr/local/Ascend/driver {{IMAGE_URI}} bash',
+          colocated_docker_args: 'docker run -itd --net=host --shm-size={{SHM_SIZE}} -v /usr/local/Ascend/driver:/usr/local/Ascend/driver -v {{WEIGHT_DIR}}:/models {{IMAGE_URI}} bash',
+          deploy_config: '', prefill_node_config: '', decode_node_config: '', proxy_node_config: '', colocated_node_config: '', memcache_node_config: '',
+          preflight_script: '',
+          risk_notes: '',
+          host_requirements: {
+            npu_driver_hdk: '',
+            npu_driver_hdk_uri: ''
+          },
+          verify_attachments: [],
+          manual_attachments: [],
+          manual_doc_url: '',
+          verify_script: '',
+          extra_files: [],
+          external_repo_url: ''
+        }
+      };
+    },
+    openNewBaselineModal() {
+      this.editingBaselineId = 0;
+      if (window.ModelRegistryStore) {
+        this.registrySnapshot = window.ModelRegistryStore.load();
+      }
+      this.newBlForm = this.emptyNewBlForm();
+      if (this.baselineModelOptions.length) {
+        this.newBlForm.model_name = this.baselineModelOptions[0].name;
+        this.onNewBlModelChange();
+      }
+      if (this.hardwareList && this.hardwareList.length) {
+        this.newBlForm.card_id = this.hardwareList[0].id;
+        this.onNewBlHardwareChange();
+      }
+      this.newBlStep = 1;
+      this.newBlDeliverableTab = this.isNewBlPDDisagg ? 'prefill' : 'colocated';
+      this.showAddSlaReq = false;
+      this.showAddSlaRes = false;
+      this.showNewBaselineModal = true;
+    },
+    selectNewBlDeployMode(mode) {
+      if (mode === 'Colocated') {
+        this.newBlForm.deploy_mode = 'Colocated';
+        this.newBlForm.kv_pool_enabled = false;
+      } else {
+        const multiNode = (Number(this.newBlForm.node_count) || 1) > 1;
+        if (!multiNode) {
+          this.newBlForm.kv_pool_enabled = false;
+        }
+        this.newBlForm.deploy_mode = (multiNode && this.newBlForm.kv_pool_enabled) ? 'PD-Memcache' : 'PD-Disaggregated';
+      }
+      const validKeys = this.newBlDeliverableTabs.map(t => t.key);
+      if (!validKeys.includes(this.newBlDeliverableTab)) {
+        this.newBlDeliverableTab = this.isNewBlPDDisagg ? 'prefill' : 'colocated';
+      }
+    },
+    onNewBlKvPoolChange() {
+      if (this.isNewBlPDDisagg) {
+        this.newBlForm.deploy_mode = this.newBlForm.kv_pool_enabled ? 'PD-Memcache' : 'PD-Disaggregated';
+      }
+      const validKeys = this.newBlDeliverableTabs.map(t => t.key);
+      if (!validKeys.includes(this.newBlDeliverableTab)) {
+        this.newBlDeliverableTab = this.isNewBlPDDisagg ? 'prefill' : 'colocated';
+      }
+    },
+    quickFillWeightUri(field, uri) {
+      if (!uri) return;
+      this.newBlForm.practice[field] = uri;
+      this.showToast('已引用模型档案库权重链接');
+    },
+    varToken(name) {
+      return '{{' + name + '}}';
+    },
+    insertPracticeVar(field, varToken) {
+      const cur = this.newBlForm.practice[field] || '';
+      const sep = cur && !cur.endsWith('\n') && !cur.endsWith(' ') ? ' ' : '';
+      this.newBlForm.practice[field] = cur + sep + varToken;
+    },
+    fillPracticeTemplate(field) {
+      const cur = this.newBlForm.practice[field] || '';
+      if (cur.trim() && !confirm('当前输入框已有内容，确认用昇腾标准模板覆盖吗？')) return;
+      const templates = {
+        prefill_node_config: [
+          '# Prefill 节点启动配置（支持一键渲染变量）',
+          'role: prefill',
+          'host_ip: {{PREFILL_HOST_IP}}',
+          'nic: {{NIC_NAME}}',
+          'weight_dir: {{WEIGHT_DIR}}',
+          'device_ids: "0,1,2,3,4,5,6,7"',
+          'port: 8100',
+          'extra_args:',
+          '  - --tensor-parallel-size 8',
+          '  - --enforce-eager'
+        ].join('\n'),
+        decode_node_config: [
+          '# Decode 节点启动配置（支持一键渲染变量）',
+          'role: decode',
+          'host_ip: {{DECODE_HOST_IP}}',
+          'nic: {{NIC_NAME}}',
+          'weight_dir: {{WEIGHT_DIR}}',
+          'device_ids: "0,1,2,3,4,5,6,7"',
+          'port: 8200',
+          'extra_args:',
+          '  - --tensor-parallel-size 8',
+          '  - --max-num-seqs 64'
+        ].join('\n'),
+        proxy_node_config: [
+          '# Proxy 路由节点配置（支持一键渲染变量）',
+          'role: proxy',
+          'listen: "{{PROXY_HOST_IP}}:8000"',
+          'prefill_endpoints:',
+          '  - "http://{{PREFILL_HOST_IP}}:8100"',
+          'decode_endpoints:',
+          '  - "http://{{DECODE_HOST_IP}}:8200"',
+          'routing_policy: round_robin'
+        ].join('\n'),
+        memcache_node_config: [
+          '# KV Pool (Memcache / Mooncake) 服务配置',
+          'role: kv_pool',
+          'bind_ip: {{PREFILL_HOST_IP}}',
+          'nic: {{NIC_NAME}}',
+          'port: 50051',
+          'pool_size_gb: 512',
+          'protocol: rdma'
+        ].join('\n'),
+        colocated_node_config: [
+          '# 混布节点启动配置（支持一键渲染变量）',
+          'role: colocated',
+          'host_ip: {{PREFILL_HOST_IP}}',
+          'nic: {{NIC_NAME}}',
+          'weight_dir: {{WEIGHT_DIR}}',
+          'device_ids: "0,1,2,3,4,5,6,7"',
+          'port: 8000',
+          'extra_args:',
+          '  - --tensor-parallel-size 8'
+        ].join('\n'),
+        deploy_config: [
+          '# 全局部署与环境变量配置',
+          'HCCL_IF_IP: {{PREFILL_HOST_IP}}',
+          'HCCL_SOCKET_IFNAME: {{NIC_NAME}}',
+          'GLOO_SOCKET_IFNAME: {{NIC_NAME}}',
+          'KV_TRANSFER_PROTOCOL: mooncake_direct',
+          'ENABLE_PREFIX_CACHING: true'
+        ].join('\n'),
+        preflight_script: [
+          '#!/usr/bin/env bash',
+          'set -euo pipefail',
+          '',
+          'echo "=== [1/5] Ascend NPU 驱动 / 固件 / 卡数检查 ==="',
+          'npu-smi info',
+          '',
+          'echo "=== [2/5] Host OS 与内核版本检查 ==="',
+          'cat /etc/os-release | grep -E "^(NAME|VERSION)=" || true',
+          'uname -r',
+          '',
+          'echo "=== [3/5] Host DDR 容量与锁页内存 (ulimit -l) 检查 ==="',
+          'free -g',
+          'ulimit -l',
+          '',
+          'echo "=== [4/5] 互联网卡 MTU 检查 ==="',
+          'NIC="${NIC_NAME:-{{NIC_NAME}}}"',
+          'ip link show "$NIC" | grep -E "mtu|state" || echo "请确认网卡名: $NIC"',
+          '',
+          'echo "=== [5/5] 权重盘空间与独立 NVMe 检查 ==="',
+          'df -h',
+          'lsblk -d -o NAME,SIZE,MODEL,MOUNTPOINT'
+        ].join('\n'),
+        verify_script: this.isNewBlPDDisagg && this.newBlForm.practice.proxy_mode === 'custom'
+          ? [
+              '#!/usr/bin/env bash',
+              'set -euo pipefail',
+              '# 客户自定义 Proxy 模式：内嵌轻量 Proxy Demo 编排 P / D',
+              'PREFILL_URL="http://{{PREFILL_HOST_IP}}:8100"',
+              'DECODE_URL="http://{{DECODE_HOST_IP}}:8200"',
+              'TARGET_TTFT_MS="{{TARGET_TTFT_MS}}"',
+              'TARGET_TPOT_MS="{{TARGET_TPOT_MS}}"',
+              'echo "[VERIFY] Proxy Demo -> P=${PREFILL_URL} D=${DECODE_URL}"',
+              'echo "[VERIFY] Target SLA: TTFT <= ${TARGET_TTFT_MS}ms, TPOT <= ${TARGET_TPOT_MS}ms"',
+              '# TODO: 在此补充压测与 SLA 判定命令'
+            ].join('\n')
+          : [
+              '#!/usr/bin/env bash',
+              'set -euo pipefail',
+              'ENDPOINT="http://{{PROXY_HOST_IP}}:8000/v1/chat/completions"',
+              'TARGET_TTFT_MS="{{TARGET_TTFT_MS}}"',
+              'TARGET_TPOT_MS="{{TARGET_TPOT_MS}}"',
+              'echo "[VERIFY] Endpoint=${ENDPOINT}"',
+              'echo "[VERIFY] Target SLA: TTFT <= ${TARGET_TTFT_MS}ms, TPOT <= ${TARGET_TPOT_MS}ms"',
+              '# TODO: 在此补充压测命令（如 vllm bench serve / aisbench）'
+            ].join('\n')
+      };
+      this.newBlForm.practice[field] = templates[field] || '';
+      this.showToast('已填充标准模板，可按需修改或导入本地文件');
+    },
+    triggerLocalFileImport(field) {
+      this.pendingFileImportField = field;
+      const el = this.$refs.delivFileInput;
+      if (el) {
+        el.value = '';
+        el.click();
+      }
+    },
+    handleLocalFileImport(event) {
+      const file = event && event.target && event.target.files ? event.target.files[0] : null;
+      const field = this.pendingFileImportField;
+      if (!file || !field) return;
+      if (file.size > 512 * 1024) {
+        this.showToast('文件超过 512KB，建议放入外部归档仓并填写链接');
+        return;
+      }
+      const reader = new FileReader();
+      reader.onload = () => {
+        this.newBlForm.practice[field] = String(reader.result || '');
+        this.showToast(`已导入本地文件：${file.name}`);
+      };
+      reader.onerror = () => {
+        this.showToast('读取本地文件失败');
+      };
+      reader.readAsText(file, 'utf-8');
+    },
+    goNewBlStep(step) {
+      if (step === 2) {
+        this.syncInheritedSlaMetrics();
+      }
+      this.newBlStep = step;
+    },
+    syncInheritedSlaMetrics() {
+      const reqs = Array.isArray(this.newBlForm.sla_req_custom) ? this.newBlForm.sla_req_custom : [];
+      if (!Array.isArray(this.newBlForm.sla_res_custom)) {
+        this.newBlForm.sla_res_custom = [];
+      }
+      const resList = this.newBlForm.sla_res_custom;
+      reqs.forEach(m => {
+        const name = (m && m.name ? String(m.name) : '').trim();
+        if (!name) return;
+        const existing = resList.find(r => (r.name || '').trim() === name);
+        if (existing) {
+          existing.unit = m.unit || existing.unit || '';
+          existing.target_ref = m.target || '';
+          existing.inherited = true;
+        } else {
+          resList.push({
+            name,
+            measured: '',
+            unit: m.unit || '',
+            target_ref: m.target || '',
+            inherited: true
+          });
+        }
+      });
+    },
+    addNewBlSlaReqMetric() {
+      this.newSlaReqDraft = { name: '', unit: '' };
+      this.showAddSlaReq = true;
+    },
+    confirmAddSlaReqMetric() {
+      const name = (this.newSlaReqDraft.name || '').trim();
+      if (!name) {
+        this.showToast('请输入自定义指标名称');
+        return;
+      }
+      this.newBlForm.sla_req_custom.push({
+        name,
+        target: '',
+        unit: (this.newSlaReqDraft.unit || '').trim()
+      });
+      this.syncInheritedSlaMetrics();
+      this.showAddSlaReq = false;
+      this.newSlaReqDraft = { name: '', unit: '' };
+    },
+    removeNewBlSlaReqMetric(idx) {
+      const removed = this.newBlForm.sla_req_custom[idx];
+      const removedName = removed && removed.name ? String(removed.name).trim() : '';
+      this.newBlForm.sla_req_custom.splice(idx, 1);
+      if (removedName && Array.isArray(this.newBlForm.sla_res_custom)) {
+        const resIdx = this.newBlForm.sla_res_custom.findIndex(
+          r => (r.name || '').trim() === removedName && r.inherited
+        );
+        if (resIdx >= 0) this.newBlForm.sla_res_custom.splice(resIdx, 1);
+      }
+    },
+    addNewBlSlaResMetric() {
+      this.newSlaResDraft = { name: '', unit: '' };
+      this.showAddSlaRes = true;
+    },
+    confirmAddSlaResMetric() {
+      const name = (this.newSlaResDraft.name || '').trim();
+      if (!name) {
+        this.showToast('请输入自定义指标名称');
+        return;
+      }
+      this.newBlForm.sla_res_custom.push({
+        name,
+        measured: '',
+        unit: (this.newSlaResDraft.unit || '').trim()
+      });
+      this.showAddSlaRes = false;
+      this.newSlaResDraft = { name: '', unit: '' };
+    },
+    removeNewBlSlaResMetric(idx) {
+      const item = this.newBlForm.sla_res_custom[idx];
+      if (item && item.inherited) return;
+      this.newBlForm.sla_res_custom.splice(idx, 1);
+    },
+    addExtraFile(role) {
+      if (!Array.isArray(this.newBlForm.practice.extra_files)) {
+        this.newBlForm.practice.extra_files = [];
+      }
+      const defaults = {
+        prefill: 'launch_online_dp.py',
+        decode: 'run_decode_worker.sh',
+        proxy: 'proxy_routes.yaml',
+        kv_pool: 'mmc-local.conf',
+        colocated: 'extra_config.yaml'
+      };
+      this.newBlForm.practice.extra_files.push({
+        role,
+        filename: defaults[role] || 'extra.conf',
+        content: ''
+      });
+    },
+    removeExtraFile(idx) {
+      if (Array.isArray(this.newBlForm.practice.extra_files)) {
+        this.newBlForm.practice.extra_files.splice(idx, 1);
+      }
+    },
+    extraFilesForRole(role) {
+      const list = (this.newBlForm.practice && this.newBlForm.practice.extra_files) || [];
+      return list.map((f, idx) => ({ f, idx })).filter(x => x.f && x.f.role === role);
+    },
+    pushExtraFileDeliverables(pushItem) {
+      const roleCat = {
+        prefill: 'startup_prefill',
+        decode: 'startup_decode',
+        proxy: 'proxy_router',
+        kv_pool: 'kv_pool',
+        colocated: 'startup_colocated'
+      };
+      const extras = (this.newBlForm.practice && this.newBlForm.practice.extra_files) || [];
+      extras.forEach((f, idx) => {
+        if (!f || !String(f.filename || '').trim() || !String(f.content || '').trim()) return;
+        const fn = String(f.filename).trim();
+        const ext = fn.split('.').pop().toLowerCase();
+        const fmt = ext === 'py' ? 'python' : (ext === 'sh' ? 'bash' : (ext === 'yaml' || ext === 'yml' ? 'yaml' : (ext === 'ini' || ext === 'conf' ? 'ini' : 'text')));
+        pushItem(roleCat[f.role] || 'env', `附加文件: ${fn}`, fn, fmt, f.content, 85 + idx);
+      });
+    },
+    buildNewBlDeliverables() {
+      const p = this.newBlForm.practice || {};
+      const items = [];
+      const pushItem = (category, title, filename, format, content, sortOrder) => {
+        if (!content || !String(content).trim()) return;
+        items.push({
+          category, title, filename, format,
+          content: String(content).trim(),
+          description: title,
+          sort_order: sortOrder
+        });
+      };
+      if (p.external_repo_url) {
+        pushItem('runbook', '外部配置归档仓链接', 'external_repo.txt', 'text', p.external_repo_url, 5);
+      }
+      if (p.preflight_script) {
+        pushItem('env_config', '00. 环境预检与依赖补丁脚本', '00_preflight_and_patch.sh', 'bash', p.preflight_script, 8);
+      }
+      if (this.isNewBlPDDisagg) {
+        const proxyMode = p.proxy_mode === 'custom' ? 'custom' : 'bundled';
+        pushItem('startup_prefill', 'Prefill 容器镜像地址', 'prefill_image.txt', 'text', p.prefill_image, 10);
+        pushItem('startup_decode', 'Decode 容器镜像地址', 'decode_image.txt', 'text', p.decode_image, 20);
+        if (proxyMode === 'bundled') {
+          pushItem('proxy_router', 'Proxy 容器镜像地址', 'proxy_image.txt', 'text', p.proxy_image, 30);
+        }
+        if (this.isNewBlMemcache) {
+          pushItem('kv_pool', 'KV池化 (Memcache) 镜像地址', 'memcache_image.txt', 'text', p.memcache_image, 35);
+        }
+        pushItem('startup_prefill', 'Prefill 模型权重制品', 'prefill_weight.txt', 'text', p.prefill_weight_uri, 40);
+        pushItem('startup_decode', 'Decode 模型权重制品', 'decode_weight.txt', 'text', p.decode_weight_uri, 50);
+        pushItem('env', '全局部署配置', 'deploy_config.yaml', 'yaml', p.deploy_config, 60);
+        pushItem('startup_prefill', 'Prefill 服务启动配置', 'prefill_node.yaml', 'yaml', p.prefill_node_config, 70);
+        pushItem('startup_decode', 'Decode 服务启动配置', 'decode_node.yaml', 'yaml', p.decode_node_config, 80);
+        if (proxyMode === 'bundled') {
+          pushItem('proxy_router', 'Proxy 服务启动配置', 'proxy_node.yaml', 'yaml', p.proxy_node_config, 90);
+        }
+        if (this.isNewBlMemcache) {
+          pushItem('kv_pool', 'KV池化 (Memcache) 启动配置', 'memcache_node.yaml', 'yaml', p.memcache_node_config, 95);
+        }
+        pushItem('sla_benchmark', proxyMode === 'custom' ? '验证脚本（含 Proxy Demo 编排 P/D）' : '验收压测脚本', 'verify_sla.sh', 'bash', p.verify_script, 100);
+        this.pushExtraFileDeliverables(pushItem);
+      } else {
+        pushItem('startup_colocated', '服务镜像地址', 'colocated_image.txt', 'text', p.colocated_image, 10);
+        if (this.isNewBlMemcache) {
+          pushItem('kv_pool', 'KV池化 (Memcache) 镜像地址', 'memcache_image.txt', 'text', p.memcache_image, 15);
+        }
+        pushItem('startup_colocated', '模型权重制品', 'colocated_weight.txt', 'text', p.colocated_weight_uri, 20);
+        pushItem('env', '部署配置', 'deploy_config.yaml', 'yaml', p.deploy_config, 30);
+        pushItem('startup_colocated', '服务节点配置', 'colocated_node.yaml', 'yaml', p.colocated_node_config, 40);
+        if (this.isNewBlMemcache) {
+          pushItem('kv_pool', 'KV池化 (Memcache) 启动配置', 'memcache_node.yaml', 'yaml', p.memcache_node_config, 50);
+        }
+        pushItem('sla_benchmark', '验收压测脚本', 'verify_sla.sh', 'bash', p.verify_script, 100);
+        this.pushExtraFileDeliverables(pushItem);
+      }
+      return items;
+    },
+    onNewBlHardwareChange() {
+      const card = (this.hardwareList || []).find(h => h.id === this.newBlForm.card_id);
+      if (!card) {
+        this.newBlForm.chip_model = '';
+        this.newBlForm.node_form_factor = '';
+        return;
+      }
+      this.newBlForm.chip_model = card.chip_model || '';
+      this.newBlForm.node_form_factor = card.card_name || card.chip_model || '';
+      if (card.interconnect_protocol) {
+        this.newBlForm.deploy_hardware_config.interconnect_type = this.cardInterconnectLabel(card);
+      }
+      this.syncNewBlCards();
+    },
+    onNewBlDeployFormChange() {
+      const cfg = this.newBlForm.deploy_hardware_config;
+      if (cfg.deploy_form === 'card') {
+        cfg.nodes = 1;
+        cfg.cards_per_node = Math.min(cfg.cards_per_node || 2, 4);
+        cfg.interconnect_type = 'PCIe';
+        cfg.inter_node_network = '';
+      } else if (cfg.deploy_form === 'superpod') {
+        cfg.nodes = Math.max(cfg.nodes || 1, 1);
+        cfg.cards_per_node = Math.max(cfg.cards_per_node || 64, 16);
+        cfg.interconnect_type = 'UB / HCCS 全互联';
+        cfg.inter_node_network = 'UB 跨超节点 / RoCE 400G';
+      } else {
+        cfg.nodes = Math.max(cfg.nodes || 1, 1);
+        cfg.cards_per_node = 8;
+        cfg.interconnect_type = 'HCCS';
+        cfg.inter_node_network = 'RoCE v2 400G';
+      }
+      this.syncNewBlCards();
+    },
+    syncNewBlCards() {
+      const cfg = this.newBlForm.deploy_hardware_config;
+      const nodes = cfg.deploy_form === 'card' ? 1 : Math.max(1, Number(cfg.nodes) || 1);
+      const perNode = Math.max(1, Number(cfg.cards_per_node) || 1);
+      cfg.nodes = nodes;
+      cfg.total_cards = cfg.deploy_form === 'superpod' ? perNode * nodes : nodes * perNode;
+      this.newBlForm.node_count = nodes;
+      if (nodes <= 1) {
+        this.newBlForm.kv_pool_enabled = false;
+        if (this.newBlForm.deploy_mode === 'PD-Memcache') {
+          this.newBlForm.deploy_mode = 'PD-Disaggregated';
+        }
+        if (this.newBlDeliverableTab === 'kv_pool') {
+          this.newBlDeliverableTab = this.isNewBlPDDisagg ? 'prefill' : 'colocated';
+        }
+      }
+      this.newBlForm.npus_per_node = perNode;
+      this.newBlForm.total_npus = cfg.total_cards;
+      this.newBlForm.interconnect = cfg.interconnect_type + (cfg.inter_node_network ? ' / ' + cfg.inter_node_network : '');
+      this.newBlForm.host_dram_gb = Number(cfg.host_ddr_gb) || 0;
+    },
+    hasHostRequirements(hr) {
+      if (!hr || typeof hr !== 'object') return false;
+      return !!(
+        (hr.npu_driver_hdk && String(hr.npu_driver_hdk).trim()) ||
+        (hr.npu_driver_hdk_uri && String(hr.npu_driver_hdk_uri).trim())
+      );
+    },
+    formatBytes(n) {
+      const num = Number(n) || 0;
+      if (num < 1024) return `${num} B`;
+      if (num < 1024 * 1024) return `${(num / 1024).toFixed(1)} KB`;
+      return `${(num / (1024 * 1024)).toFixed(2)} MB`;
+    },
+    readAttachmentFile(file, category) {
+      return new Promise((resolve, reject) => {
+        if (file.size > 5 * 1024 * 1024) {
+          reject(new Error(`文件「${file.name}」超过 5MB 上限`));
+          return;
+        }
+        const lower = file.name.toLowerCase();
+        const isBinary = /\.(zip|tar|gz|tgz|pdf|doc|docx|xlsx|xls|bin|png|jpg|jpeg)$/.test(lower);
+        const reader = new FileReader();
+        reader.onerror = () => reject(new Error(`读取文件「${file.name}」失败`));
+        reader.onload = () => {
+          if (isBinary) {
+            const res = String(reader.result || '');
+            const idx = res.indexOf(',');
+            const b64 = idx >= 0 ? res.slice(idx + 1) : res;
+            resolve({ filename: file.name, category, size_bytes: file.size, encoding: 'base64', content: b64, uploaded_at: new Date().toISOString().slice(0, 10) });
+          } else {
+            resolve({ filename: file.name, category, size_bytes: file.size, encoding: 'text', content: String(reader.result || ''), uploaded_at: new Date().toISOString().slice(0, 10) });
+          }
+        };
+        if (isBinary) reader.readAsDataURL(file);
+        else reader.readAsText(file, 'utf-8');
+      });
+    },
+    triggerVerifyUpload() {
+      if (this.$refs.verifyFileInput) {
+        this.$refs.verifyFileInput.value = '';
+        this.$refs.verifyFileInput.click();
+      }
+    },
+    async handleVerifyFileUpload(evt) {
+      const files = Array.from((evt.target && evt.target.files) || []);
+      if (!files.length) return;
+      if (!Array.isArray(this.newBlForm.practice.verify_attachments)) this.newBlForm.practice.verify_attachments = [];
+      let added = 0;
+      for (const f of files) {
+        try {
+          const item = await this.readAttachmentFile(f, this.verifyUploadCategory || '性能压测');
+          this.newBlForm.practice.verify_attachments.push(item);
+          added++;
+        } catch (err) {
+          this.showToast(err.message);
+        }
+      }
+      if (added > 0) this.showToast(`已上传 ${added} 个测试附件`);
+    },
+    removeVerifyAttachment(idx) {
+      this.newBlForm.practice.verify_attachments.splice(idx, 1);
+    },
+    triggerManualUpload() {
+      if (this.$refs.manualFileInput) {
+        this.$refs.manualFileInput.value = '';
+        this.$refs.manualFileInput.click();
+      }
+    },
+    async handleManualFileUpload(evt) {
+      const files = Array.from((evt.target && evt.target.files) || []);
+      if (!files.length) return;
+      if (!Array.isArray(this.newBlForm.practice.manual_attachments)) this.newBlForm.practice.manual_attachments = [];
+      let added = 0;
+      for (const f of files) {
+        try {
+          const item = await this.readAttachmentFile(f, '手册');
+          this.newBlForm.practice.manual_attachments.push(item);
+          added++;
+        } catch (err) {
+          this.showToast(err.message);
+        }
+      }
+      if (added > 0) this.showToast(`已上传 ${added} 份指导手册附件`);
+    },
+    removeManualAttachment(idx) {
+      this.newBlForm.practice.manual_attachments.splice(idx, 1);
+    },
+    triggerProxyDocUpload() {
+      if (this.$refs.proxyDocFileInput) {
+        this.$refs.proxyDocFileInput.value = '';
+        this.$refs.proxyDocFileInput.click();
+      }
+    },
+    async handleProxyDocUpload(evt) {
+      const files = Array.from((evt.target && evt.target.files) || []);
+      if (!files.length) return;
+      if (!Array.isArray(this.newBlForm.practice.proxy_interface_docs)) this.newBlForm.practice.proxy_interface_docs = [];
+      let added = 0;
+      for (const f of files) {
+        try {
+          const item = await this.readAttachmentFile(f, '接口文档');
+          this.newBlForm.practice.proxy_interface_docs.push(item);
+          added++;
+        } catch (err) {
+          this.showToast(err.message);
+        }
+      }
+      if (added > 0) this.showToast(`已上传 ${added} 份接口说明文档`);
+    },
+    removeProxyDocAttachment(idx) {
+      this.newBlForm.practice.proxy_interface_docs.splice(idx, 1);
+    },
+    downloadAttachment(att) {
+      if (!att) return;
+      let blob;
+      if (att.encoding === 'base64') {
+        const bin = atob(att.content || '');
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        blob = new Blob([bytes], { type: 'application/octet-stream' });
+      } else {
+        blob = new Blob([att.content || ''], { type: 'text/plain;charset=utf-8' });
+      }
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = att.filename || 'attachment';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    },
+    reuseScopeLabel(scope) {
+      return scope === 'customer_specific' ? '客户定制' : '通用可复用';
+    },
+    restrictedItemLabel(item) {
+      if (item === 'image') return '客户定制镜像';
+      if (item === 'weight') return '客户特制权重';
+      return item;
+    },
+    toggleRestrictedItem(item) {
+      const p = this.newBlForm.practice;
+      if (!Array.isArray(p.restricted_items)) p.restricted_items = [];
+      const idx = p.restricted_items.indexOf(item);
+      if (idx >= 0) p.restricted_items.splice(idx, 1);
+      else p.restricted_items.push(item);
+    },
+    activeRecipeHasUnreplacedRestricted() {
+      if (!this.activeRecipe || this.activeRecipe.reuse_scope !== 'customer_specific') return false;
+      const rItems = this.activeRecipe.restricted_items || [];
+      if (rItems.includes('image') && !(this.recForm.target_image_uri || '').trim()) return true;
+      if (rItems.includes('weight') && !(this.recForm.target_weight_uri || '').trim()) return true;
+      return false;
+    },
+    activeRecipePublicArtifacts() {
+      if (!this.activeRecipe || !this.activeRecipe.model_name) return [];
+      const target = String(this.activeRecipe.model_name).trim().toLowerCase();
+      const rm = (this.registrySnapshot.models || []).find(m => String(m.name || '').trim().toLowerCase() === target);
+      if (!rm) return [];
+      return (this.registrySnapshot.artifacts || []).filter(a => a.modelId === rm.id);
+    },
+    onSelectReplacementWeight(evt) {
+      const val = evt.target.value;
+      if (val) {
+        this.recForm.target_weight_uri = val;
+      }
+    },
+    artifactOptionValue(a) {
+      if (!a) return '';
+      return a.weight_uri || a.model_variant || a.key || '';
+    },
+    findArtifactByUri(uri) {
+      if (!uri) return null;
+      return this.selectedBaselineModelArtifacts.find(
+        a => a.weight_uri === uri || a.model_variant === uri || a.key === uri
+      ) || null;
+    },
+    onNewBlModelChange() {
+      const opt = this.baselineModelOptions.find(o => o.name === this.newBlForm.model_name);
+      this.newBlForm.model_id = (opt && opt.backendModel) ? opt.backendModel.id : 0;
+      const arts = this.selectedBaselineModelArtifacts;
+      const p = this.newBlForm.practice || {};
+      if (arts.length > 0) {
+        this.newBlForm.artifact_key = arts[0].key;
+        ['prefill_weight_uri', 'decode_weight_uri', 'colocated_weight_uri'].forEach(field => {
+          if (p[field] && !this.findArtifactByUri(p[field])) {
+            p[field] = '';
+          }
+        });
+        this.onNewBlArtifactChange();
+      } else {
+        this.newBlForm.artifact_key = '';
+        this.newBlForm.model_variant = '';
+        this.newBlForm.weight_uri = '';
+        if (!this.editingBaselineId) {
+          p.prefill_weight_uri = '';
+          p.decode_weight_uri = '';
+          p.colocated_weight_uri = '';
+        }
+      }
+    },
+    onNewBlArtifactChange() {
+      const art = this.selectedBaselineModelArtifacts.find(a => a.key === this.newBlForm.artifact_key);
+      if (art) {
+        this.newBlForm.model_variant = art.model_variant;
+        this.newBlForm.quantization = art.quantization;
+        const val = this.artifactOptionValue(art);
+        if (val) {
+          this.newBlForm.weight_uri = val;
+        }
+      }
+    },
+    async submitNewBaseline() {
+      if (!this.newBlForm.code.trim()) {
+        this.newBlStep = 1;
+        this.showToast('请输入场景名');
+        return;
+      }
+      if (!this.newBlForm.model_name) {
+        this.newBlStep = 1;
+        this.showToast('请选择使用模型');
+        return;
+      }
+      if (!this.newBlForm.card_id || !this.newBlForm.chip_model) {
+        this.newBlStep = 1;
+        this.showToast('请选择设备型号（需先在设备档案库创建档案）');
+        return;
+      }
+      this.syncNewBlCards();
+      if (!this.newBlForm.model_variant) {
+        this.newBlForm.model_variant = this.newBlForm.model_name;
+      }
+      if (!this.newBlForm.input_len_avg || !this.newBlForm.output_len_avg) {
+        this.newBlStep = 1;
+        this.showToast('请填写负载特征中的输入/输出序列长度');
+        return;
+      }
+      this.newBlForm.target_ttft_ms = Number(this.newBlForm.target_ttft_ms) || 0;
+      this.newBlForm.target_tpot_ms = Number(this.newBlForm.target_tpot_ms) || 0;
+      if (!this.newBlForm.node_count || !this.newBlForm.total_npus) {
+        this.newBlStep = 1;
+        this.showToast('请填写硬件资源中的节点数与卡数');
+        return;
+      }
+      if (this.newBlForm.maturity === 'Draft' && this.newBlForm.publish_status === 'published') {
+        this.goNewBlStep(1);
+        this.showToast('调优中的基线不允许设为已发布状态');
+        return;
+      }
+      if (!this.newBlForm.engine_name) {
+        this.goNewBlStep(2);
+        this.showToast('请选择推理框架');
+        return;
+      }
+      this.newBlForm.ttft_p90_ms = Number(this.newBlForm.ttft_p90_ms) || 0;
+      this.newBlForm.tpot_p90_ms = Number(this.newBlForm.tpot_p90_ms) || 0;
+      this.syncInheritedSlaMetrics();
+      try {
+        // Ensure selected Model Registry model exists in backend SQLite models table
+        if (!this.newBlForm.model_id) {
+          const opt = this.baselineModelOptions.find(o => o.name === this.newBlForm.model_name);
+          const rm = opt ? opt.registryModel : null;
+          const fam = rm ? (this.registrySnapshot.families || []).find(f => f.id === rm.familyId) : null;
+          const slug = this.newBlForm.model_name.toLowerCase().replace(/[^a-z0-9.-]+/g, '-');
+          const createdModel = await this.apiFetch('/api/v1/models', {
+            method: 'POST',
+            body: JSON.stringify({
+              code: slug,
+              name: this.newBlForm.model_name,
+              family: fam ? fam.name : (rm ? rm.vendor : 'Custom'),
+              vendor: rm ? (rm.vendor || '') : '',
+              task_type: (rm && rm.taskType && rm.taskType[0]) ? rm.taskType[0] : 'LLM',
+              arch_type: (rm && rm.architectureType && rm.architectureType[0]) ? rm.architectureType[0] : 'MoE',
+              modalities: (rm && Array.isArray(rm.modalities) && rm.modalities.length) ? rm.modalities : ['Text'],
+              simulation_supported: !!(rm && rm.simulationSupported),
+              architecture_notes: rm ? (rm.description || '') : ''
+            })
+          });
+          this.newBlForm.model_id = createdModel.id;
+        }
+        this.newBlForm.npus_per_node = Math.max(1, Math.floor(this.newBlForm.total_npus / Math.max(1, this.newBlForm.node_count)));
+        this.newBlForm.ttft_avg_ms = +(this.newBlForm.ttft_p90_ms * 0.8).toFixed(1);
+        this.newBlForm.tpot_avg_ms = +(this.newBlForm.tpot_p90_ms * 0.85).toFixed(1);
+        this.newBlForm.throughput_per_npu_tps = +(this.newBlForm.total_throughput_tps / Math.max(1, this.newBlForm.total_npus)).toFixed(1);
+        const practice = this.newBlForm.practice || {};
+        this.newBlForm.image_uri = this.isNewBlPDDisagg
+          ? (practice.prefill_image || practice.decode_image || '')
+          : (practice.colocated_image || '');
+        this.newBlForm.weight_uri = this.isNewBlPDDisagg
+          ? (practice.prefill_weight_uri || practice.decode_weight_uri || this.newBlForm.weight_uri || '')
+          : (practice.colocated_weight_uri || this.newBlForm.weight_uri || '');
+        const quantUpper = String(this.newBlForm.quantization || '').toUpperCase();
+        if (quantUpper.includes('C8')) {
+          this.newBlForm.kv_cache_dtype = 'int8';
+        } else if (quantUpper.includes('FP8')) {
+          this.newBlForm.kv_cache_dtype = 'fp8';
+        } else if (quantUpper === 'FP16') {
+          this.newBlForm.kv_cache_dtype = 'fp16';
+        } else {
+          this.newBlForm.kv_cache_dtype = 'bf16';
+        }
+        this.newBlForm.topology_summary = this.computedTopologySummary;
+        const ts = this.newBlForm.topology_spec || {};
+        const parallelConfig = this.isNewBlPDDisagg
+          ? {
+              prefill: {
+                nodes: Math.max(1, Number(ts.p_instances) || 1),
+                npus: Math.max(1, (Number(ts.p_tp) || 1) * (Number(ts.p_dp) || 1) * (Number(ts.p_pp) || 1) * (Number(ts.p_pcp) || 1)),
+                tp: Math.max(1, Number(ts.p_tp) || 1),
+                dp: Math.max(1, Number(ts.p_dp) || 1),
+                pcp: Math.max(1, Number(ts.p_pcp) || 1),
+                pp: Math.max(1, Number(ts.p_pp) || 1),
+                ep: Math.max(1, Number(ts.p_ep) || 1)
+              },
+              decode: {
+                nodes: Math.max(1, Number(ts.d_instances) || 1),
+                npus: Math.max(1, (Number(ts.d_tp) || 1) * (Number(ts.d_dp) || 1) * (Number(ts.d_pp) || 1)),
+                tp: Math.max(1, Number(ts.d_tp) || 1),
+                dp: Math.max(1, Number(ts.d_dp) || 1),
+                pp: Math.max(1, Number(ts.d_pp) || 1),
+                ep: Math.max(1, Number(ts.d_ep) || 1)
+              },
+              kv_pool_enabled: this.isNewBlMemcache
+            }
+          : {
+              colocated: {
+                nodes: this.newBlForm.node_count || 1,
+                npus: this.newBlForm.total_npus || 8,
+                tp: Math.max(1, Number(ts.c_tp) || 1),
+                dp: Math.max(1, Number(ts.c_dp) || 1),
+                pp: Math.max(1, Number(ts.c_pp) || 1),
+                ep: Math.max(1, Number(ts.c_ep) || 1)
+              },
+              kv_pool_enabled: this.isNewBlMemcache
+            };
+        this.newBlForm.summary = this.newBlForm.title || this.newBlForm.summary || '';
+        const payload = {
+          ...this.newBlForm,
+          card_id: this.newBlForm.card_id || null,
+          deploy_hardware_config: this.newBlForm.deploy_hardware_config,
+          parallel_config: parallelConfig,
+          profile_json: {
+            card_id: this.newBlForm.card_id,
+            deploy_hardware_config: this.newBlForm.deploy_hardware_config,
+            topology_spec: ts,
+            sla_requirements_custom: this.newBlForm.sla_req_custom || [],
+            sla_results_custom: this.newBlForm.sla_res_custom || [],
+            practice
+          },
+          deliverables: this.buildNewBlDeliverables()
+        };
+        if (this.editingBaselineId) {
+          await this.apiFetch('/api/v1/baselines/' + this.editingBaselineId, {
+            method: 'PUT', body: JSON.stringify(payload)
+          });
+          this.showNewBaselineModal = false;
+          this.editingBaselineId = 0;
+          this.showToast('场景基线已更新');
+        } else {
+          await this.apiFetch('/api/v1/baselines', {
+            method: 'POST', body: JSON.stringify(payload)
+          });
+          this.showNewBaselineModal = false;
+          this.showToast('新场景基线已入库');
+        }
+        await this.refreshAll();
+      } catch (e) {
+        this.showToast('入库失败: ' + e.message);
+      }
+    },
+
+    openCreateModelModal() {
+      this.modelForm = {
+        id: 0, code: '', name: '', family: 'DeepSeek', task_type: 'LLM', arch_type: 'MoE',
+        total_params_b: 500, active_params_b: 16, prefill_active_params_b: 8,
+        attention_type: 'MLA', max_context_len: 131072, kv_bytes_per_token: 0,
+        has_vision_tower: false, has_engram_memory: false, engram_size_gb: 0,
+        spec_decode_method: '', tokenizer_mode: 'auto', reasoning_parser: '', tool_call_parser: '',
+        architecture_notes: '', variants: [], baseline_count: 0
+      };
+      this.showModelModal = true;
+    },
+    openEditModelModal(m) {
+      this.modelForm = JSON.parse(JSON.stringify(m));
+      this.showModelModal = true;
+    },
+    async submitModelForm() {
+      if (!this.modelForm.name || !this.modelForm.family) {
+        this.showToast('请填写模型名称与模型家族');
+        return;
+      }
+      if (this.modelForm.id && (this.modelForm.baseline_count || 0) > 0) {
+        const ok = confirm(`注意：模型「${this.modelForm.name}」当前已被 ${this.modelForm.baseline_count} 条场景基线引用。\n\n更新模型基础档案将同步影响关联基线的展示与寻优推荐结果，确认继续更新吗？`);
+        if (!ok) return;
+      }
+      try {
+        if (this.modelForm.id) {
+          await this.apiFetch('/api/v1/models/' + this.modelForm.id, {
+            method: 'PUT', body: JSON.stringify(this.modelForm)
+          });
+          this.showToast('模型档案已更新');
+        } else {
+          await this.apiFetch('/api/v1/models', {
+            method: 'POST', body: JSON.stringify(this.modelForm)
+          });
+          this.showToast('模型档案入库成功');
+        }
+        this.showModelModal = false;
+        await this.refreshAll();
+      } catch (e) {
+        this.showToast('保存失败: ' + e.message);
+      }
+    },
+    async deleteModel(m) {
+      if ((m.baseline_count || 0) > 0) {
+        this.showToast(`模型「${m.name}」已被 ${m.baseline_count} 条场景基线引用，不允许删除`);
+        return;
+      }
+      if (!confirm(`确认永久删除模型档案「${m.name}」(${m.code})？`)) return;
+      try {
+        await this.apiFetch('/api/v1/models/' + m.id, { method: 'DELETE' });
+        this.showToast('模型档案已删除');
+        await this.refreshAll();
+      } catch (e) {
+        this.showToast('删除被拒绝: ' + e.message);
+      }
+    },
+
+    resetModelFilter() {
+      this.modelFilter = { keyword: '', family: '', arch_type: '', task_type: '' };
+    },
+    openModelVariantsModal(m) {
+      this.selectedModelDetail = JSON.parse(JSON.stringify(m));
+      this.editingVariantIdx = null;
+    },
+    closeModelVariantsModal() {
+      this.selectedModelDetail = null;
+      this.editingVariantIdx = null;
+    },
+    startAddVariant() {
+      this.editingVariantIdx = -1;
+      this.variantForm = {
+        name: '', param_spec: '', checkpoint: '', quant_format: 'FP8',
+        archive_url: '', internal_mirror_url: '', checksum: '',
+        disk_gb: 0, min_vram_gb: 0, recommended_chips_str: 'Ascend 950PR, Ascend 950DT', notes: ''
+      };
+    },
+    startEditVariant(idx, v) {
+      this.editingVariantIdx = idx;
+      this.variantForm = {
+        ...v,
+        recommended_chips_str: (v.recommended_chips || []).join(', ')
+      };
+    },
+    async saveVariantToModel() {
+      if (!this.variantForm.name || !this.variantForm.quant_format) {
+        this.showToast('请填写版本名称与量化格式');
+        return;
+      }
+      const chips = (this.variantForm.recommended_chips_str || '')
+        .split(/[,，]/).map(s => s.trim()).filter(Boolean);
+      const item = {
+        name: this.variantForm.name,
+        param_spec: this.variantForm.param_spec || '',
+        checkpoint: this.variantForm.checkpoint || '',
+        quant_format: this.variantForm.quant_format,
+        archive_url: this.variantForm.archive_url || '',
+        internal_mirror_url: this.variantForm.internal_mirror_url || '',
+        checksum: this.variantForm.checksum || '',
+        disk_gb: Number(this.variantForm.disk_gb) || 0,
+        min_vram_gb: Number(this.variantForm.min_vram_gb) || 0,
+        recommended_chips: chips,
+        notes: this.variantForm.notes || ''
+      };
+      if ((this.selectedModelDetail.baseline_count || 0) > 0) {
+        const ok = confirm(`该模型已被 ${this.selectedModelDetail.baseline_count} 条场景基线引用，确认更新其权重归档清单吗？`);
+        if (!ok) return;
+      }
+      const variants = [...(this.selectedModelDetail.variants || [])];
+      if (this.editingVariantIdx === -1) {
+        variants.push(item);
+      } else {
+        variants[this.editingVariantIdx] = item;
+      }
+      const payload = { ...this.selectedModelDetail, variants };
+      try {
+        const updated = await this.apiFetch('/api/v1/models/' + this.selectedModelDetail.id, {
+          method: 'PUT', body: JSON.stringify(payload)
+        });
+        this.selectedModelDetail = updated;
+        this.editingVariantIdx = null;
+        this.showToast('权重归档版本已保存');
+        await this.refreshAll();
+      } catch (e) {
+        this.showToast('保存失败: ' + e.message);
+      }
+    },
+    async removeVariantFromModel(idx) {
+      const refHint = (this.selectedModelDetail.baseline_count || 0) > 0
+        ? `\n⚠️ 注意：该模型已被 ${this.selectedModelDetail.baseline_count} 条场景基线引用！`
+        : '';
+      if (!confirm('确认删除该权重归档版本？' + refHint)) return;
+      const variants = [...(this.selectedModelDetail.variants || [])];
+      variants.splice(idx, 1);
+      const payload = { ...this.selectedModelDetail, variants };
+      try {
+        const updated = await this.apiFetch('/api/v1/models/' + this.selectedModelDetail.id, {
+          method: 'PUT', body: JSON.stringify(payload)
+        });
+        this.selectedModelDetail = updated;
+        this.showToast('已删除权重归档版本');
+        await this.refreshAll();
+      } catch (e) {
+        this.showToast('删除失败: ' + e.message);
+      }
+    }
+  }
+});
+
+app.component('model-registry-module', window.ModelRegistryComponent);
+app.component('hardware-registry-module', window.HardwareRegistryComponent);
+app.mount('#app');
