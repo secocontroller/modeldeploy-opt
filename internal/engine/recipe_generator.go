@@ -1596,12 +1596,21 @@ if ! command -v docker >/dev/null 2>&1; then
   echo "[FAIL] docker command not found."
   FAIL=1
 else
-  docker info >/dev/null 2>&1 || { echo "[FAIL] docker daemon is not running or inaccessible."; FAIL=1; }
+  if ! docker info >/dev/null 2>&1; then
+    echo "[FAIL] docker daemon is not running or inaccessible."
+    FAIL=1
+  elif ! docker info 2>/dev/null | grep -qi 'ascend'; then
+    echo "[INFO] Ascend Docker Runtime not detected (default runc); 02_run_containers.sh will auto-fallback to manual /dev/davinci* device mapping."
+  fi
 fi
 
 echo "[00_PREFLIGHT] Host DDR & locked memory limit:"
 free -g || true
-ulimit -l || true
+MEMLOCK_VAL="$(ulimit -l || echo 0)"
+echo "ulimit -l: ${MEMLOCK_VAL}"
+if [ "${MEMLOCK_VAL}" != "unlimited" ]; then
+  echo "[WARN] Host ulimit -l is ${MEMLOCK_VAL} (recommended: unlimited); 02_run_containers.sh will inject --ulimit memlock=-1:-1."
+fi
 
 if command -v ip >/dev/null 2>&1 && [ -n "${NIC_NAME:-}" ]; then
   ip link show "${NIC_NAME}" >/dev/null 2>&1 || echo "[WARN] NIC ${NIC_NAME} not found on host (update NIC_NAME in config/cluster.env)."
@@ -1657,6 +1666,10 @@ pull_image() {
   local img="$1"
   local label="$2"
   [ -z "${img}" ] && return 0
+  if [ "${DRY_RUN}" != "1" ] && docker image inspect "${img}" >/dev/null 2>&1; then
+    echo "[01_PULL] Local ${label} image already exists, skipping docker pull: ${img}"
+    return 0
+  fi
   echo "[01_PULL] Pulling ${label} image: ${img}"
   run_cmd docker pull "${img}"
 }
@@ -1666,6 +1679,10 @@ download_weight() {
   local dest="$2"
   [ -z "${uri}" ] && return 0
   echo "[01_PULL] Preparing model weights: ${uri} -> ${dest}"
+  if [ -f "${dest}/config.json" ] || [ -f "${uri}/config.json" ]; then
+    echo "[01_PULL] Weights already present locally, skipping download."
+    return 0
+  fi
   if [ "${DRY_RUN}" = "1" ]; then
     echo "[DRY-RUN] Would ensure directory ${dest} and download from ${uri}"
     return 0
@@ -1784,7 +1801,7 @@ launch_container() {
   local cmd_str="$3"
   local img="$4"
 
-  # Normalize --name, and ensure --env-file and bundle mount are attached cleanly
+  # Normalize --name, and ensure --env-file, --ulimit memlock and bundle mount are attached cleanly
   if printf '%%s' "${cmd_str}" | grep -qE -- '--name[[:space:]]+[^[:space:]]+'; then
     cmd_str="$(printf '%%s' "${cmd_str}" | sed -E "s/--name[[:space:]]+[^[:space:]]+/--name ${cname}/")"
   else
@@ -1793,8 +1810,46 @@ launch_container() {
   if ! printf '%%s' "${cmd_str}" | grep -q -- '--env-file '; then
     cmd_str="${cmd_str/docker run /docker run --env-file ${BUNDLE_ROOT}/config/cluster.env }"
   fi
+  if ! printf '%%s' "${cmd_str}" | grep -q -- 'memlock='; then
+    cmd_str="${cmd_str/docker run /docker run --ulimit memlock=-1:-1 }"
+  fi
   if ! printf '%%s' "${cmd_str}" | grep -q '/opt/ascend-bundle'; then
     cmd_str="${cmd_str/docker run /docker run -v ${BUNDLE_ROOT}:/opt/ascend-bundle:ro }"
+  fi
+  # Guard /lib/route.conf mount (may be absent or a directory on some hosts such as openEuler 24.03)
+  if printf '%%s' "${cmd_str}" | grep -q '/lib/route.conf' && [ ! -f /lib/route.conf ]; then
+    echo "[WARN] /lib/route.conf is missing or not a regular file on host; skipping /lib/route.conf mount."
+    cmd_str="$(printf '%%s' "${cmd_str}" | sed -E 's#-v[[:space:]]+/lib/route\.conf:/lib/route\.conf(:ro)?##g')"
+  fi
+  # Fallback to manual /dev/davinci* device mapping when Ascend Docker Runtime is absent (runc)
+  if [ "${role}" != "proxy" ] && ! printf '%%s' "${cmd_str}" | grep -q '/dev/davinci'; then
+    if ! (docker info 2>/dev/null | grep -qi 'ascend'); then
+      echo "[INFO] Ascend Docker Runtime not found; injecting manual /dev/davinci* device mappings for ${cname}."
+      local dev_flags=""
+      local vspec="${VISIBLE_DEVICES:-0-7}"
+      local ids=""
+      local part
+      for part in ${vspec//,/ }; do
+        if [[ "${part}" == *-* ]]; then
+          local s="${part%%-*}" e="${part#*-}"
+          local idx
+          for ((idx=s; idx<=e; idx++)); do ids="${ids} ${idx}"; done
+        else
+          ids="${ids} ${part}"
+        fi
+      done
+      for idx in ${ids}; do
+        dev_flags="${dev_flags} --device=/dev/davinci${idx}"
+      done
+      dev_flags="${dev_flags} --device=/dev/davinci_manager --device=/dev/devmm_svm --device=/dev/hisi_hdc"
+      if [ -f /usr/local/sbin/npu-smi ] && ! printf '%%s' "${cmd_str}" | grep -q 'npu-smi'; then
+        dev_flags="${dev_flags} -v /usr/local/sbin/npu-smi:/usr/local/sbin/npu-smi:ro"
+      fi
+      if [ -f /etc/hccn.conf ] && ! printf '%%s' "${cmd_str}" | grep -q 'hccn.conf'; then
+        dev_flags="${dev_flags} -v /etc/hccn.conf:/etc/hccn.conf:ro"
+      fi
+      cmd_str="${cmd_str/docker run /docker run ${dev_flags} }"
+    fi
   fi
   if ! printf '%%s' "${cmd_str}" | grep -q -- "${img}"; then
     cmd_str="${cmd_str} ${img} bash"
