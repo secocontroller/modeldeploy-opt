@@ -1152,7 +1152,7 @@ const app = createApp({
       this.simDiffExpanded = false;
       this.selectedRecipeMode = useSim ? 'sim' : 'direct';
       if (useSim) {
-        this.showToast(`正在基于 ${cand.baseline.code} 调用 msModeling throughput-optimizer 寻优，请稍候...`);
+        this.showToast(`正在基于 ${cand.baseline.code} 调用 msModeling throughput-optimizer 寻优，DeepSeek 等大模型可能需要数分钟...`);
       }
       await this.selectCandidate(cand);
       this.recipeViewTab = 'scripts';
