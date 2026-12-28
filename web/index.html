@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>AscendRecipe · 昇腾模型推理基线与配方寻优平台</title>
-  <link rel="stylesheet" href="/assets/styles.css?v=20261228-06" />
+  <link rel="stylesheet" href="/assets/styles.css?v=20261228-07" />
   <script src="/assets/vendor/vue.global.prod.js"></script>
 </head>
 <body>
@@ -63,7 +63,13 @@
         <!-- Zone 1: Clean Scenario Input Card -->
         <div class="card">
           <div class="card-header" style="margin-bottom:12px;">
-            <h2 class="card-title">🎯 目标场景配置</h2>
+            <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+              <h2 class="card-title">🎯 目标场景配置</h2>
+              <span v-if="msmodelingStatus" class="sim-conn-badge" :class="msmodelingStatus.msmodeling_available ? (msmodelingStatus.msmodeling_mode === 'http' ? 'is-http' : 'is-cli') : 'is-offline'"
+                    :title="msmodelingStatusTooltip">
+                {{ msmodelingStatusLabel }}
+              </span>
+            </div>
             <button class="btn btn-primary" :disabled="recLoading" @click="runRecommend">
               {{ recLoading ? '寻优中...' : '🔍 开始寻优' }}
             </button>
@@ -148,6 +154,36 @@
                   <span>仅匹配通用可复用基线</span>
                 </label>
               </div>
+            </div>
+            <div class="grid-3" style="align-items:end; margin-top:10px; padding-top:10px; border-top:1px dashed #cbd5e1;">
+              <div class="form-group">
+                <label>仿真寻优模式</label>
+                <select class="form-control" v-model="recForm.sim_mode">
+                  <option value="">自动（跟随基线部署形态）</option>
+                  <option value="aggregation">PD 混部寻优</option>
+                  <option value="pd_ratio">PD 分离配比寻优</option>
+                  <option value="disagg_prefill">Prefill 单阶段寻优</option>
+                  <option value="disagg_decode">Decode 单阶段寻优</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label>前缀缓存命中率 (0~0.99)</label>
+                <input type="number" class="form-control" v-model.number="recForm.prefix_cache_hit_ratio" min="0" max="0.99" step="0.05" placeholder="如 0.5" />
+              </div>
+              <div class="form-group">
+                <label>目标 QPS（容量规划 req/s）</label>
+                <input type="number" class="form-control" v-model.number="recForm.target_qps" min="0" step="0.5" placeholder="如 20" />
+              </div>
+            </div>
+            <div style="display:flex; gap:18px; align-items:center; flex-wrap:wrap; margin-top:10px;">
+              <label style="display:inline-flex; align-items:center; gap:7px; margin:0; cursor:pointer; font-weight:600; color:#334155; font-size:12.5px;">
+                <input type="checkbox" v-model="recForm.enable_decode_kv_offload" />
+                <span>启用 Decode KV Cache Offload</span>
+              </label>
+              <label style="display:inline-flex; align-items:center; gap:7px; margin:0; cursor:pointer; font-weight:600; color:#334155; font-size:12.5px;">
+                <input type="checkbox" v-model="recForm.compile_enabled" />
+                <span>启用图编译加速 (--compile)</span>
+              </label>
             </div>
           </div>
         </div>
@@ -291,11 +327,13 @@
               <div class="rec-cand-footer" style="margin-top:auto;">
                 <template v-if="c.total_score < 100 && c.sim_optimizable">
                   <button type="button" class="btn btn-sm"
+                          :disabled="recLoading"
                           :class="selectedCandidate && selectedCandidate.cand_key === c.cand_key && selectedRecipeMode === 'sim' ? 'btn-success' : 'btn-primary'"
                           @click.stop="generateRecipeForCandidate(c, true)">
-                    基于仿真生成配方
+                    {{ recLoading && selectedCandidate && selectedCandidate.cand_key === c.cand_key && selectedRecipeMode === 'sim' ? '仿真寻优中...' : '基于仿真生成配方' }}
                   </button>
                   <button type="button" class="btn btn-sm"
+                          :disabled="recLoading"
                           :class="selectedCandidate && selectedCandidate.cand_key === c.cand_key && selectedRecipeMode === 'direct' ? 'btn-success' : 'btn-outline'"
                           @click.stop="generateRecipeForCandidate(c, false)">
                     直接生成配方
@@ -308,6 +346,37 @@
                 </button>
               </div>
             </div>
+          </div>
+        </div>
+
+        <!-- Async msModeling Simulation Progress / Error Banner -->
+        <div v-if="simJob && simJob.status !== 'succeeded'" class="sim-job-banner" :class="'is-' + simJob.status">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap;">
+            <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap; min-width:0;">
+              <span class="badge" :class="simJob.status==='running'||simJob.status==='pending' ? 'badge-blue' : (simJob.status==='failed' ? 'badge-red' : 'badge-gray')">
+                {{ simJobStatusLabel(simJob.status) }}
+              </span>
+              <span v-if="simJob.backend_mode" class="badge badge-gray mono">{{ simJob.backend_mode === 'http' ? 'msModeling HTTP' : 'msModeling CLI' }}</span>
+              <span style="font-size:12.5px; font-weight:600;">{{ simJob.progress_text || '正在执行仿真寻优...' }}</span>
+              <span class="muted mono" style="font-size:12px;" v-if="simJob.elapsed_sec">已耗时 {{ Number(simJob.elapsed_sec).toFixed(1) }}s</span>
+            </div>
+            <div style="display:flex; gap:8px; align-items:center; flex-shrink:0;">
+              <button v-if="simJob.status==='pending' || simJob.status==='running'" type="button" class="btn btn-xs btn-danger" @click="cancelSimJob">
+                取消仿真
+              </button>
+              <button v-if="simJob.status==='failed' && selectedCandidate" type="button" class="btn btn-xs btn-primary" @click="generateRecipeForCandidate(selectedCandidate, false)">
+                改用直接生成配方
+              </button>
+              <button v-if="simJob.status==='failed' || simJob.status==='cancelled'" type="button" class="btn btn-xs btn-outline" @click="simJob = null">
+                关闭
+              </button>
+            </div>
+          </div>
+          <div v-if="simJob.status==='pending' || simJob.status==='running'" class="sim-progress-track">
+            <div class="sim-progress-fill" :style="{width: Math.max(5, Math.min(100, Math.round((simJob.progress || 0) * 100))) + '%'}"></div>
+          </div>
+          <div v-if="simJob.status==='failed' && simJob.error" class="muted" style="font-size:12px; margin-top:6px; color:#b91c1c; word-break:break-word;">
+            {{ simJob.error }}
           </div>
         </div>
 
@@ -330,6 +399,15 @@
               </div>
               <div v-if="activeRecipe.from_simulation && activeRecipe.sim_note" class="muted" style="font-size:12px; margin-top:4px;">
                 {{ activeRecipe.sim_note }}
+              </div>
+              <div v-if="activeRecipe.from_simulation && activeRecipe.simulation" class="sim-metric-strip">
+                <span class="sim-metric-pill" v-if="activeRecipe.simulation.backend_mode">通道：<b>{{ activeRecipe.simulation.backend_mode === 'http' ? 'HTTP 服务' : 'CLI' }}</b></span>
+                <span class="sim-metric-pill">模式：<b>{{ simModeLabel(activeRecipe.simulation.mode) }}</b></span>
+                <span class="sim-metric-pill mono" v-if="activeRecipe.simulation.throughput_tps > 0">吞吐：<b>{{ Number(activeRecipe.simulation.throughput_tps).toFixed(1) }} tok/s</b></span>
+                <span class="sim-metric-pill mono" v-if="activeRecipe.simulation.balanced_qps > 0">均衡 QPS：<b>{{ Number(activeRecipe.simulation.balanced_qps).toFixed(2) }} req/s</b></span>
+                <span class="sim-metric-pill mono" v-else-if="activeRecipe.simulation.qps > 0">QPS：<b>{{ Number(activeRecipe.simulation.qps).toFixed(2) }} req/s</b></span>
+                <span class="sim-metric-pill mono" v-if="activeRecipe.simulation.recommended_total_devices > 0">建议总卡数：<b>{{ activeRecipe.simulation.recommended_total_devices }} 卡</b></span>
+                <span class="sim-metric-pill mono" v-if="activeRecipe.simulation.kv_cache_memory_gb > 0">KV 显存：<b>{{ Number(activeRecipe.simulation.kv_cache_memory_gb).toFixed(1) }} GB</b></span>
               </div>
             </div>
             <div v-if="activeRecipe.from_simulation && activeRecipe.sim_diffs && activeRecipe.sim_diffs.length">
@@ -2666,6 +2744,6 @@
 <script src="/assets/model-registry-store.js?v=20261228-02"></script>
 <script src="/assets/model-registry.js?v=20261228-09"></script>
 <script src="/assets/hardware-registry.js?v=20261228-06"></script>
-<script src="/assets/app.js?v=20261228-18"></script>
+<script src="/assets/app.js?v=20261228-20"></script>
 </body>
 </html>

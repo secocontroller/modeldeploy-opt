@@ -298,8 +298,16 @@ type RecommendRequest struct {
 	MetaServiceIP       string `json:"meta_service_ip,omitempty"`
 	DedicatedNVMeDevice string `json:"dedicated_nvme_device,omitempty"`
 	DPRPCPort           int    `json:"dp_rpc_port,omitempty"`
-	BaselineID          int64  `json:"baseline_id,omitempty"`
-	UseSimulation       bool   `json:"use_simulation,omitempty"`
+	BaselineID             int64   `json:"baseline_id,omitempty"`
+	UseSimulation          bool    `json:"use_simulation,omitempty"`
+	TargetQPS              float64 `json:"target_qps,omitempty"`
+	MaxBatchedTokens       int     `json:"max_batched_tokens,omitempty"`
+	EnableDecodeKVOffload  bool    `json:"enable_decode_kv_offload,omitempty"`
+	EnablePrefillKVOffload bool    `json:"enable_prefill_kv_offload,omitempty"`
+	SimMode                string  `json:"sim_mode,omitempty"` // "" (auto) | aggregation | pd_ratio | disagg_prefill | disagg_decode
+	SpeculativeMethod      string  `json:"speculative_method,omitempty"`
+	NumSpeculativeTokens   int     `json:"num_speculative_tokens,omitempty"`
+	CompileEnabled         bool    `json:"compile_enabled,omitempty"`
 }
 
 // SimConfigDiff documents one baseline-to-optimizer configuration change.
@@ -312,47 +320,75 @@ type SimConfigDiff struct {
 
 // SimulationOptimizeResult is the structured throughput-optimizer outcome used by recipe generation.
 type SimulationOptimizeResult struct {
-	Status             string          `json:"status"` // OK | NO_FEASIBLE | FAILED
-	Engine             string          `json:"engine"`
-	Mode               string          `json:"mode"` // aggregation | pd_ratio
-	MetricKind         string          `json:"metric_kind"`
-	ModelID            string          `json:"model_id"`
-	ModelMappingNote   string          `json:"model_mapping_note,omitempty"`
-	Device             string          `json:"device"`
-	DeviceMappingNote  string          `json:"device_mapping_note,omitempty"`
-	Command            []string        `json:"command,omitempty"`
-	TTFTMS             float64         `json:"ttft_ms"`
-	TPOTMS             float64         `json:"tpot_ms"`
-	ThroughputTPS      float64         `json:"throughput_tps"`
-	Concurrency        int             `json:"concurrency,omitempty"`
-	BatchSize          int             `json:"batch_size,omitempty"`
-	NumDevices         int             `json:"num_devices,omitempty"`
-	Parallel           string          `json:"parallel,omitempty"`
-	TP                 int             `json:"tp,omitempty"`
-	PP                 int             `json:"pp,omitempty"`
-	DP                 int             `json:"dp,omitempty"`
-	PDRatio            float64         `json:"pd_ratio,omitempty"`
-	PrefillParallel    string          `json:"prefill_parallel,omitempty"`
-	DecodeParallel     string          `json:"decode_parallel,omitempty"`
-	PrefillTP          int             `json:"prefill_tp,omitempty"`
-	PrefillDP          int             `json:"prefill_dp,omitempty"`
-	DecodeTP           int             `json:"decode_tp,omitempty"`
-	DecodeDP           int             `json:"decode_dp,omitempty"`
-	PrefillBatchSize   int             `json:"prefill_batch_size,omitempty"`
-	DecodeBatchSize    int             `json:"decode_batch_size,omitempty"`
-	PrefillConcurrency int             `json:"prefill_concurrency,omitempty"`
-	DecodeConcurrency  int             `json:"decode_concurrency,omitempty"`
-	PrefillDevices     int             `json:"prefill_devices_per_instance,omitempty"`
-	DecodeDevices      int             `json:"decode_devices_per_instance,omitempty"`
-	PInstances         int             `json:"p_instances,omitempty"`
-	DInstances         int             `json:"d_instances,omitempty"`
-	BalancedQPS        float64         `json:"balanced_qps,omitempty"`
-	PrefillQPS         float64         `json:"prefill_qps,omitempty"`
-	DecodeQPS          float64         `json:"decode_qps,omitempty"`
-	ElapsedSec         float64         `json:"elapsed_sec,omitempty"`
-	SummaryNote        string          `json:"summary_note,omitempty"`
-	Error              string          `json:"error,omitempty"`
-	ConfigDiffs        []SimConfigDiff `json:"config_diffs,omitempty"`
+	Status                  string          `json:"status"` // OK | NO_FEASIBLE | FAILED
+	BackendMode             string          `json:"backend_mode,omitempty"` // http | cli
+	RemoteJobID             string          `json:"remote_job_id,omitempty"`
+	Engine                  string          `json:"engine"`
+	Mode                    string          `json:"mode"` // aggregation | pd_ratio | disagg_prefill | disagg_decode
+	MetricKind              string          `json:"metric_kind"`
+	ModelID                 string          `json:"model_id"`
+	ModelMappingNote        string          `json:"model_mapping_note,omitempty"`
+	Device                  string          `json:"device"`
+	DeviceMappingNote       string          `json:"device_mapping_note,omitempty"`
+	Command                 []string        `json:"command,omitempty"`
+	TTFTMS                  float64         `json:"ttft_ms"`
+	TPOTMS                  float64         `json:"tpot_ms"`
+	ThroughputTPS           float64         `json:"throughput_tps"`
+	QPS                     float64         `json:"qps,omitempty"`
+	PerCardOutputTPS        float64         `json:"per_card_output_tps,omitempty"`
+	MemoryAvailableGB       float64         `json:"memory_available_gb,omitempty"`
+	WeightMemoryGB          float64         `json:"weight_memory_gb,omitempty"`
+	KVCacheMemoryGB         float64         `json:"kv_cache_memory_gb,omitempty"`
+	ActivationMemoryGB      float64         `json:"activation_memory_gb,omitempty"`
+	KVOffloadEnabled        bool            `json:"kv_offload_enabled,omitempty"`
+	TargetQPS               float64         `json:"target_qps,omitempty"`
+	RecommendedTotalDevices int             `json:"recommended_total_devices,omitempty"`
+	Concurrency             int             `json:"concurrency,omitempty"`
+	BatchSize               int             `json:"batch_size,omitempty"`
+	NumDevices              int             `json:"num_devices,omitempty"`
+	Parallel                string          `json:"parallel,omitempty"`
+	TP                      int             `json:"tp,omitempty"`
+	PP                      int             `json:"pp,omitempty"`
+	DP                      int             `json:"dp,omitempty"`
+	PDRatio                 float64         `json:"pd_ratio,omitempty"`
+	PrefillParallel         string          `json:"prefill_parallel,omitempty"`
+	DecodeParallel          string          `json:"decode_parallel,omitempty"`
+	PrefillTP               int             `json:"prefill_tp,omitempty"`
+	PrefillPP               int             `json:"prefill_pp,omitempty"`
+	PrefillDP               int             `json:"prefill_dp,omitempty"`
+	DecodeTP                int             `json:"decode_tp,omitempty"`
+	DecodePP                int             `json:"decode_pp,omitempty"`
+	DecodeDP                int             `json:"decode_dp,omitempty"`
+	PrefillBatchSize        int             `json:"prefill_batch_size,omitempty"`
+	DecodeBatchSize         int             `json:"decode_batch_size,omitempty"`
+	PrefillConcurrency      int             `json:"prefill_concurrency,omitempty"`
+	DecodeConcurrency       int             `json:"decode_concurrency,omitempty"`
+	PrefillDevices          int             `json:"prefill_devices_per_instance,omitempty"`
+	DecodeDevices           int             `json:"decode_devices_per_instance,omitempty"`
+	PInstances              int             `json:"p_instances,omitempty"`
+	DInstances              int             `json:"d_instances,omitempty"`
+	BalancedQPS             float64         `json:"balanced_qps,omitempty"`
+	PrefillQPS              float64         `json:"prefill_qps,omitempty"`
+	DecodeQPS               float64         `json:"decode_qps,omitempty"`
+	ElapsedSec              float64         `json:"elapsed_sec,omitempty"`
+	SummaryNote             string          `json:"summary_note,omitempty"`
+	Error                   string          `json:"error,omitempty"`
+	ConfigDiffs             []SimConfigDiff `json:"config_diffs,omitempty"`
+}
+
+// SimulationJobStatus tracks an asynchronous msModeling optimization job.
+type SimulationJobStatus struct {
+	JobID        string                    `json:"job_id"`
+	RemoteJobID  string                    `json:"remote_job_id,omitempty"`
+	BaselineID   int64                     `json:"baseline_id"`
+	Status       string                    `json:"status"` // pending | running | succeeded | failed | cancelled
+	BackendMode  string                    `json:"backend_mode,omitempty"` // http | cli
+	Progress     float64                   `json:"progress"`
+	ProgressText string                    `json:"progress_text,omitempty"`
+	ElapsedSec   float64                   `json:"elapsed_sec"`
+	Simulation   *SimulationOptimizeResult `json:"simulation,omitempty"`
+	Recipe       *DeploymentRecipe         `json:"recipe,omitempty"`
+	Error        string                    `json:"error,omitempty"`
 }
 
 // ScoreBreakdown shows per-dimension matching score.

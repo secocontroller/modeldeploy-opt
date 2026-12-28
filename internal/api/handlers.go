@@ -26,10 +26,11 @@ type Handler struct {
 	repo     *repository.Repository
 	simMu    sync.Mutex
 	simCache map[string]simCacheEntry
+	simJobs  *simJobStore
 }
 
 func NewHandler(repo *repository.Repository) *Handler {
-	return &Handler{repo: repo, simCache: map[string]simCacheEntry{}}
+	return &Handler{repo: repo, simCache: map[string]simCacheEntry{}, simJobs: newSimJobStore()}
 }
 
 func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
@@ -70,6 +71,9 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 
 	mux.HandleFunc("POST /api/v1/recommend", h.handleRecommend)
 	mux.HandleFunc("POST /api/v1/recommend/simulate", h.handleSimulateBaseline)
+	mux.HandleFunc("POST /api/v1/recommend/simulate/jobs", h.handleCreateSimJob)
+	mux.HandleFunc("GET /api/v1/recommend/simulate/jobs/{id}", h.handleGetSimJob)
+	mux.HandleFunc("POST /api/v1/recommend/simulate/jobs/{id}/cancel", h.handleCancelSimJob)
 	mux.HandleFunc("POST /api/v1/recommend/recipe", h.handleGenerateCustomRecipe)
 	mux.HandleFunc("POST /api/v1/recommend/bundle", h.handleDownloadRecipeBundle)
 
@@ -97,12 +101,15 @@ func (h *Handler) handleHealth(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	bin, simOK := engine.MSModelingAvailable()
+	msStatus := engine.CheckMSModelingStatus(r.Context())
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":               "ok",
 		"stats":                stats,
-		"msmodeling_available": simOK,
-		"msmodeling_bin":       bin,
+		"msmodeling_available": msStatus.Available,
+		"msmodeling_mode":      msStatus.Mode,
+		"msmodeling_url":       msStatus.Endpoint,
+		"msmodeling_bin":       msStatus.BinPath,
+		"msmodeling_error":     msStatus.Error,
 		"throughput_optimizer": "msmodeling inference throughput-optimizer",
 	})
 }
@@ -810,9 +817,12 @@ func simulationCacheKey(req model.RecommendRequest, b model.ScenarioBaseline) st
 	if req.DeployHardwareConfig != nil && req.DeployHardwareConfig.TotalCards > 0 {
 		total = req.DeployHardwareConfig.TotalCards
 	}
-	return fmt.Sprintf("%d|%d|%s|%d|%d|%d|%d|%.3f|%.3f|%s|%s",
+	return fmt.Sprintf("%d|%d|%s|%d|%d|%d|%d|%.3f|%.3f|%.3f|%.3f|%d|%v|%v|%s|%s|%d|%v|%s|%s",
 		b.ID, req.CardID, req.ChipModel, total, req.InputLen, req.OutputLen, req.Concurrency,
-		req.TargetTTFTMS, req.TargetTPOTMS, req.Quantization, b.DeployMode)
+		req.PrefixCacheHitRatio, req.TargetQPS, req.TargetTTFTMS, req.TargetTPOTMS,
+		req.MaxBatchedTokens, req.EnableDecodeKVOffload, req.EnablePrefillKVOffload,
+		req.SimMode, req.SpeculativeMethod, req.NumSpeculativeTokens, req.CompileEnabled,
+		req.Quantization, b.DeployMode)
 }
 
 func (h *Handler) lookupSimCache(key string) *model.SimulationOptimizeResult {

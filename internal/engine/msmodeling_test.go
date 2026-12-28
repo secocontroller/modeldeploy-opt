@@ -1,8 +1,14 @@
 package engine
 
 import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"modbaselib/internal/model"
 )
@@ -60,6 +66,19 @@ func TestMapDeviceAndModel(t *testing.T) {
 	if !strings.Contains(note, "ATLAS_950PR_32C_128G") {
 		t.Fatalf("expected mapping note, got %q", note)
 	}
+	card112 := &model.AICardProfile{ChipModel: "Ascend 950PR", HBMCapacityGB: 112, SimHardwareName: "ATLAS_950PR_28C_112G"}
+	if d, _ := MapDeviceToMSModeling(card112, "Ascend 950PR"); d != "ATLAS_850_486T_112G" {
+		t.Fatalf("expected ATLAS_850_486T_112G for 112G 950PR, got %s", d)
+	}
+	card96 := &model.AICardProfile{ChipModel: "Ascend 950DT", HBMCapacityGB: 96, SimHardwareName: "ATLAS_950DT_96G"}
+	if d, _ := MapDeviceToMSModeling(card96, "Ascend 950DT"); d != "ATLAS_950_486T_96G" {
+		t.Fatalf("expected ATLAS_950_486T_96G for 96G 950DT, got %s", d)
+	}
+	card144 := &model.AICardProfile{ChipModel: "Ascend 950DT", HBMCapacityGB: 144, SimHardwareName: "ATLAS_950DT_144G"}
+	if d, _ := MapDeviceToMSModeling(card144, "Ascend 950DT"); d != "ATLAS_950_486T_144G" {
+		t.Fatalf("expected ATLAS_950_486T_144G for 144G 950DT, got %s", d)
+	}
+
 	spec := &model.ModelSpec{Name: "DeepSeek-V4.1-Flash", Code: "deepseek-v4.1-flash", SimulationSupported: true}
 	id, mapNote, err := MapModelToMSModeling(spec, model.ScenarioBaseline{ModelName: "DeepSeek-V4.1-Flash"})
 	if err != nil {
@@ -73,6 +92,125 @@ func TestMapDeviceAndModel(t *testing.T) {
 	}
 }
 
+func TestParseInfoMetricsWhenSLOFiltersDropTable(t *testing.T) {
+	raw := `
+[INFO] [serving_cast.service.agg_throughput_optimizer] Prefill Wave Latency: 353.7226 ms, Prefill Last Wave Latency: 353.7226 ms, Decode Latency: 2.8131 ms, TTFT: 353.7226 ms, TPOT: 3.1585 ms, Output Throughput: 316.61 token/s, Concurrency: 1, parallel: TP=8 | PP=1 | DP=1 | EP=8, Memory Left: 96.71 GB
+[INFO] [serving_cast.service.agg_throughput_optimizer] Prefill Wave Latency: 635.6302 ms, Prefill Last Wave Latency: 635.6302 ms, Decode Latency: 5.0311 ms, TTFT: 635.6302 ms, TPOT: 5.6518 ms, Output Throughput: 1415.47 token/s, Concurrency: 8, parallel: TP=1 | PP=1 | DP=8 | EP=8, Memory Left: 87.26 GB
+[INFO] [serving_cast.parallel_runner] No results found with ttft 250.0 ms, tpot 15.0 ms
+`
+	got := ParseThroughputOptimizerOutput(raw, "aggregation")
+	applySLASelection(got, raw, model.RecommendRequest{TargetTTFTMS: 250, TargetTPOTMS: 15}, model.ScenarioBaseline{})
+	if got.Status != "OK" {
+		t.Fatalf("status=%s err=%s", got.Status, got.Error)
+	}
+	if got.TP != 1 || got.DP != 8 || got.Concurrency != 8 || got.ThroughputTPS != 1415.47 {
+		t.Fatalf("expected best overall row when SLA unmet, got %+v", got)
+	}
+}
+
+func TestBuildThroughputOptimizerArgsAndWebParamsAllScenarios(t *testing.T) {
+	spec := &model.ModelSpec{Name: "DeepSeek-V4.1-Flash", SimulationSupported: true}
+	card := &model.AICardProfile{ChipModel: "Ascend 950PR", HBMCapacityGB: 128, SimHardwareName: "ATLAS_950PR_32C_128G"}
+
+	// 1. Aggregation with all supplemented params
+	aggBase := model.ScenarioBaseline{ModelName: "DeepSeek-V4.1-Flash", DeployMode: "Colocated", NPUsPerNode: 8, TotalNPUs: 8, Quantization: "FP8"}
+	aggReq := model.RecommendRequest{
+		TotalNPUs: 8, InputLen: 8192, OutputLen: 1024, Concurrency: 64,
+		PrefixCacheHitRatio: 0.4, TargetQPS: 12.5, MaxBatchedTokens: 4096,
+		TargetTTFTMS: 200, TargetTPOTMS: 12, CompileEnabled: true,
+		SpeculativeMethod: "mtp", NumSpeculativeTokens: 2,
+	}
+	optSpec, err := BuildThroughputOptimizerSpec(aggReq, aggBase, spec, card)
+	if err != nil {
+		t.Fatal(err)
+	}
+	webParams := BuildThroughputOptimizerWebParams(optSpec)
+	if optSpec.Mode != "aggregation" {
+		t.Fatalf("mode=%s", optSpec.Mode)
+	}
+	if webParams["max-concurrency"] != 64 || webParams["prefix-cache-hit-rate"] != 0.4 || webParams["target-qps"] != 12.5 || webParams["max-batched-tokens"] != 4096 || webParams["compile"] != true {
+		t.Fatalf("unexpected webParams: %+v", webParams)
+	}
+	if webParams["speculative-method"] != "mtp" || webParams["num-speculative-tokens"] != 2 {
+		t.Fatalf("unexpected spec decode webParams: %+v", webParams)
+	}
+
+	// 2. PD Ratio with auto-shrink
+	pdBase := model.ScenarioBaseline{
+		ModelName: "DeepSeek-V4.1-Flash", DeployMode: "PD-Disaggregated", NPUsPerNode: 8, TotalNPUs: 16, Quantization: "FP8",
+		ParallelConfig: model.ParallelConfig{Prefill: &model.RoleParallelConfig{NPUs: 8}, Decode: &model.RoleParallelConfig{NPUs: 8}},
+	}
+	_, _, mode, args, notes, err := BuildThroughputOptimizerArgs(model.RecommendRequest{
+		TotalNPUs: 8, InputLen: 8192, OutputLen: 1024, Concurrency: 32, TargetTTFTMS: 250, TargetTPOTMS: 15,
+	}, pdBase, spec, card)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mode != "pd_ratio" {
+		t.Fatalf("mode=%s", mode)
+	}
+	joined := strings.Join(args, " ")
+	if !strings.Contains(joined, "--prefill-devices-per-instance 4") || !strings.Contains(joined, "--decode-devices-per-instance 4") || !strings.Contains(joined, "--max-concurrency 32") {
+		t.Fatalf("expected shrunk 4+4 and max-concurrency args, got %s", joined)
+	}
+	if !strings.Contains(strings.Join(notes, " "), "收缩") {
+		t.Fatalf("expected shrink note, got %v", notes)
+	}
+
+	// 3. Disagg Prefill & Decode single-phase modes
+	pfSpec, err := BuildThroughputOptimizerSpec(model.RecommendRequest{TotalNPUs: 8, InputLen: 4096, OutputLen: 512, SimMode: "disagg_prefill", TargetTTFTMS: 180, TargetTPOTMS: 10}, pdBase, spec, card)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pfParams := BuildThroughputOptimizerWebParams(pfSpec)
+	if pfSpec.Mode != "disagg_prefill" || pfParams["disagg"] != true || pfParams["ttft-limits"] == nil || pfParams["tpot-limits"] != nil {
+		t.Fatalf("unexpected prefill params: %+v", pfParams)
+	}
+	dcSpec, err := BuildThroughputOptimizerSpec(model.RecommendRequest{TotalNPUs: 8, InputLen: 4096, OutputLen: 512, SimMode: "disagg_decode", TargetTTFTMS: 180, TargetTPOTMS: 12}, pdBase, spec, card)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dcParams := BuildThroughputOptimizerWebParams(dcSpec)
+	if dcSpec.Mode != "disagg_decode" || dcParams["disagg"] != true || dcParams["tpot-limits"] == nil || dcParams["ttft-limits"] != nil {
+		t.Fatalf("unexpected decode params: %+v", dcParams)
+	}
+
+	// 4. KV Cache Offload (explicit and PD-Memcache baseline auto-enable)
+	memBase := pdBase
+	memBase.DeployMode = "PD-Memcache"
+	memSpec, err := BuildThroughputOptimizerSpec(model.RecommendRequest{TotalNPUs: 16, InputLen: 16384, OutputLen: 1024}, memBase, spec, card)
+	if err != nil {
+		t.Fatal(err)
+	}
+	memParams := BuildThroughputOptimizerWebParams(memSpec)
+	if memParams["enable-decode-kv-offload"] != true {
+		t.Fatalf("expected enable-decode-kv-offload for PD-Memcache, got %+v", memParams)
+	}
+}
+
+func TestFitPDInstanceDevicesShrinksToTargetQuota(t *testing.T) {
+	pDev, dDev, note, err := fitPDInstanceDevices(8, 8, 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pDev != 4 || dDev != 4 {
+		t.Fatalf("expected 4+4, got %d+%d", pDev, dDev)
+	}
+	if !strings.Contains(note, "收缩") {
+		t.Fatalf("expected shrink note, got %q", note)
+	}
+	pDev, dDev, note, err = fitPDInstanceDevices(8, 8, 16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pDev != 8 || dDev != 8 || note != "" {
+		t.Fatalf("expected unchanged 8+8, got %d+%d note=%q", pDev, dDev, note)
+	}
+	if _, _, _, err = fitPDInstanceDevices(8, 8, 1); err == nil {
+		t.Fatal("expected error when target quota cannot host P and D")
+	}
+}
+
 func TestApplySimulationRewritesServeFlags(t *testing.T) {
 	recipe := &model.DeploymentRecipe{
 		Sections: []model.RecipeSection{{
@@ -83,16 +221,206 @@ func TestApplySimulationRewritesServeFlags(t *testing.T) {
 	}
 	sim := &model.SimulationOptimizeResult{
 		Status: "OK", Mode: "pd_ratio", TTFTMS: 120, TPOTMS: 9, ThroughputTPS: 1000,
-		PrefillTP: 2, PrefillDP: 4, PrefillConcurrency: 16, PInstances: 1, DInstances: 1,
-		PrefillParallel: "TP=2 | PP=1 | DP=4", DecodeParallel: "TP=1 | PP=1 | DP=8",
-		PrefillDevices: 8, DecodeDevices: 8, PDRatio: 1,
+		PrefillTP: 2, PrefillPP: 2, PrefillDP: 4, PrefillConcurrency: 16, PInstances: 1, DInstances: 1,
+		PrefillParallel: "TP=2 | PP=2 | DP=4", DecodeParallel: "TP=1 | PP=1 | DP=8",
+		PrefillDevices: 8, DecodeDevices: 8, PDRatio: 1, KVOffloadEnabled: true,
+		TargetQPS: 10, RecommendedTotalDevices: 32,
 	}
-	ApplySimulationToRecipe(recipe, model.RecommendRequest{TargetTTFTMS: 150, TargetTPOTMS: 10}, model.ScenarioBaseline{TopologySummary: "1P1D"}, sim)
+	ApplySimulationToRecipe(recipe, model.RecommendRequest{
+		TargetTTFTMS: 150, TargetTPOTMS: 10, PrefixCacheHitRatio: 0.5, MaxBatchedTokens: 8192,
+	}, model.ScenarioBaseline{TopologySummary: "1P1D"}, sim)
 	if !recipe.FromSimulation {
 		t.Fatal("expected from_simulation")
 	}
 	got := recipe.Sections[0].Content
-	if !strings.Contains(got, "--tensor-parallel-size 2") || !strings.Contains(got, "--data-parallel-size 4") || !strings.Contains(got, "--max-num-seqs 16") {
-		t.Fatalf("flags not rewritten: %s", got)
+	for _, want := range []string{
+		"--tensor-parallel-size 2",
+		"--pipeline-parallel-size 2",
+		"--data-parallel-size 4",
+		"--max-num-seqs 16",
+		"--max-num-batched-tokens 8192",
+		"--enable-prefix-caching",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("missing flag %q in:\n%s", want, got)
+		}
+	}
+}
+
+func TestRunThroughputOptimizerHTTPScenarios(t *testing.T) {
+	var cancelCalled atomic.Int32
+	var lastParams map[string]any
+	var scenario string
+	var pollCount atomic.Int32
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/modules":
+			_ = json.NewEncoder(w).Encode(map[string]any{"modules": []map[string]any{{"id": "throughput_optimizer"}}})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/jobs":
+			var body struct {
+				ModuleID string         `json:"module_id"`
+				Params   map[string]any `json:"params"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body.ModuleID != "throughput_optimizer" {
+				t.Errorf("unexpected module_id=%s", body.ModuleID)
+			}
+			lastParams = body.Params
+			pollCount.Store(0)
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(map[string]any{"job_id": "job-" + scenario, "status": "pending"})
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/result"):
+			switch scenario {
+			case "agg":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"job_id": "job-agg",
+					"records": []map[string]any{{
+						"config":  map[string]any{"parallel": "TP=2 | PP=1 | DP=4", "concurrency": 64, "num_devices": 8, "batch_size": 32},
+						"summary": map[string]any{"mode": "aggregation", "throughput_token_s": 4200.5, "qps": 4.1, "ttft_ms": 140.2, "tpot_ms": 9.3, "kv_cache_size_gb": 54.6, "device_memory_available_gb": 128},
+					}},
+				})
+			case "pd":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"job_id": "job-pd",
+					"records": []map[string]any{{
+						"config":  map[string]any{"parallel_p": "TP=1 | PP=1 | DP=8", "parallel_d": "TP=2 | PP=1 | DP=4", "p_devices_per_instance": 8, "d_devices_per_instance": 8, "p_batch_size": 64, "d_batch_size": 128, "p_concurrency": 64, "d_concurrency": 128},
+						"summary": map[string]any{"mode": "pd_ratio", "balanced_qps": 5.0, "pd_ratio": 1.0, "p_qps": 5.0, "d_qps": 8.0, "ttft_ms": 120.0, "tpot_ms": 8.5},
+					}},
+				})
+			case "log_fallback":
+				_ = json.NewEncoder(w).Encode(map[string]any{"job_id": "job-log_fallback", "records": []any{}})
+			case "prefill":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"job_id": "job-prefill",
+					"records": []map[string]any{{
+						"config":  map[string]any{"parallel": "TP=1 | PP=1 | DP=8", "concurrency": 48, "num_devices": 8, "batch_size": 24},
+						"summary": map[string]any{"mode": "disagg_prefill", "throughput_token_s": 25000.0, "qps": 6.1, "ttft_ms": 115.0},
+					}},
+				})
+			case "decode":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"job_id": "job-decode",
+					"records": []map[string]any{{
+						"config":  map[string]any{"parallel": "TP=2 | PP=1 | DP=4", "concurrency": 96, "num_devices": 8, "batch_size": 48},
+						"summary": map[string]any{"mode": "disagg_decode", "throughput_token_s": 6800.0, "qps": 6.6, "tpot_ms": 9.8},
+					}},
+				})
+			}
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/log"):
+			w.Header().Set("Content-Type", "text/plain")
+			_, _ = w.Write([]byte("[INFO] Prefill Wave Latency: 300 ms, TTFT: 300.0 ms, TPOT: 11.2 ms, Output Throughput: 1850.5 token/s, Concurrency: 32, parallel: TP=2 | PP=1 | DP=4 | EP=8\n[INFO] No results found with ttft 100.0 ms, tpot 8.0 ms\n"))
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/cancel"):
+			cancelCalled.Add(1)
+			_ = json.NewEncoder(w).Encode(map[string]any{"status": "cancelled"})
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/jobs/"):
+			n := pollCount.Add(1)
+			switch scenario {
+			case "fail":
+				_ = json.NewEncoder(w).Encode(map[string]any{"job_id": "job-fail", "status": "failed", "error": "boom", "error_detail": "OOM on simulated device"})
+			case "cancel":
+				_ = json.NewEncoder(w).Encode(map[string]any{"job_id": "job-cancel", "status": "running", "progress": 0.3, "progress_text": "searching", "poll_interval_ms": 500})
+			default:
+				if n == 1 {
+					_ = json.NewEncoder(w).Encode(map[string]any{"job_id": "job-" + scenario, "status": "running", "progress": 0.45, "progress_text": "evaluating TP/DP", "poll_interval_ms": 500})
+				} else {
+					_ = json.NewEncoder(w).Encode(map[string]any{"job_id": "job-" + scenario, "status": "succeeded", "progress": 1.0, "progress_text": "done", "result_ready": true, "command": "msmodeling inference throughput-optimizer ..."})
+				}
+			}
+		}
+	}))
+	defer srv.Close()
+
+	spec := &model.ModelSpec{Name: "DeepSeek-V4.1-Flash", SimulationSupported: true}
+	card := &model.AICardProfile{ChipModel: "Ascend 950PR", HBMCapacityGB: 128, SimHardwareName: "ATLAS_950PR_32C_128G"}
+	aggBase := model.ScenarioBaseline{ModelName: "DeepSeek-V4.1-Flash", DeployMode: "Colocated", NPUsPerNode: 8, TotalNPUs: 8}
+	pdBase := model.ScenarioBaseline{
+		ModelName: "DeepSeek-V4.1-Flash", DeployMode: "PD-Disaggregated", NPUsPerNode: 8, TotalNPUs: 16,
+		ParallelConfig: model.ParallelConfig{Prefill: &model.RoleParallelConfig{NPUs: 8}, Decode: &model.RoleParallelConfig{NPUs: 8}},
+	}
+
+	// Health detection
+	t.Setenv("MODBASELIB_MSMODELING_URL", srv.URL)
+	st := CheckMSModelingStatus(context.Background())
+	if !st.Available || st.Mode != "http" || st.Endpoint != srv.URL {
+		t.Fatalf("unexpected status: %+v", st)
+	}
+
+	// 1. Aggregation + progress callback + memory breakdown
+	scenario = "agg"
+	var sawProgress bool
+	res, err := RunThroughputOptimizerHTTP(context.Background(), srv.URL, model.RecommendRequest{
+		TotalNPUs: 8, InputLen: 4096, OutputLen: 1024, Concurrency: 64, PrefixCacheHitRatio: 0.3, TargetTTFTMS: 200, TargetTPOTMS: 12,
+	}, aggBase, spec, card, func(p float64, text, rid string) {
+		if p >= 0.45 && rid == "job-agg" {
+			sawProgress = true
+		}
+	})
+	if err != nil {
+		t.Fatalf("agg failed: %v", err)
+	}
+	if !sawProgress || res.BackendMode != "http" || res.ThroughputTPS != 4200.5 || res.KVCacheMemoryGB != 54.6 {
+		t.Fatalf("unexpected agg result: %+v sawProgress=%v", res, sawProgress)
+	}
+	if lastParams["max-concurrency"] != float64(64) || lastParams["prefix-cache-hit-rate"] != 0.3 {
+		t.Fatalf("missing params in HTTP request: %+v", lastParams)
+	}
+
+	// 2. PD Ratio + Capacity Planning
+	scenario = "pd"
+	res, err = RunThroughputOptimizerHTTP(context.Background(), srv.URL, model.RecommendRequest{
+		TotalNPUs: 16, InputLen: 16384, OutputLen: 1024, TargetQPS: 14.0, TargetTTFTMS: 150, TargetTPOTMS: 10,
+	}, pdBase, spec, card, nil)
+	if err != nil {
+		t.Fatalf("pd failed: %v", err)
+	}
+	if res.Mode != "pd_ratio" || res.BalancedQPS != 5.0 || res.RecommendedTotalDevices != 48 {
+		t.Fatalf("unexpected pd result (want 48 recommended cards for 14 QPS @ 5 QPS/16cards): %+v", res)
+	}
+
+	// 3. Disagg Prefill & Decode
+	scenario = "prefill"
+	res, err = RunThroughputOptimizerHTTP(context.Background(), srv.URL, model.RecommendRequest{
+		TotalNPUs: 8, InputLen: 4096, OutputLen: 512, SimMode: "disagg_prefill", TargetTTFTMS: 150,
+	}, pdBase, spec, card, nil)
+	if err != nil || res.Mode != "disagg_prefill" || res.PrefillQPS != 6.1 {
+		t.Fatalf("prefill failed: res=%+v err=%v", res, err)
+	}
+	scenario = "decode"
+	res, err = RunThroughputOptimizerHTTP(context.Background(), srv.URL, model.RecommendRequest{
+		TotalNPUs: 8, InputLen: 4096, OutputLen: 512, SimMode: "disagg_decode", TargetTPOTMS: 12,
+	}, pdBase, spec, card, nil)
+	if err != nil || res.Mode != "disagg_decode" || res.DecodeTP != 2 || res.DecodeDP != 4 {
+		t.Fatalf("decode failed: res=%+v err=%v", res, err)
+	}
+
+	// 4. Log fallback when SLA filter drops all records
+	scenario = "log_fallback"
+	res, err = RunThroughputOptimizerHTTP(context.Background(), srv.URL, model.RecommendRequest{
+		TotalNPUs: 8, InputLen: 4096, OutputLen: 1024, TargetTTFTMS: 100, TargetTPOTMS: 8,
+	}, aggBase, spec, card, nil)
+	if err != nil || res.Status != "OK" || res.ThroughputTPS != 1850.5 {
+		t.Fatalf("log fallback failed: res=%+v err=%v", res, err)
+	}
+
+	// 5. Failed job surfaces error_detail
+	scenario = "fail"
+	_, err = RunThroughputOptimizerHTTP(context.Background(), srv.URL, model.RecommendRequest{
+		TotalNPUs: 8, InputLen: 4096, OutputLen: 1024,
+	}, aggBase, spec, card, nil)
+	if err == nil || !strings.Contains(err.Error(), "OOM on simulated device") {
+		t.Fatalf("expected error_detail, got %v", err)
+	}
+
+	// 6. Cancel propagates POST /api/jobs/{id}/cancel
+	scenario = "cancel"
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	_, err = RunThroughputOptimizerHTTP(ctx, srv.URL, model.RecommendRequest{
+		TotalNPUs: 8, InputLen: 4096, OutputLen: 1024,
+	}, aggBase, spec, card, nil)
+	if err == nil || cancelCalled.Load() < 1 {
+		t.Fatalf("expected cancel call, err=%v cancelCalled=%d", err, cancelCalled.Load())
 	}
 }

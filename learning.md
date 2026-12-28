@@ -91,3 +91,10 @@
    - PD 混部里 `ttft = sum_for_ttft / concurrency`，按 Prefill 波次把各批请求的首 token 时间做请求数加权平均。
    - 同模式 `tpot = (ttft + decode_latency * output_length) / output_length`，把 TTFT 摊进每个输出 token，不是实测算子里常见的 `(E2E - TTFT) / (output_len - 1)`。
    - 只有实验性的 ServingCast YAML 仿真会同时打印 AVERAGE、MEDIAN、P75、P90、P99。
+18. **「基于仿真生成配方」必须真正调用 msModeling throughput-optimizer，不能再用前端估算值**：
+   - 寻优输入以当前场景基线为底座：沿用基线的 PD 混合/分离形态、量化、KV 精度、Prefix Cache、投机解码和 ACLGraph/`--compile`；再用当前推荐场景的卡数、输入输出长度和 TTFT/TPOT 上限做进一步搜索。
+   - 硬件档案里的 `ATLAS_950PR_32C_128G` 不是当前 msModeling 内置画像，需映射到 `ATLAS_950_486T_128G` 这类官方 device；`DeepSeek-V4.1-Flash` 需映射到 `deepseek-ai/DeepSeek-V4-Flash`。
+   - 本地 HF snapshot 若目录对 group/world 可写，msModeling 会拒绝 local path，联动时应优先传模型 ID。
+   - DeepSeek-V4 在 8K 输入下，即使用 `--compile` 和 DSpark，解析 TTFT 仍可能高于 250ms；CLI 此时不打印 Top 表，但 `--log-level info` 仍会留下各并行配置的 TTFT/TPOT/吞吐，配方侧应回收这些搜索行，并在无一满足 SLA 时回退到吞吐最高的配置且标记 AT_RISK。
+   - 一次 DeepSeek-V4-Flash / 8 卡寻优在本机 CPU 仿真上大约需要 10–20 分钟，接口超时不能按普通推荐请求的秒级来设。
+   - PD 基线的单实例卡数可能大于当前推荐场景配额（例如 8+8 对 8 卡）。此时应按目标卡数按比例收缩 Prefill/Decode 单实例卡数后继续配比寻优，不能直接 400 失败。

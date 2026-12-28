@@ -23,6 +23,9 @@ const app = createApp({
       recipeViewTab: 'scripts',
       recipeRoleTab: 'prefill',
       recProgress: { visible: false, running: false, hasError: false, steps: [] },
+      msmodelingStatus: null,
+      simJob: null,
+      simPollTimer: null,
       selectedRecCompareIds: [],
       gapInspectCandidate: null,
       recForm: {
@@ -39,6 +42,11 @@ const app = createApp({
         input_len: 16384,
         output_len: 1024,
         concurrency: 64,
+        prefix_cache_hit_ratio: 0,
+        target_qps: 0,
+        sim_mode: '',
+        enable_decode_kv_offload: false,
+        compile_enabled: false,
         target_ttft_ms: 150,
         target_tpot_ms: 10,
         engine_name: '',
@@ -659,6 +667,20 @@ const app = createApp({
         if (this.hwFilter.fp8 === 'quant' && h.fp8_native) return false;
         return true;
       });
+    },
+    msmodelingStatusLabel() {
+      if (!this.msmodelingStatus) return 'msModeling 检测中';
+      if (this.msmodelingStatus.msmodeling_available) {
+        if (this.msmodelingStatus.msmodeling_mode === 'http') return '● msModeling HTTP 已连接';
+        return '● msModeling CLI 已就绪';
+      }
+      return '○ msModeling 未连接';
+    },
+    msmodelingStatusTooltip() {
+      if (!this.msmodelingStatus) return '';
+      if (this.msmodelingStatus.msmodeling_mode === 'http') return '已连接: ' + (this.msmodelingStatus.msmodeling_url || 'http://127.0.0.1:8000');
+      if (this.msmodelingStatus.msmodeling_mode === 'cli') return 'CLI: ' + (this.msmodelingStatus.msmodeling_bin || 'msmodeling');
+      return this.msmodelingStatus.msmodeling_error || '请确认 msModeling 后端已启动，或配置 MODBASELIB_MSMODELING_URL / MODBASELIB_MSMODELING_BIN';
     }
   },
 
@@ -667,12 +689,13 @@ const app = createApp({
       this.registrySnapshot = window.ModelRegistryStore.load();
     }
     await this.refreshAll();
+    this.fetchMSModelingHealth();
   },
 
   methods: {
-    showToast(msg) {
+    showToast(msg, durationMs = 2800) {
       this.toastMsg = msg;
-      setTimeout(() => { if (this.toastMsg === msg) this.toastMsg = ''; }, 2800);
+      setTimeout(() => { if (this.toastMsg === msg) this.toastMsg = ''; }, durationMs);
     },
 
     async apiFetch(url, opts = {}) {
@@ -818,6 +841,84 @@ const app = createApp({
       this.runRecommend();
     },
 
+    async fetchMSModelingHealth() {
+      try {
+        this.msmodelingStatus = await this.apiFetch('/api/v1/health');
+      } catch (e) {
+        this.msmodelingStatus = { msmodeling_available: false, msmodeling_mode: 'unavailable', msmodeling_error: e.message };
+      }
+    },
+
+    simJobStatusLabel(status) {
+      if (status === 'pending') return '排队中';
+      if (status === 'running') return '仿真寻优中';
+      if (status === 'succeeded') return '已完成';
+      if (status === 'cancelled') return '已取消';
+      return '失败';
+    },
+
+    simModeLabel(mode) {
+      if (mode === 'pd_ratio') return 'PD分离配比';
+      if (mode === 'disagg_prefill') return 'Prefill单阶段';
+      if (mode === 'disagg_decode') return 'Decode单阶段';
+      return 'PD混部';
+    },
+
+    stopSimPolling() {
+      if (this.simPollTimer) {
+        clearInterval(this.simPollTimer);
+        this.simPollTimer = null;
+      }
+    },
+
+    async cancelSimJob() {
+      if (!this.simJob || !this.simJob.job_id) return;
+      this.stopSimPolling();
+      try {
+        const res = await this.apiFetch('/api/v1/recommend/simulate/jobs/' + encodeURIComponent(this.simJob.job_id) + '/cancel', {
+          method: 'POST'
+        });
+        this.simJob = res;
+        this.showToast('已请求取消仿真任务');
+      } catch (e) {
+        this.showToast('取消失败: ' + e.message);
+      } finally {
+        this.recLoading = false;
+      }
+    },
+
+    applyCompletedRecipe(cand, recipe, useSim) {
+      this.applySceneParamsToRecipe(recipe);
+      this.activeRecipe = {
+        ...recipe,
+        from_simulation: !!recipe.from_simulation,
+        sim_note: recipe.sim_note || '',
+        sim_diffs: recipe.sim_diffs || [],
+        simulation: recipe.simulation || null
+      };
+      if (useSim && recipe.simulation) {
+        cand.sim_result = {
+          ttft_p90_ms: recipe.expected_ttft_ms,
+          tpot_p90_ms: recipe.expected_tpot_ms,
+          total_throughput_tps: recipe.expected_throughput_tps,
+          summary_note: recipe.sim_note,
+          config_diffs: recipe.sim_diffs || []
+        };
+      }
+      if (recipe.sections && recipe.sections.length) {
+        this.activeRecipeTab = recipe.sections[0].key;
+      }
+      const validKeys = this.activeRecipeRoleTabs.map(t => t.key);
+      if (!validKeys.includes(this.recipeRoleTab)) {
+        this.recipeRoleTab = this.isActiveRecipePDDisagg ? 'prefill' : 'colocated';
+      }
+      this.recipeViewTab = 'scripts';
+      this.$nextTick(() => {
+        const el = document.getElementById('rec-recipe-workbench');
+        if (el && el.scrollIntoView) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      });
+    },
+
     buildRecPayload(extra = {}) {
       const nodes = Math.max(1, Number(this.recForm.node_count) || 1);
       const cardsPerNode = Math.max(1, Number(this.recForm.cards_per_node) || 1);
@@ -828,6 +929,11 @@ const app = createApp({
         card_id: card ? card.id : (this.recForm.card_id || 0),
         node_count: nodes,
         total_npus: totalCards,
+        prefix_cache_hit_ratio: Math.max(0, Math.min(0.99, Number(this.recForm.prefix_cache_hit_ratio) || 0)),
+        target_qps: Math.max(0, Number(this.recForm.target_qps) || 0),
+        sim_mode: (this.recForm.sim_mode || '').trim(),
+        enable_decode_kv_offload: !!this.recForm.enable_decode_kv_offload,
+        compile_enabled: !!this.recForm.compile_enabled,
         include_unpublished: !!this.recForm.include_unpublished,
         general_only: !!this.recForm.general_only,
         target_image_uri: (this.recForm.target_image_uri || '').trim(),
@@ -1149,20 +1255,70 @@ const app = createApp({
     },
 
     async generateRecipeForCandidate(cand, useSim = false) {
+      this.stopSimPolling();
       this.simDiffExpanded = false;
+      this.selectedCandidate = cand;
       this.selectedRecipeMode = useSim ? 'sim' : 'direct';
-      if (useSim) {
-        this.showToast(`正在基于 ${cand.baseline.code} 调用 msModeling throughput-optimizer 寻优，DeepSeek 等大模型可能需要数分钟...`);
+      if (!useSim) {
+        this.simJob = null;
+        await this.selectCandidate(cand);
+        this.recipeViewTab = 'scripts';
+        if (this.activeRecipe) {
+          this.showToast(`已直接基于基线 ${cand.baseline.code} 生成部署配方`);
+        }
+        this.$nextTick(() => {
+          const el = document.getElementById('rec-recipe-workbench');
+          if (el && el.scrollIntoView) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        });
+        return;
       }
-      await this.selectCandidate(cand);
-      this.recipeViewTab = 'scripts';
-      if (this.activeRecipe) {
-        this.showToast(useSim ? `已基于 ${cand.baseline.code} 的 msModeling 寻优结果生成部署配方` : `已直接基于基线 ${cand.baseline.code} 生成部署配方`);
+
+      // Async msModeling job flow with live progress polling and cancellation
+      this.recLoading = true;
+      this.activeRecipe = null;
+      try {
+        const job = await this.apiFetch('/api/v1/recommend/simulate/jobs', {
+          method: 'POST',
+          body: JSON.stringify(this.buildRecPayload({ baseline_id: cand.baseline.id, use_simulation: true }))
+        });
+        this.simJob = job;
+        if (job.status === 'succeeded' && job.recipe) {
+          this.applyCompletedRecipe(cand, job.recipe, true);
+          this.recLoading = false;
+          this.showToast(`已基于 ${cand.baseline.code} 的 msModeling 寻优结果生成部署配方`);
+          return;
+        }
+        this.simPollTimer = setInterval(async () => {
+          if (!this.simJob || !this.simJob.job_id) {
+            this.stopSimPolling();
+            return;
+          }
+          try {
+            const st = await this.apiFetch('/api/v1/recommend/simulate/jobs/' + encodeURIComponent(this.simJob.job_id));
+            this.simJob = st;
+            if (st.status === 'succeeded' && st.recipe) {
+              this.stopSimPolling();
+              this.recLoading = false;
+              this.applyCompletedRecipe(cand, st.recipe, true);
+              this.showToast(`已基于 ${cand.baseline.code} 的 msModeling 寻优结果生成部署配方`);
+            } else if (st.status === 'failed' || st.status === 'cancelled') {
+              this.stopSimPolling();
+              this.recLoading = false;
+              if (st.status === 'failed') {
+                this.showToast('仿真寻优失败: ' + (st.error || '请查看下方提示'));
+              }
+            }
+          } catch (pollErr) {
+            this.stopSimPolling();
+            this.recLoading = false;
+            this.simJob = { ...(this.simJob || {}), status: 'failed', error: pollErr.message };
+          }
+        }, 1200);
+      } catch (e) {
+        this.recLoading = false;
+        this.simJob = { status: 'failed', progress_text: '仿真任务启动失败', error: e.message };
+        this.showToast('仿真寻优启动失败: ' + e.message);
       }
-      this.$nextTick(() => {
-        const el = document.getElementById('rec-recipe-workbench');
-        if (el && el.scrollIntoView) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      });
     },
 
     async selectCandidate(cand) {
@@ -1174,29 +1330,7 @@ const app = createApp({
           method: 'POST',
           body: JSON.stringify(this.buildRecPayload({ baseline_id: cand.baseline.id, use_simulation: useSim }))
         });
-        this.applySceneParamsToRecipe(recipe);
-        this.activeRecipe = {
-          ...recipe,
-          from_simulation: !!recipe.from_simulation,
-          sim_note: recipe.sim_note || '',
-          sim_diffs: recipe.sim_diffs || []
-        };
-        if (useSim && recipe.simulation) {
-          cand.sim_result = {
-            ttft_p90_ms: recipe.expected_ttft_ms,
-            tpot_p90_ms: recipe.expected_tpot_ms,
-            total_throughput_tps: recipe.expected_throughput_tps,
-            summary_note: recipe.sim_note,
-            config_diffs: recipe.sim_diffs || []
-          };
-        }
-        if (recipe.sections && recipe.sections.length) {
-          this.activeRecipeTab = recipe.sections[0].key;
-        }
-        const validKeys = this.activeRecipeRoleTabs.map(t => t.key);
-        if (!validKeys.includes(this.recipeRoleTab)) {
-          this.recipeRoleTab = this.isActiveRecipePDDisagg ? 'prefill' : 'colocated';
-        }
+        this.applyCompletedRecipe(cand, recipe, useSim);
       } catch (e) {
         this.activeRecipe = null;
         this.showToast('生成配方失败: ' + e.message);

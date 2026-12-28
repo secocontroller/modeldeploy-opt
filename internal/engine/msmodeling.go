@@ -3,7 +3,11 @@ package engine
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
+	"math"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,8 +20,9 @@ import (
 )
 
 const (
-	msmodelingEngineName = "msmodeling-throughput-optimizer"
-	msmodelingMetricKind = "analytic_average"
+	msmodelingEngineName     = "msmodeling-throughput-optimizer"
+	msmodelingMetricKind     = "analytic_average"
+	defaultMSModelingBaseURL = "http://127.0.0.1:8000"
 )
 
 var (
@@ -34,7 +39,9 @@ var (
 	reDInstances     = regexp.MustCompile(`D Instances:\s*(\d+)\s*\((\d+)\s*devices\)`)
 	reBalancedQPS    = regexp.MustCompile(`Balanced QPS:\s*([0-9.]+)`)
 	reElapsed        = regexp.MustCompile(`All experiments completed in\s*([0-9.]+)\s*seconds`)
-	reNoConfig       = regexp.MustCompile(`No configurations satisfy the current TTFT/TPOT filters`)
+	reNoConfig       = regexp.MustCompile(`No configurations satisfy the current TTFT/TPOT filters|No results found with ttft`)
+	reInfoMetrics    = regexp.MustCompile(`TTFT:\s*([0-9.]+)\s*ms,\s*TPOT:\s*([0-9.]+)\s*ms,\s*Output Throughput:\s*([0-9.]+)\s*token/s,\s*Concurrency:\s*(\d+),\s*parallel:\s*(TP=\d+\s*\|\s*PP=\d+\s*\|\s*DP=\d+)`)
+	reDumpAggRow     = regexp.MustCompile(`(?m)^\S+\s+(\d+)\s+\S+\s+\S+\s+\S+\s+\d+\s+\d+\s+\d+\s+\d+\s+\d+\s+(\d+)\s+([0-9.]+)\s+([0-9.]+)\s+([0-9.]+)\s+[0-9.]+\s+(TP=\d+\s*\|\s*PP=\d+\s*\|\s*DP=\d+)\s+(\d+)\s+`)
 )
 
 var officialMSModelingDevices = map[string]bool{
@@ -56,6 +63,114 @@ var officialMSModelingDevices = map[string]bool{
 	"ATLAS_950_486T_128G":             true,
 	"ATLAS_950_486T_96G":              true,
 	"ATLAS_950_486T_144G":             true,
+}
+
+// MSModelingBackendInfo describes the currently detected msModeling backend mode.
+type MSModelingBackendInfo struct {
+	Available bool   `json:"available"`
+	Mode      string `json:"mode"` // http | cli | unavailable
+	Endpoint  string `json:"endpoint,omitempty"`
+	BinPath   string `json:"bin_path,omitempty"`
+	Error     string `json:"error,omitempty"`
+}
+
+// ThroughputOptimizerSpec is the normalized simulation spec shared by HTTP and CLI backends.
+type ThroughputOptimizerSpec struct {
+	ModelID          string
+	Device           string
+	Mode             string // aggregation | pd_ratio | disagg_prefill | disagg_decode
+	NumDevices       int
+	InputLen         int
+	OutputLen        int
+	MaxConcurrency   int
+	MaxBatchedTokens int
+	TTFTLimit        float64
+	TPOTLimit        float64
+	TargetQPS        float64
+	PrefixCacheRate  float64
+	QuantLinear      string
+	QuantAttention   string
+	Compile          bool
+	SpecMethod       string
+	NumSpecTokens    int
+	PrefillDevices   int
+	DecodeDevices    int
+	EnableDecodeKVO  bool
+	EnablePrefillKVO bool
+	Notes            []string
+}
+
+// SimProgressFunc receives live progress notifications from HTTP/CLI execution.
+type SimProgressFunc func(progress float64, text string, remoteJobID string)
+
+// MSModelingBaseURL returns the configured msModeling FastAPI base URL, or "" if explicitly disabled.
+func MSModelingBaseURL() string {
+	raw := strings.TrimSpace(os.Getenv("MODBASELIB_MSMODELING_URL"))
+	switch strings.ToLower(raw) {
+	case "disabled", "off", "none":
+		return ""
+	case "":
+		return defaultMSModelingBaseURL
+	default:
+		return strings.TrimRight(raw, "/")
+	}
+}
+
+// CheckMSModelingStatus probes the msModeling HTTP backend first, then falls back to local CLI detection.
+func CheckMSModelingStatus(ctx context.Context) MSModelingBackendInfo {
+	baseURL := MSModelingBaseURL()
+	httpErr := ""
+	if baseURL != "" {
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		req, err := http.NewRequestWithContext(probeCtx, http.MethodGet, baseURL+"/api/modules", nil)
+		if err == nil {
+			client := &http.Client{Timeout: 2 * time.Second}
+			resp, err := client.Do(req)
+			if err == nil {
+				body, _ := io.ReadAll(io.LimitReader(resp.Body, 256*1024))
+				_ = resp.Body.Close()
+				cancel()
+				if resp.StatusCode == http.StatusOK && (bytes.Contains(body, []byte("throughput_optimizer")) || json.Valid(body)) {
+					return MSModelingBackendInfo{
+						Available: true,
+						Mode:      "http",
+						Endpoint:  baseURL,
+					}
+				}
+				httpErr = fmt.Sprintf("HTTP %d from %s/api/modules", resp.StatusCode, baseURL)
+			} else {
+				cancel()
+				httpErr = err.Error()
+			}
+		} else {
+			cancel()
+			httpErr = err.Error()
+		}
+	}
+
+	if bin := resolveMSModelingBin(); bin != "" {
+		return MSModelingBackendInfo{
+			Available: true,
+			Mode:      "cli",
+			BinPath:   bin,
+		}
+	}
+
+	errMsg := httpErr
+	if baseURL == "" {
+		errMsg = "HTTP backend disabled and local msmodeling CLI not found"
+	} else if errMsg == "" {
+		errMsg = fmt.Sprintf("msModeling HTTP %s unreachable and local CLI not found", baseURL)
+	}
+	return MSModelingBackendInfo{
+		Available: false,
+		Mode:      "unavailable",
+		Endpoint:  baseURL,
+		Error:     errMsg,
+	}
 }
 
 // MSModelingAvailable reports whether the throughput-optimizer CLI can be invoked.
@@ -89,7 +204,7 @@ func msmodelingTimeout() time.Duration {
 			return time.Duration(n) * time.Second
 		}
 	}
-	return 10 * time.Minute
+	return 30 * time.Minute
 }
 
 func msmodelingJobs() string {
@@ -97,6 +212,14 @@ func msmodelingJobs() string {
 		return v
 	}
 	return "8"
+}
+
+func msmodelingJobsInt() int {
+	n, err := strconv.Atoi(msmodelingJobs())
+	if err != nil || n <= 0 {
+		return 8
+	}
+	return n
 }
 
 // MapModelToMSModeling converts a ModBaseLib model archive into a throughput-optimizer model id.
@@ -204,16 +327,20 @@ func MapDeviceToMSModeling(card *model.AICardProfile, chipModel string) (string,
 	switch {
 	case strings.Contains(upper, "950"):
 		dev := "ATLAS_950_486T_128G"
+		extra := ""
 		if hbm >= 136 {
 			dev = "ATLAS_950_486T_144G"
 		} else if hbm > 0 && hbm < 112 {
 			dev = "ATLAS_950_486T_96G"
+		} else if hbm >= 110 && hbm <= 116 {
+			dev = "ATLAS_850_486T_112G"
+			extra = "（按 112GB HBM 容量匹配同显存规格画像）"
 		}
 		note := ""
 		if card != nil && card.SimHardwareName != "" && card.SimHardwareName != dev {
-			note = fmt.Sprintf("硬件档案仿真名 %s 不是当前 msModeling 内置画像，已映射到 %s", card.SimHardwareName, dev)
+			note = fmt.Sprintf("硬件档案仿真名 %s 不是当前 msModeling 内置画像，已映射到 %s%s", card.SimHardwareName, dev, extra)
 		} else if card == nil || card.SimHardwareName == "" {
-			note = fmt.Sprintf("未配置官方仿真画像，已按芯片/显存映射到 %s", dev)
+			note = fmt.Sprintf("未配置官方仿真画像，已按芯片/显存映射到 %s%s", dev, extra)
 		}
 		return dev, note
 	case strings.Contains(upper, "910C") || strings.Contains(upper, "A3"):
@@ -268,6 +395,33 @@ func isPDDeployMode(mode string) bool {
 	return strings.Contains(m, "pd-disagg") || strings.Contains(m, "pd-memcache") || strings.Contains(m, "pd分离")
 }
 
+func fitPDInstanceDevices(pDev, dDev, numDevices int) (int, int, string, error) {
+	if pDev < 1 {
+		pDev = 1
+	}
+	if dDev < 1 {
+		dDev = 1
+	}
+	if pDev+dDev <= numDevices {
+		return pDev, dDev, "", nil
+	}
+	if numDevices < 2 {
+		return 0, 0, "", fmt.Errorf("PD baseline needs %d+%d cards per P/D instance, but target quota is %d", pDev, dDev, numDevices)
+	}
+	origP, origD := pDev, dDev
+	pDev = numDevices * origP / (origP + origD)
+	if pDev < 1 {
+		pDev = 1
+	}
+	dDev = numDevices - pDev
+	if dDev < 1 {
+		dDev = 1
+		pDev = numDevices - 1
+	}
+	note := fmt.Sprintf("目标配额 %d 卡不足以放下基线单实例 Prefill %d + Decode %d 卡，已按目标卡数收缩为 Prefill %d / Decode %d 后继续 PD 配比寻优", numDevices, origP, origD, pDev, dDev)
+	return pDev, dDev, note, nil
+}
+
 func baselineRoleNPUs(role *model.RoleParallelConfig, fallback int) int {
 	if role != nil && role.NPUs > 0 {
 		return role.NPUs
@@ -317,12 +471,13 @@ func baselineUsesCompile(b model.ScenarioBaseline) bool {
 	return false
 }
 
-// BuildThroughputOptimizerArgs constructs CLI args from the scene request and matched baseline.
-func BuildThroughputOptimizerArgs(req model.RecommendRequest, baseline model.ScenarioBaseline, spec *model.ModelSpec, card *model.AICardProfile) (modelID, device, mode string, args []string, notes []string, err error) {
+// BuildThroughputOptimizerSpec normalizes request + baseline into a unified simulation spec covering all scenarios.
+func BuildThroughputOptimizerSpec(req model.RecommendRequest, baseline model.ScenarioBaseline, spec *model.ModelSpec, card *model.AICardProfile) (*ThroughputOptimizerSpec, error) {
 	modelID, modelNote, err := MapModelToMSModeling(spec, baseline)
 	if err != nil {
-		return "", "", "", nil, nil, err
+		return nil, err
 	}
+	var notes []string
 	if modelNote != "" {
 		notes = append(notes, modelNote)
 	}
@@ -347,8 +502,9 @@ func BuildThroughputOptimizerArgs(req model.RecommendRequest, baseline model.Sce
 		outLen = baseline.OutputLenAvg
 	}
 	if inLen <= 0 || outLen <= 0 {
-		return "", "", "", nil, nil, fmt.Errorf("input_len and output_len are required for simulation")
+		return nil, fmt.Errorf("input_len and output_len are required for simulation")
 	}
+
 	numDevices := req.TotalNPUs
 	if req.DeployHardwareConfig != nil && req.DeployHardwareConfig.TotalCards > 0 {
 		numDevices = req.DeployHardwareConfig.TotalCards
@@ -359,6 +515,7 @@ func BuildThroughputOptimizerArgs(req model.RecommendRequest, baseline model.Sce
 	if numDevices <= 0 {
 		numDevices = 1
 	}
+
 	ttft := req.TargetTTFTMS
 	if ttft <= 0 {
 		ttft = baseline.TargetTTFTMS
@@ -378,64 +535,333 @@ func BuildThroughputOptimizerArgs(req model.RecommendRequest, baseline model.Sce
 	if quant == "" {
 		quant = baseline.Quantization
 	}
-	args = []string{
-		"inference", "throughput-optimizer", modelID,
-		"--device", device,
-		"--num-devices", strconv.Itoa(numDevices),
-		"--input-length", strconv.Itoa(inLen),
-		"--output-length", strconv.Itoa(outLen),
-		"--quantize-linear-action", mapLinearQuant(quant),
-		"--quantize-attention-action", mapAttentionQuant(baseline.KVCacheDtype),
-		"--performance-model", "analytic",
-		"--jobs", msmodelingJobs(),
-		"--log-level", "error",
+
+	prefixRate := req.PrefixCacheHitRatio
+	if prefixRate <= 0 {
+		prefixRate = baseline.PrefixCacheHitRatio
 	}
-	if ttft > 0 {
-		args = append(args, "--ttft-limit", strconv.FormatFloat(ttft, 'f', -1, 64))
+	if prefixRate > 0.99 {
+		prefixRate = 0.99
 	}
-	if tpot > 0 {
-		args = append(args, "--tpot-limit", strconv.FormatFloat(tpot, 'f', -1, 64))
+	if prefixRate < 0 {
+		prefixRate = 0
 	}
-	if baseline.PrefixCacheHitRatio > 0 {
-		args = append(args, "--prefix-cache-hit-rate", strconv.FormatFloat(baseline.PrefixCacheHitRatio, 'f', -1, 64))
+
+	specMethod := strings.ToLower(strings.TrimSpace(req.SpeculativeMethod))
+	numSpecTokens := req.NumSpeculativeTokens
+	if specMethod == "" {
+		if m, t, ok := baselineSpecDecode(baseline, spec); ok {
+			specMethod = m
+			numSpecTokens = t
+		}
+	} else if specMethod == "mtp" && numSpecTokens <= 0 {
+		numSpecTokens = 1
 	}
-	if baselineUsesCompile(baseline) {
-		args = append(args, "--compile")
+
+	compileEnabled := req.CompileEnabled || baselineUsesCompile(baseline)
+	enableDecodeKVO := req.EnableDecodeKVOffload
+	enablePrefillKVO := req.EnablePrefillKVOffload
+	if strings.Contains(strings.ToLower(baseline.DeployMode), "memcache") && !enableDecodeKVO && !enablePrefillKVO {
+		enableDecodeKVO = true
+		notes = append(notes, "基线启用了 KV 池化（Memcache），已联动开启 Decode KV Cache Offload 参数参与仿真评估")
 	}
-	if method, tokens, ok := baselineSpecDecode(baseline, spec); ok {
-		args = append(args, "--speculative-method", method)
-		if tokens > 0 {
-			args = append(args, "--num-speculative-tokens", strconv.Itoa(tokens))
+
+	// Determine scenario mode: explicit SimMode overrides DeployMode / baseline.DeployMode
+	mode := "aggregation"
+	simMode := strings.ToLower(strings.TrimSpace(req.SimMode))
+	switch simMode {
+	case "aggregation", "colocated":
+		mode = "aggregation"
+	case "disagg_prefill", "prefill":
+		mode = "disagg_prefill"
+		if ttft <= 0 {
+			ttft = 150
+		}
+	case "disagg_decode", "decode":
+		mode = "disagg_decode"
+		if tpot <= 0 {
+			tpot = 15
+		}
+	case "pd_ratio":
+		mode = "pd_ratio"
+	default:
+		if strings.EqualFold(strings.TrimSpace(req.DeployMode), "Colocated") {
+			mode = "aggregation"
+		} else if isPDDeployMode(req.DeployMode) || isPDDeployMode(baseline.DeployMode) {
+			mode = "pd_ratio"
 		}
 	}
 
-	mode = "aggregation"
-	if isPDDeployMode(baseline.DeployMode) {
-		pDev := baselineRoleNPUs(baseline.ParallelConfig.Prefill, baseline.NPUsPerNode)
-		dDev := baselineRoleNPUs(baseline.ParallelConfig.Decode, baseline.NPUsPerNode)
-		if pDev+dDev > numDevices {
-			return "", "", "", nil, nil, fmt.Errorf("PD baseline needs %d+%d cards per P/D instance, but target quota is %d", pDev, dDev, numDevices)
-		}
-		mode = "pd_ratio"
-		args = append(args,
-			"--enable-optimize-prefill-decode-ratio",
-			"--prefill-devices-per-instance", strconv.Itoa(pDev),
-			"--decode-devices-per-instance", strconv.Itoa(dDev),
-		)
-		if strings.Contains(strings.ToLower(baseline.DeployMode), "memcache") {
-			notes = append(notes, "基线启用了 KV 池化；当前 throughput-optimizer 不单独建模 Memcache，配比寻优按 PD 分离路径执行")
+	out := &ThroughputOptimizerSpec{
+		ModelID:          modelID,
+		Device:           device,
+		Mode:             mode,
+		NumDevices:       numDevices,
+		InputLen:         inLen,
+		OutputLen:        outLen,
+		MaxConcurrency:   req.Concurrency,
+		MaxBatchedTokens: req.MaxBatchedTokens,
+		TTFTLimit:        ttft,
+		TPOTLimit:        tpot,
+		TargetQPS:        req.TargetQPS,
+		PrefixCacheRate:  prefixRate,
+		QuantLinear:      mapLinearQuant(quant),
+		QuantAttention:   mapAttentionQuant(baseline.KVCacheDtype),
+		Compile:          compileEnabled,
+		SpecMethod:       specMethod,
+		NumSpecTokens:    numSpecTokens,
+		EnableDecodeKVO:  enableDecodeKVO,
+		EnablePrefillKVO: enablePrefillKVO,
+		Notes:            notes,
+	}
+
+	if mode == "pd_ratio" {
+		if numDevices < 2 && simMode == "" {
+			out.Mode = "aggregation"
+			out.Notes = append(out.Notes, fmt.Sprintf("目标资源仅 %d 卡，无法部署 PD 分离（至少需 2 卡），已自动切换为 PD 混合寻优", numDevices))
+		} else {
+			pDev := baselineRoleNPUs(baseline.ParallelConfig.Prefill, baseline.NPUsPerNode)
+			dDev := baselineRoleNPUs(baseline.ParallelConfig.Decode, baseline.NPUsPerNode)
+			fittedP, fittedD, shrinkNote, fitErr := fitPDInstanceDevices(pDev, dDev, numDevices)
+			if fitErr != nil {
+				return nil, fitErr
+			}
+			out.PrefillDevices = fittedP
+			out.DecodeDevices = fittedD
+			if shrinkNote != "" {
+				out.Notes = append(out.Notes, shrinkNote)
+			}
 		}
 	}
-	return modelID, device, mode, args, notes, nil
+	if out.TargetQPS > 0 {
+		out.Notes = append(out.Notes, fmt.Sprintf("已启用容量规划约束 target_qps=%.2f req/s，将基于单实例仿真吞吐换算推荐总卡数", out.TargetQPS))
+	}
+	return out, nil
 }
 
-// RunThroughputOptimizer invokes msModeling and parses the best configuration.
-func RunThroughputOptimizer(ctx context.Context, req model.RecommendRequest, baseline model.ScenarioBaseline, spec *model.ModelSpec, card *model.AICardProfile) (*model.SimulationOptimizeResult, error) {
-	bin, ok := MSModelingAvailable()
-	if !ok {
-		return nil, fmt.Errorf("msmodeling CLI not found; set MODBASELIB_MSMODELING_BIN")
+// BuildThroughputOptimizerWebParams converts the normalized spec into exact kebab-case params for msModeling POST /api/jobs.
+func BuildThroughputOptimizerWebParams(spec *ThroughputOptimizerSpec) map[string]any {
+	params := map[string]any{
+		"model-id":                  spec.ModelID,
+		"device":                    spec.Device,
+		"num-devices":               spec.NumDevices,
+		"input-length":              spec.InputLen,
+		"output-length":             spec.OutputLen,
+		"quantize-linear-action":    spec.QuantLinear,
+		"quantize-attention-action": spec.QuantAttention,
+		"performance-model":         "analytic",
+		"jobs":                      msmodelingJobsInt(),
+		"log-level":                 "info",
+		"dump-original-results":     true,
 	}
-	modelID, device, mode, args, notes, err := BuildThroughputOptimizerArgs(req, baseline, spec, card)
+	if spec.MaxConcurrency > 0 {
+		params["max-concurrency"] = spec.MaxConcurrency
+	}
+	if spec.MaxBatchedTokens > 0 {
+		params["max-batched-tokens"] = spec.MaxBatchedTokens
+	}
+	if spec.PrefixCacheRate > 0 {
+		params["prefix-cache-hit-rate"] = spec.PrefixCacheRate
+	}
+	if spec.TargetQPS > 0 {
+		params["target-qps"] = spec.TargetQPS
+	}
+	if spec.Compile {
+		params["compile"] = true
+	}
+	if spec.SpecMethod != "" {
+		params["speculative-method"] = spec.SpecMethod
+		if spec.NumSpecTokens > 0 {
+			params["num-speculative-tokens"] = spec.NumSpecTokens
+		}
+	}
+	if spec.EnableDecodeKVO {
+		params["enable-decode-kv-offload"] = true
+	}
+	if spec.EnablePrefillKVO {
+		params["enable-prefill-kv-offload"] = true
+	}
+
+	switch spec.Mode {
+	case "pd_ratio":
+		if spec.TTFTLimit > 0 {
+			params["ttft-limits"] = []float64{spec.TTFTLimit}
+		}
+		if spec.TPOTLimit > 0 {
+			params["tpot-limits"] = []float64{spec.TPOTLimit}
+		}
+		params["enable-optimize-prefill-decode-ratio"] = true
+		params["prefill-devices-per-instance"] = spec.PrefillDevices
+		params["decode-devices-per-instance"] = spec.DecodeDevices
+	case "disagg_prefill":
+		params["disagg"] = true
+		if spec.TTFTLimit > 0 {
+			params["ttft-limits"] = []float64{spec.TTFTLimit}
+		}
+	case "disagg_decode":
+		params["disagg"] = true
+		if spec.TPOTLimit > 0 {
+			params["tpot-limits"] = []float64{spec.TPOTLimit}
+		}
+	default: // aggregation
+		if spec.TTFTLimit > 0 {
+			params["ttft-limits"] = []float64{spec.TTFTLimit}
+		}
+		if spec.TPOTLimit > 0 {
+			params["tpot-limits"] = []float64{spec.TPOTLimit}
+		}
+	}
+	return params
+}
+
+// BuildThroughputOptimizerArgs constructs CLI args from the scene request and matched baseline.
+func BuildThroughputOptimizerArgs(req model.RecommendRequest, baseline model.ScenarioBaseline, spec *model.ModelSpec, card *model.AICardProfile) (modelID, device, mode string, args []string, notes []string, err error) {
+	optSpec, err := BuildThroughputOptimizerSpec(req, baseline, spec, card)
+	if err != nil {
+		return "", "", "", nil, nil, err
+	}
+	args = []string{
+		"inference", "throughput-optimizer", optSpec.ModelID,
+		"--device", optSpec.Device,
+		"--num-devices", strconv.Itoa(optSpec.NumDevices),
+		"--input-length", strconv.Itoa(optSpec.InputLen),
+		"--output-length", strconv.Itoa(optSpec.OutputLen),
+		"--quantize-linear-action", optSpec.QuantLinear,
+		"--quantize-attention-action", optSpec.QuantAttention,
+		"--performance-model", "analytic",
+		"--jobs", strconv.Itoa(msmodelingJobsInt()),
+		"--log-level", "info",
+		"--dump-original-results",
+	}
+	if optSpec.MaxConcurrency > 0 {
+		args = append(args, "--max-concurrency", strconv.Itoa(optSpec.MaxConcurrency))
+	}
+	if optSpec.MaxBatchedTokens > 0 {
+		args = append(args, "--max-batched-tokens", strconv.Itoa(optSpec.MaxBatchedTokens))
+	}
+	if optSpec.PrefixCacheRate > 0 {
+		args = append(args, "--prefix-cache-hit-rate", strconv.FormatFloat(optSpec.PrefixCacheRate, 'f', -1, 64))
+	}
+	if optSpec.TargetQPS > 0 {
+		args = append(args, "--target-qps", strconv.FormatFloat(optSpec.TargetQPS, 'f', -1, 64))
+	}
+	if optSpec.Compile {
+		args = append(args, "--compile")
+	}
+	if optSpec.SpecMethod != "" {
+		args = append(args, "--speculative-method", optSpec.SpecMethod)
+		if optSpec.NumSpecTokens > 0 {
+			args = append(args, "--num-speculative-tokens", strconv.Itoa(optSpec.NumSpecTokens))
+		}
+	}
+	if optSpec.EnableDecodeKVO {
+		args = append(args, "--enable-decode-kv-offload")
+	}
+	if optSpec.EnablePrefillKVO {
+		args = append(args, "--enable-prefill-kv-offload")
+	}
+	switch optSpec.Mode {
+	case "pd_ratio":
+		if optSpec.TTFTLimit > 0 {
+			args = append(args, "--ttft-limit", strconv.FormatFloat(optSpec.TTFTLimit, 'f', -1, 64))
+		}
+		if optSpec.TPOTLimit > 0 {
+			args = append(args, "--tpot-limit", strconv.FormatFloat(optSpec.TPOTLimit, 'f', -1, 64))
+		}
+		args = append(args,
+			"--enable-optimize-prefill-decode-ratio",
+			"--prefill-devices-per-instance", strconv.Itoa(optSpec.PrefillDevices),
+			"--decode-devices-per-instance", strconv.Itoa(optSpec.DecodeDevices),
+		)
+	case "disagg_prefill":
+		args = append(args, "--disagg")
+		if optSpec.TTFTLimit > 0 {
+			args = append(args, "--ttft-limit", strconv.FormatFloat(optSpec.TTFTLimit, 'f', -1, 64))
+		}
+	case "disagg_decode":
+		args = append(args, "--disagg")
+		if optSpec.TPOTLimit > 0 {
+			args = append(args, "--tpot-limit", strconv.FormatFloat(optSpec.TPOTLimit, 'f', -1, 64))
+		}
+	default:
+		if optSpec.TTFTLimit > 0 {
+			args = append(args, "--ttft-limit", strconv.FormatFloat(optSpec.TTFTLimit, 'f', -1, 64))
+		}
+		if optSpec.TPOTLimit > 0 {
+			args = append(args, "--tpot-limit", strconv.FormatFloat(optSpec.TPOTLimit, 'f', -1, 64))
+		}
+	}
+	return optSpec.ModelID, optSpec.Device, optSpec.Mode, args, optSpec.Notes, nil
+}
+
+// RunThroughputOptimizer invokes msModeling (auto-preferring HTTP backend, falling back to CLI).
+func RunThroughputOptimizer(ctx context.Context, req model.RecommendRequest, baseline model.ScenarioBaseline, spec *model.ModelSpec, card *model.AICardProfile) (*model.SimulationOptimizeResult, error) {
+	return RunThroughputOptimizerWithProgress(ctx, req, baseline, spec, card, nil)
+}
+
+// RunThroughputOptimizerWithProgress invokes msModeling with optional live progress reporting.
+func RunThroughputOptimizerWithProgress(ctx context.Context, req model.RecommendRequest, baseline model.ScenarioBaseline, spec *model.ModelSpec, card *model.AICardProfile, onProgress SimProgressFunc) (*model.SimulationOptimizeResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	status := CheckMSModelingStatus(ctx)
+	switch status.Mode {
+	case "http":
+		return RunThroughputOptimizerHTTP(ctx, status.Endpoint, req, baseline, spec, card, onProgress)
+	case "cli":
+		return runThroughputOptimizerCLI(ctx, status.BinPath, req, baseline, spec, card, onProgress)
+	default:
+		urlHint := MSModelingBaseURL()
+		if urlHint == "" {
+			urlHint = "(disabled)"
+		}
+		return nil, fmt.Errorf("未检测到可用的 msModeling 服务（HTTP %s 不可达且本地未找到 msmodeling CLI）。请确认 msModeling 后端已启动，或通过环境变量 MODBASELIB_MSMODELING_URL / MODBASELIB_MSMODELING_BIN 指定地址。", urlHint)
+	}
+}
+
+type msmodelingJobSubmitResponse struct {
+	JobID  string `json:"job_id"`
+	Status string `json:"status"`
+}
+
+type msmodelingJobStatusResponse struct {
+	JobID          string   `json:"job_id"`
+	ModuleID       string   `json:"module_id"`
+	Status         string   `json:"status"`
+	Progress       float64  `json:"progress"`
+	ProgressText   string   `json:"progress_text"`
+	Error          string   `json:"error"`
+	ErrorDetail    string   `json:"error_detail"`
+	ErrorFields    any      `json:"error_fields"`
+	ResultReady    bool     `json:"result_ready"`
+	PollIntervalMS int      `json:"poll_interval_ms"`
+	Command        string   `json:"command"`
+	Commands       []string `json:"commands"`
+}
+
+type msmodelingJobResultResponse struct {
+	JobID    string                   `json:"job_id"`
+	ModuleID string                   `json:"module_id"`
+	Records  []msmodelingResultRecord `json:"records"`
+	Result   map[string]any           `json:"result"`
+}
+
+type msmodelingResultRecord struct {
+	Seq     int            `json:"seq"`
+	Rank    int            `json:"rank"`
+	Config  map[string]any `json:"config"`
+	Summary map[string]any `json:"summary"`
+	Tables  map[string]any `json:"tables"`
+	CaseLog string         `json:"case_log"`
+}
+
+// RunThroughputOptimizerHTTP runs throughput-optimizer via msModeling's FastAPI backend.
+func RunThroughputOptimizerHTTP(ctx context.Context, baseURL string, req model.RecommendRequest, baseline model.ScenarioBaseline, spec *model.ModelSpec, card *model.AICardProfile, onProgress SimProgressFunc) (*model.SimulationOptimizeResult, error) {
+	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if baseURL == "" {
+		return nil, fmt.Errorf("msModeling HTTP baseURL is empty")
+	}
+	optSpec, err := BuildThroughputOptimizerSpec(req, baseline, spec, card)
 	if err != nil {
 		return nil, err
 	}
@@ -448,6 +874,259 @@ func RunThroughputOptimizer(ctx context.Context, req model.RecommendRequest, bas
 		defer cancel()
 	}
 
+	params := BuildThroughputOptimizerWebParams(optSpec)
+	submitBody, err := json.Marshal(map[string]any{
+		"module_id": "throughput_optimizer",
+		"params":    params,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	client := &http.Client{Timeout: 30 * time.Second}
+	start := time.Now()
+	if onProgress != nil {
+		onProgress(0.05, "正在向 msModeling HTTP 服务提交仿真任务...", "")
+	}
+
+	submitReq, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/api/jobs", bytes.NewReader(submitBody))
+	if err != nil {
+		return nil, err
+	}
+	submitReq.Header.Set("Content-Type", "application/json")
+	submitResp, err := client.Do(submitReq)
+	if err != nil {
+		return nil, fmt.Errorf("提交 msModeling 仿真任务失败 (%s): %w", baseURL, err)
+	}
+	rawSubmit, _ := io.ReadAll(io.LimitReader(submitResp.Body, 1<<20))
+	_ = submitResp.Body.Close()
+	if submitResp.StatusCode != http.StatusOK && submitResp.StatusCode != http.StatusCreated {
+		return nil, fmt.Errorf("msModeling /api/jobs 返回 HTTP %d: %s", submitResp.StatusCode, strings.TrimSpace(string(rawSubmit)))
+	}
+
+	var submitted msmodelingJobSubmitResponse
+	if err := json.Unmarshal(rawSubmit, &submitted); err != nil || strings.TrimSpace(submitted.JobID) == "" {
+		return nil, fmt.Errorf("无法解析 msModeling 任务响应: %s", strings.TrimSpace(string(rawSubmit)))
+	}
+	remoteJobID := submitted.JobID
+	if onProgress != nil {
+		onProgress(0.10, fmt.Sprintf("仿真任务已受理 (%s)，等待执行...", remoteJobID), remoteJobID)
+	}
+
+	// Poll status until terminal state
+	var jobStatus msmodelingJobStatusResponse
+	pollInterval := 1000 * time.Millisecond
+	for {
+		st, err := fetchMSModelingJobStatus(ctx, client, baseURL, remoteJobID)
+		if err != nil {
+			if ctx.Err() != nil {
+				cancelRemoteMSModelingJob(baseURL, remoteJobID)
+				return nil, ctx.Err()
+			}
+			return nil, fmt.Errorf("查询 msModeling 任务状态失败: %w", err)
+		}
+		jobStatus = st
+		if st.PollIntervalMS > 0 {
+			pi := time.Duration(st.PollIntervalMS) * time.Millisecond
+			if pi < 500*time.Millisecond {
+				pi = 500 * time.Millisecond
+			} else if pi > 3000*time.Millisecond {
+				pi = 3000 * time.Millisecond
+			}
+			pollInterval = pi
+		}
+		if onProgress != nil {
+			prog := st.Progress
+			if prog > 1 {
+				prog = prog / 100.0
+			}
+			if prog < 0.1 && st.Status == "running" {
+				prog = 0.15
+			}
+			text := st.ProgressText
+			if text == "" {
+				text = fmt.Sprintf("msModeling 正在执行 (%s)...", st.Status)
+			}
+			onProgress(prog, text, remoteJobID)
+		}
+
+		switch strings.ToLower(st.Status) {
+		case "succeeded":
+			goto DONE
+		case "failed":
+			errText := firstNonEmpty(st.ErrorDetail, st.Error, "msModeling 任务执行失败")
+			if st.ErrorFields != nil {
+				if b, mErr := json.Marshal(st.ErrorFields); mErr == nil && string(b) != "null" && string(b) != "{}" {
+					errText = errText + " | fields=" + string(b)
+				}
+			}
+			return &model.SimulationOptimizeResult{
+				Status:      "FAILED",
+				BackendMode: "http",
+				RemoteJobID: remoteJobID,
+				Engine:      msmodelingEngineName,
+				Mode:        optSpec.Mode,
+				MetricKind:  msmodelingMetricKind,
+				ModelID:     optSpec.ModelID,
+				Device:      optSpec.Device,
+				ElapsedSec:  time.Since(start).Seconds(),
+				Error:       errText,
+			}, fmt.Errorf("throughput-optimizer 仿真失败: %s", errText)
+		case "cancelled":
+			return nil, fmt.Errorf("msModeling 仿真任务已取消 (%s)", remoteJobID)
+		}
+
+		timer := time.NewTimer(pollInterval)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			cancelRemoteMSModelingJob(baseURL, remoteJobID)
+			return nil, ctx.Err()
+		case <-timer.C:
+		}
+	}
+
+DONE:
+	if onProgress != nil {
+		onProgress(0.92, "仿真完成，正在拉取并解析寻优结果...", remoteJobID)
+	}
+	resData, err := fetchMSModelingJobResult(ctx, client, baseURL, remoteJobID)
+	if err != nil {
+		return nil, fmt.Errorf("拉取 msModeling 仿真结果失败: %w", err)
+	}
+
+	parsed := ParseThroughputOptimizerRecords(resData.Records, optSpec.Mode, optSpec, req, baseline)
+	if parsed.Status != "OK" {
+		// Strict SLA filters may drop all records; fall back to worker log text parsing.
+		logText, logErr := fetchMSModelingJobLog(ctx, client, baseURL, remoteJobID)
+		if logErr == nil && strings.TrimSpace(logText) != "" {
+			fallback := ParseThroughputOptimizerOutput(logText, optSpec.Mode)
+			applySLASelection(fallback, logText, req, baseline)
+			if fallback.Status == "OK" {
+				parsed = fallback
+				optSpec.Notes = append(optSpec.Notes, "无完全满足 SLA 阈值的记录，已从仿真日志中回退选取综合最优候选")
+			}
+		}
+	}
+
+	parsed.BackendMode = "http"
+	parsed.RemoteJobID = remoteJobID
+	parsed.Engine = msmodelingEngineName
+	parsed.MetricKind = msmodelingMetricKind
+	parsed.ModelID = optSpec.ModelID
+	parsed.Device = optSpec.Device
+	parsed.ElapsedSec = time.Since(start).Seconds()
+	if jobStatus.Command != "" {
+		parsed.Command = []string{jobStatus.Command}
+	}
+	finalizeSimResult(parsed, optSpec, req, baseline)
+
+	if parsed.Status != "OK" {
+		if parsed.Error == "" {
+			parsed.Error = "throughput-optimizer returned no feasible configuration"
+		}
+		return parsed, fmt.Errorf("%s", parsed.Error)
+	}
+	if onProgress != nil {
+		onProgress(1.0, "仿真寻优已完成并生成推荐配置", remoteJobID)
+	}
+	return parsed, nil
+}
+
+func fetchMSModelingJobStatus(ctx context.Context, client *http.Client, baseURL, jobID string) (msmodelingJobStatusResponse, error) {
+	var out msmodelingJobStatusResponse
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/api/jobs/"+jobID, nil)
+	if err != nil {
+		return out, err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return out, err
+	}
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return out, fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	if err := json.Unmarshal(body, &out); err != nil {
+		return out, err
+	}
+	return out, nil
+}
+
+func fetchMSModelingJobResult(ctx context.Context, client *http.Client, baseURL, jobID string) (msmodelingJobResultResponse, error) {
+	var out msmodelingJobResultResponse
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/api/jobs/"+jobID+"/result", nil)
+	if err != nil {
+		return out, err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return out, err
+	}
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return out, fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	if err := json.Unmarshal(body, &out); err != nil {
+		return out, err
+	}
+	return out, nil
+}
+
+func fetchMSModelingJobLog(ctx context.Context, client *http.Client, baseURL, jobID string) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/api/jobs/"+jobID+"/log", nil)
+	if err != nil {
+		return "", err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	return string(body), nil
+}
+
+func cancelRemoteMSModelingJob(baseURL, jobID string) {
+	if baseURL == "" || jobID == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/api/jobs/"+jobID+"/cancel", nil)
+	if err != nil {
+		return
+	}
+	client := &http.Client{Timeout: 3 * time.Second}
+	resp, err := client.Do(req)
+	if err == nil {
+		_ = resp.Body.Close()
+	}
+}
+
+func runThroughputOptimizerCLI(ctx context.Context, bin string, req model.RecommendRequest, baseline model.ScenarioBaseline, spec *model.ModelSpec, card *model.AICardProfile, onProgress SimProgressFunc) (*model.SimulationOptimizeResult, error) {
+	optSpec, err := BuildThroughputOptimizerSpec(req, baseline, spec, card)
+	if err != nil {
+		return nil, err
+	}
+	_, _, _, args, _, err := BuildThroughputOptimizerArgs(req, baseline, spec, card)
+	if err != nil {
+		return nil, err
+	}
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, msmodelingTimeout())
+		defer cancel()
+	}
+	if onProgress != nil {
+		onProgress(0.10, "正在通过本地 msmodeling CLI 执行寻优...", "")
+	}
+
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Env = append(os.Environ(), "PYTHONUNBUFFERED=1")
 	var stdout, stderr bytes.Buffer
@@ -457,12 +1136,14 @@ func RunThroughputOptimizer(ctx context.Context, req model.RecommendRequest, bas
 	runErr := cmd.Run()
 	elapsed := time.Since(start).Seconds()
 	raw := stdout.String() + "\n" + stderr.String()
-	parsed := ParseThroughputOptimizerOutput(raw, mode)
+	parsed := ParseThroughputOptimizerOutput(raw, optSpec.Mode)
+	applySLASelection(parsed, raw, req, baseline)
+	parsed.BackendMode = "cli"
 	parsed.Engine = msmodelingEngineName
 	parsed.MetricKind = msmodelingMetricKind
-	parsed.ModelID = modelID
-	parsed.Device = device
-	parsed.Mode = mode
+	parsed.ModelID = optSpec.ModelID
+	parsed.Device = optSpec.Device
+	parsed.Mode = optSpec.Mode
 	parsed.Command = append([]string{bin}, args...)
 	parsed.ElapsedSec = elapsed
 	if parsed.ElapsedSec <= 0 {
@@ -470,45 +1151,359 @@ func RunThroughputOptimizer(ctx context.Context, req model.RecommendRequest, bas
 			parsed.ElapsedSec, _ = strconv.ParseFloat(m[1], 64)
 		}
 	}
-	if len(notes) > 0 {
-		if parsed.ModelMappingNote == "" {
-			for _, n := range notes {
-				if strings.Contains(n, "模型") || strings.Contains(n, "Flash") || strings.Contains(n, "GLM") {
-					parsed.ModelMappingNote = n
-				}
-			}
-		}
-		if parsed.DeviceMappingNote == "" {
-			for _, n := range notes {
-				if strings.Contains(n, "画像") || strings.Contains(n, "映射到") || strings.Contains(n, "芯片") {
-					parsed.DeviceMappingNote = n
-				}
-			}
-		}
-	}
+	finalizeSimResult(parsed, optSpec, req, baseline)
+
 	if runErr != nil && parsed.Status != "OK" {
 		parsed.Status = "FAILED"
 		parsed.Error = strings.TrimSpace(runErr.Error() + " " + lastNonEmptyLines(stripANSI(raw), 8))
 		return parsed, fmt.Errorf("throughput-optimizer failed: %s", parsed.Error)
 	}
 	if parsed.Status != "OK" {
+		excerpt := lastNonEmptyLines(stripANSI(raw), 12)
 		if parsed.Error == "" {
 			parsed.Error = "throughput-optimizer returned no feasible configuration"
 		}
+		if excerpt != "" {
+			parsed.Error = parsed.Error + ": " + excerpt
+		}
 		return parsed, fmt.Errorf("%s", parsed.Error)
 	}
+	if onProgress != nil {
+		onProgress(1.0, "本地 CLI 仿真寻优已完成", "")
+	}
+	return parsed, nil
+}
+
+// ParseThroughputOptimizerRecords parses structured records returned by msModeling GET /api/jobs/{id}/result.
+func ParseThroughputOptimizerRecords(records []msmodelingResultRecord, mode string, optSpec *ThroughputOptimizerSpec, req model.RecommendRequest, baseline model.ScenarioBaseline) *model.SimulationOptimizeResult {
+	out := &model.SimulationOptimizeResult{
+		Status:     "NO_FEASIBLE",
+		Mode:       mode,
+		MetricKind: msmodelingMetricKind,
+		Engine:     msmodelingEngineName,
+		Error:      "No configurations satisfy the current TTFT/TPOT filters",
+	}
+	if len(records) == 0 {
+		return out
+	}
+
+	ttftLimit := req.TargetTTFTMS
+	tpotLimit := req.TargetTPOTMS
+	if optSpec != nil {
+		if ttftLimit <= 0 {
+			ttftLimit = optSpec.TTFTLimit
+		}
+		if tpotLimit <= 0 {
+			tpotLimit = optSpec.TPOTLimit
+		}
+	} else {
+		if ttftLimit <= 0 {
+			ttftLimit = baseline.TargetTTFTMS
+		}
+		if tpotLimit <= 0 {
+			tpotLimit = baseline.TargetTPOTMS
+		}
+	}
+
+	if mode == "pd_ratio" {
+		var bestRec *msmodelingResultRecord
+		bestScore := -1.0
+		foundSLA := false
+		for i := range records {
+			r := &records[i]
+			s := r.Summary
+			if s == nil {
+				continue
+			}
+			balQPS := anyFloat(s["balanced_qps"])
+			ttft := anyFloat(s["ttft_ms"])
+			tpot := anyFloat(s["tpot_ms"])
+			pass := (ttftLimit <= 0 || ttft <= ttftLimit) && (tpotLimit <= 0 || tpot <= tpotLimit)
+			if pass {
+				if !foundSLA || balQPS > bestScore {
+					bestRec = r
+					bestScore = balQPS
+					foundSLA = true
+				}
+			} else if !foundSLA && balQPS > bestScore {
+				bestRec = r
+				bestScore = balQPS
+			}
+		}
+		if bestRec == nil {
+			return out
+		}
+		s := bestRec.Summary
+		c := bestRec.Config
+		out.Status = "OK"
+		out.Error = ""
+		out.Mode = "pd_ratio"
+		out.BalancedQPS = anyFloat(s["balanced_qps"])
+		out.PDRatio = anyFloat(s["pd_ratio"])
+		out.PrefillQPS = anyFloat(s["p_qps"])
+		out.DecodeQPS = anyFloat(s["d_qps"])
+		out.TTFTMS = anyFloat(s["ttft_ms"])
+		out.TPOTMS = anyFloat(s["tpot_ms"])
+		out.PrefillParallel = strings.Join(strings.Fields(anyString(c["parallel_p"])), " ")
+		out.DecodeParallel = strings.Join(strings.Fields(anyString(c["parallel_d"])), " ")
+		out.PrefillTP, out.PrefillPP, out.PrefillDP = parseParallel(out.PrefillParallel)
+		out.DecodeTP, out.DecodePP, out.DecodeDP = parseParallel(out.DecodeParallel)
+		out.PrefillDevices = anyInt(c["p_devices_per_instance"])
+		out.DecodeDevices = anyInt(c["d_devices_per_instance"])
+		if out.PrefillDevices <= 0 && optSpec != nil {
+			out.PrefillDevices = optSpec.PrefillDevices
+		}
+		if out.DecodeDevices <= 0 && optSpec != nil {
+			out.DecodeDevices = optSpec.DecodeDevices
+		}
+		out.PrefillBatchSize = anyInt(c["p_batch_size"])
+		out.DecodeBatchSize = anyInt(c["d_batch_size"])
+		out.PrefillConcurrency = anyInt(c["p_concurrency"])
+		out.DecodeConcurrency = anyInt(c["d_concurrency"])
+		out.PInstances = anyInt(c["p_instances"])
+		out.DInstances = anyInt(c["d_instances"])
+		if out.PInstances <= 0 || out.DInstances <= 0 {
+			totalDev := 0
+			if optSpec != nil {
+				totalDev = optSpec.NumDevices
+			}
+			pInst, dInst := derivePDInstanceCounts(out.PDRatio, out.PrefillDevices, out.DecodeDevices, totalDev)
+			if out.PInstances <= 0 {
+				out.PInstances = pInst
+			}
+			if out.DInstances <= 0 {
+				out.DInstances = dInst
+			}
+		}
+		out.Concurrency = maxInt(out.PrefillConcurrency, out.DecodeConcurrency)
+		out.QPS = out.BalancedQPS
+		out.Parallel = fmt.Sprintf("P %s + D %s", out.PrefillParallel, out.DecodeParallel)
+		out.TP = out.DecodeTP
+		out.PP = out.DecodePP
+		out.DP = out.DecodeDP
+		out.NumDevices = out.PInstances*maxInt(out.PrefillDevices, 1) + out.DInstances*maxInt(out.DecodeDevices, 1)
+		return out
+	}
+
+	// aggregation | disagg_prefill | disagg_decode
+	var bestRec *msmodelingResultRecord
+	bestMetric := -1.0
+	foundSLA := false
+	for i := range records {
+		r := &records[i]
+		s := r.Summary
+		if s == nil {
+			continue
+		}
+		rowMode := anyString(s["mode"])
+		if mode == "disagg_prefill" && rowMode != "" && rowMode != "disagg_prefill" {
+			continue
+		}
+		if mode == "disagg_decode" && rowMode != "" && rowMode != "disagg_decode" {
+			continue
+		}
+		tps := anyFloat(s["throughput_token_s"])
+		qps := anyFloat(s["qps"])
+		ttft := anyFloat(s["ttft_ms"])
+		tpot := anyFloat(s["tpot_ms"])
+		metric := tps
+		if metric <= 0 {
+			metric = qps
+		}
+		pass := true
+		if mode != "disagg_decode" && ttftLimit > 0 && ttft > 0 && ttft > ttftLimit {
+			pass = false
+		}
+		if mode != "disagg_prefill" && tpotLimit > 0 && tpot > 0 && tpot > tpotLimit {
+			pass = false
+		}
+		if pass {
+			if !foundSLA || metric > bestMetric {
+				bestRec = r
+				bestMetric = metric
+				foundSLA = true
+			}
+		} else if !foundSLA && metric > bestMetric {
+			bestRec = r
+			bestMetric = metric
+		}
+	}
+	if bestRec == nil {
+		return out
+	}
+	s := bestRec.Summary
+	c := bestRec.Config
+	out.Status = "OK"
+	out.Error = ""
+	out.Mode = mode
+	out.ThroughputTPS = anyFloat(s["throughput_token_s"])
+	out.QPS = anyFloat(s["qps"])
+	out.PerCardOutputTPS = anyFloat(s["per_card_output_throughput_token_s"])
+	out.TTFTMS = anyFloat(s["ttft_ms"])
+	out.TPOTMS = anyFloat(s["tpot_ms"])
+	out.MemoryAvailableGB = anyFloat(s["device_memory_available_gb"])
+	out.WeightMemoryGB = anyFloat(s["model_weight_size_gb"])
+	out.KVCacheMemoryGB = anyFloat(s["kv_cache_size_gb"])
+	out.ActivationMemoryGB = anyFloat(s["model_activation_size_gb"])
+	out.Parallel = strings.Join(strings.Fields(anyString(c["parallel"])), " ")
+	out.TP, out.PP, out.DP = parseParallel(out.Parallel)
+	out.Concurrency = anyInt(c["concurrency"])
+	out.NumDevices = anyInt(c["num_devices"])
+	out.BatchSize = anyInt(c["batch_size"])
+	if mode == "disagg_prefill" {
+		out.PrefillParallel = out.Parallel
+		out.PrefillTP, out.PrefillPP, out.PrefillDP = out.TP, out.PP, out.DP
+		out.PrefillConcurrency = out.Concurrency
+		out.PrefillBatchSize = out.BatchSize
+		out.PrefillDevices = out.NumDevices
+		out.PrefillQPS = out.QPS
+		out.PInstances = 1
+	} else if mode == "disagg_decode" {
+		out.DecodeParallel = out.Parallel
+		out.DecodeTP, out.DecodePP, out.DecodeDP = out.TP, out.PP, out.DP
+		out.DecodeConcurrency = out.Concurrency
+		out.DecodeBatchSize = out.BatchSize
+		out.DecodeDevices = out.NumDevices
+		out.DecodeQPS = out.QPS
+		out.DInstances = 1
+	}
+	return out
+}
+
+func derivePDInstanceCounts(pdRatio float64, pDev, dDev, totalDev int) (int, int) {
+	if pDev <= 0 {
+		pDev = 1
+	}
+	if dDev <= 0 {
+		dDev = 1
+	}
+	if totalDev <= 0 || totalDev <= pDev+dDev {
+		return 1, 1
+	}
+	if pdRatio <= 0 {
+		return 1, 1
+	}
+	bestP, bestD := 1, 1
+	bestErr := math.MaxFloat64
+	for p := 1; p*pDev < totalDev; p++ {
+		rem := totalDev - p*pDev
+		d := rem / dDev
+		if d < 1 {
+			continue
+		}
+		ratio := float64(p) / float64(d)
+		err := math.Abs(ratio - pdRatio)
+		if err < bestErr {
+			bestErr = err
+			bestP, bestD = p, d
+		}
+	}
+	return bestP, bestD
+}
+
+func finalizeSimResult(parsed *model.SimulationOptimizeResult, optSpec *ThroughputOptimizerSpec, req model.RecommendRequest, baseline model.ScenarioBaseline) {
+	if parsed == nil || optSpec == nil {
+		return
+	}
+	notes := optSpec.Notes
+	for _, n := range notes {
+		if parsed.ModelMappingNote == "" && (strings.Contains(n, "模型") || strings.Contains(n, "Flash") || strings.Contains(n, "GLM")) {
+			parsed.ModelMappingNote = n
+		}
+		if parsed.DeviceMappingNote == "" && (strings.Contains(n, "画像") || strings.Contains(n, "映射到") || strings.Contains(n, "芯片")) {
+			parsed.DeviceMappingNote = n
+		}
+	}
 	if parsed.Mode == "pd_ratio" && parsed.BalancedQPS > 0 {
-		outLen := req.OutputLen
+		outLen := optSpec.OutputLen
 		if outLen <= 0 {
 			outLen = baseline.OutputLenAvg
 		}
-		if outLen > 0 {
+		if outLen > 0 && parsed.ThroughputTPS <= parsed.BalancedQPS {
 			parsed.ThroughputTPS = parsed.BalancedQPS * float64(outLen)
 		}
 	}
-	parsed.SummaryNote = buildSimSummaryNote(parsed, notes)
-	parsed.ConfigDiffs = buildSimDiffs(req, baseline, parsed, notes)
-	return parsed, nil
+	if optSpec.EnableDecodeKVO || optSpec.EnablePrefillKVO {
+		parsed.KVOffloadEnabled = true
+	}
+	if optSpec.TargetQPS > 0 {
+		parsed.TargetQPS = optSpec.TargetQPS
+		qps := parsed.BalancedQPS
+		if qps <= 0 {
+			qps = parsed.QPS
+		}
+		if qps <= 0 && parsed.ThroughputTPS > 0 && optSpec.OutputLen > 0 {
+			qps = parsed.ThroughputTPS / float64(optSpec.OutputLen)
+		}
+		unitDev := parsed.NumDevices
+		if unitDev <= 0 {
+			unitDev = optSpec.NumDevices
+		}
+		if qps > 0 && unitDev > 0 {
+			reps := int(math.Ceil(optSpec.TargetQPS / qps))
+			if reps < 1 {
+				reps = 1
+			}
+			parsed.RecommendedTotalDevices = reps * unitDev
+		}
+	}
+	if parsed.Status == "OK" {
+		parsed.SummaryNote = buildSimSummaryNote(parsed, notes)
+		parsed.ConfigDiffs = buildSimDiffs(req, baseline, parsed, notes)
+	}
+}
+
+func anyFloat(v any) float64 {
+	switch x := v.(type) {
+	case float64:
+		return x
+	case float32:
+		return float64(x)
+	case int:
+		return float64(x)
+	case int64:
+		return float64(x)
+	case json.Number:
+		f, _ := x.Float64()
+		return f
+	case string:
+		f, _ := strconv.ParseFloat(strings.TrimSpace(x), 64)
+		return f
+	default:
+		return 0
+	}
+}
+
+func anyInt(v any) int {
+	switch x := v.(type) {
+	case int:
+		return x
+	case int64:
+		return int(x)
+	case float64:
+		return int(math.Round(x))
+	case json.Number:
+		i, _ := x.Int64()
+		return int(i)
+	case string:
+		f, err := strconv.ParseFloat(strings.TrimSpace(x), 64)
+		if err != nil {
+			return 0
+		}
+		return int(math.Round(f))
+	default:
+		return 0
+	}
+}
+
+func anyString(v any) string {
+	if v == nil {
+		return ""
+	}
+	if s, ok := v.(string); ok {
+		return s
+	}
+	return fmt.Sprintf("%v", v)
 }
 
 func stripANSI(s string) string {
@@ -538,15 +1533,10 @@ func parseParallel(label string) (tp, pp, dp int) {
 	return tp, pp, dp
 }
 
-// ParseThroughputOptimizerOutput extracts the best configuration from CLI stdout.
+// ParseThroughputOptimizerOutput extracts the best configuration from CLI stdout or worker log text.
 func ParseThroughputOptimizerOutput(raw, mode string) *model.SimulationOptimizeResult {
 	text := stripANSI(raw)
 	out := &model.SimulationOptimizeResult{Status: "FAILED", Mode: mode, MetricKind: msmodelingMetricKind, Engine: msmodelingEngineName}
-	if reNoConfig.MatchString(text) {
-		out.Status = "NO_FEASIBLE"
-		out.Error = "No configurations satisfy the current TTFT/TPOT filters"
-		return out
-	}
 	if mode == "pd_ratio" || strings.Contains(text, "PD Ratio:") {
 		out.Mode = "pd_ratio"
 		if m := rePDRatio.FindStringSubmatch(text); len(m) == 2 {
@@ -556,7 +1546,7 @@ func ParseThroughputOptimizerOutput(raw, mode string) *model.SimulationOptimizeR
 			out.PrefillQPS, _ = strconv.ParseFloat(m[1], 64)
 			out.TTFTMS, _ = strconv.ParseFloat(m[2], 64)
 			out.PrefillParallel = strings.Join(strings.Fields(m[3]), " ")
-			out.PrefillTP, _, out.PrefillDP = parseParallel(m[3])
+			out.PrefillTP, out.PrefillPP, out.PrefillDP = parseParallel(m[3])
 			out.PrefillBatchSize, _ = strconv.Atoi(m[4])
 			out.PrefillConcurrency, _ = strconv.Atoi(m[5])
 		}
@@ -564,7 +1554,7 @@ func ParseThroughputOptimizerOutput(raw, mode string) *model.SimulationOptimizeR
 			out.DecodeQPS, _ = strconv.ParseFloat(m[1], 64)
 			out.TPOTMS, _ = strconv.ParseFloat(m[2], 64)
 			out.DecodeParallel = strings.Join(strings.Fields(m[3]), " ")
-			out.DecodeTP, _, out.DecodeDP = parseParallel(m[3])
+			out.DecodeTP, out.DecodePP, out.DecodeDP = parseParallel(m[3])
 			out.DecodeBatchSize, _ = strconv.Atoi(m[4])
 			out.DecodeConcurrency, _ = strconv.Atoi(m[5])
 		}
@@ -591,17 +1581,21 @@ func ParseThroughputOptimizerOutput(raw, mode string) *model.SimulationOptimizeR
 		}
 		if out.BalancedQPS > 0 {
 			out.ThroughputTPS = out.BalancedQPS
+			out.QPS = out.BalancedQPS
 		}
 		if out.TTFTMS > 0 && out.TPOTMS > 0 && out.PDRatio > 0 {
 			out.Status = "OK"
 			out.Parallel = fmt.Sprintf("P %s + D %s", out.PrefillParallel, out.DecodeParallel)
 			out.TP = out.DecodeTP
+			out.PP = out.DecodePP
 			out.DP = out.DecodeDP
 		}
 		return out
 	}
 
-	out.Mode = "aggregation"
+	if mode != "disagg_prefill" && mode != "disagg_decode" {
+		out.Mode = "aggregation"
+	}
 	if m := reBestThroughput.FindStringSubmatch(text); len(m) == 2 {
 		out.ThroughputTPS, _ = strconv.ParseFloat(m[1], 64)
 	}
@@ -630,18 +1624,146 @@ func ParseThroughputOptimizerOutput(raw, mode string) *model.SimulationOptimizeR
 	if out.ThroughputTPS > 0 && (out.TTFTMS > 0 || out.TPOTMS > 0) {
 		out.Status = "OK"
 	}
+	if out.Status != "OK" {
+		if rows := parseSearchRows(text); len(rows) > 0 {
+			fillAggResult(out, pickBestSearchRow(rows, 0, 0))
+		}
+	}
+	if out.Status != "OK" && reNoConfig.MatchString(text) {
+		out.Status = "NO_FEASIBLE"
+		out.Error = "No configurations satisfy the current TTFT/TPOT filters"
+	}
 	return out
+}
+
+type searchRow struct {
+	ttft, tpot, tps             float64
+	concurrency, batch, devices int
+	parallel                    string
+	tp, pp, dp                  int
+}
+
+func parseSearchRows(text string) []searchRow {
+	var rows []searchRow
+	for _, m := range reDumpAggRow.FindAllStringSubmatch(text, -1) {
+		row := searchRow{}
+		row.devices, _ = strconv.Atoi(m[1])
+		row.concurrency, _ = strconv.Atoi(m[2])
+		row.ttft, _ = strconv.ParseFloat(m[3], 64)
+		row.tpot, _ = strconv.ParseFloat(m[4], 64)
+		row.tps, _ = strconv.ParseFloat(m[5], 64)
+		row.parallel = strings.Join(strings.Fields(m[6]), " ")
+		row.tp, row.pp, row.dp = parseParallel(m[6])
+		row.batch, _ = strconv.Atoi(m[7])
+		rows = append(rows, row)
+	}
+	if len(rows) > 0 {
+		return rows
+	}
+	for _, m := range reInfoMetrics.FindAllStringSubmatch(text, -1) {
+		row := searchRow{}
+		row.ttft, _ = strconv.ParseFloat(m[1], 64)
+		row.tpot, _ = strconv.ParseFloat(m[2], 64)
+		row.tps, _ = strconv.ParseFloat(m[3], 64)
+		row.concurrency, _ = strconv.Atoi(m[4])
+		row.parallel = strings.Join(strings.Fields(m[5]), " ")
+		row.tp, row.pp, row.dp = parseParallel(m[5])
+		rows = append(rows, row)
+	}
+	return rows
+}
+
+func pickBestSearchRow(rows []searchRow, ttftLimit, tpotLimit float64) searchRow {
+	best := searchRow{}
+	foundSLA := false
+	for _, row := range rows {
+		pass := (ttftLimit <= 0 || row.ttft <= ttftLimit) && (tpotLimit <= 0 || row.tpot <= tpotLimit)
+		if pass {
+			if !foundSLA || row.tps > best.tps {
+				best = row
+				foundSLA = true
+			}
+			continue
+		}
+		if !foundSLA && row.tps > best.tps {
+			best = row
+		}
+	}
+	return best
+}
+
+func fillAggResult(out *model.SimulationOptimizeResult, row searchRow) {
+	if row.tps <= 0 {
+		return
+	}
+	out.Status = "OK"
+	if out.Mode == "" {
+		out.Mode = "aggregation"
+	}
+	out.Error = ""
+	out.TTFTMS = row.ttft
+	out.TPOTMS = row.tpot
+	out.ThroughputTPS = row.tps
+	out.Concurrency = row.concurrency
+	out.BatchSize = row.batch
+	out.NumDevices = row.devices
+	out.Parallel = row.parallel
+	out.TP, out.PP, out.DP = row.tp, row.pp, row.dp
+}
+
+func applySLASelection(parsed *model.SimulationOptimizeResult, raw string, req model.RecommendRequest, baseline model.ScenarioBaseline) {
+	if parsed == nil || parsed.Mode == "pd_ratio" {
+		return
+	}
+	rows := parseSearchRows(stripANSI(raw))
+	if len(rows) == 0 {
+		return
+	}
+	ttft := req.TargetTTFTMS
+	if ttft <= 0 {
+		ttft = baseline.TargetTTFTMS
+	}
+	tpot := req.TargetTPOTMS
+	if tpot <= 0 {
+		tpot = baseline.TargetTPOTMS
+	}
+	fillAggResult(parsed, pickBestSearchRow(rows, ttft, tpot))
 }
 
 func buildSimSummaryNote(sim *model.SimulationOptimizeResult, notes []string) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "已调用 msModeling throughput-optimizer（%s）。仿真 TTFT/TPOT 为解析平均值，不是 P50/P90。", sim.Mode)
-	if sim.Mode == "pd_ratio" {
+	modeLabel := sim.Mode
+	switch sim.Mode {
+	case "pd_ratio":
+		modeLabel = "PD分离配比"
+	case "disagg_prefill":
+		modeLabel = "Prefill单阶段"
+	case "disagg_decode":
+		modeLabel = "Decode单阶段"
+	case "aggregation":
+		modeLabel = "PD混部"
+	}
+	via := "CLI"
+	if sim.BackendMode == "http" {
+		via = "HTTP 服务"
+	}
+	fmt.Fprintf(&b, "已通过 msModeling %s 调用 throughput-optimizer（%s）。仿真 TTFT/TPOT 为解析平均值，不是现场压测 P50/P90。", via, modeLabel)
+	switch sim.Mode {
+	case "pd_ratio":
 		fmt.Fprintf(&b, " 最优 PD 配比 %.2f，P=%d 实例 / D=%d 实例，均衡 QPS %.2f req/s，TTFT %.2f ms，TPOT %.2f ms。",
 			sim.PDRatio, sim.PInstances, sim.DInstances, sim.BalancedQPS, sim.TTFTMS, sim.TPOTMS)
-	} else {
+	case "disagg_prefill":
+		fmt.Fprintf(&b, " 最优 Prefill 并行 %s，并发 %d，batch %d，TTFT %.2f ms，QPS %.2f req/s。",
+			sim.Parallel, sim.Concurrency, sim.BatchSize, sim.TTFTMS, sim.QPS)
+	case "disagg_decode":
+		fmt.Fprintf(&b, " 最优 Decode 并行 %s，并发 %d，batch %d，TPOT %.2f ms，吞吐 %.2f token/s。",
+			sim.Parallel, sim.Concurrency, sim.BatchSize, sim.TPOTMS, sim.ThroughputTPS)
+	default:
 		fmt.Fprintf(&b, " 最优并行 %s，并发 %d，batch %d，吞吐 %.2f token/s，TTFT %.2f ms，TPOT %.2f ms。",
 			sim.Parallel, sim.Concurrency, sim.BatchSize, sim.ThroughputTPS, sim.TTFTMS, sim.TPOTMS)
+	}
+	if sim.TargetQPS > 0 && sim.RecommendedTotalDevices > 0 {
+		fmt.Fprintf(&b, " 容量规划（目标 %.2f req/s）：建议总卡数 %d 卡。", sim.TargetQPS, sim.RecommendedTotalDevices)
 	}
 	for _, n := range notes {
 		b.WriteString(" ")
@@ -678,27 +1800,60 @@ func buildSimDiffs(req model.RecommendRequest, baseline model.ScenarioBaseline, 
 			Reason:      firstNonEmpty(sim.ModelMappingNote, "使用当前场景模型配置加载 throughput-optimizer"),
 		})
 	}
-	if targetCards != baseline.TotalNPUs || req.InputLen != baseline.InputLenAvg || req.OutputLen != baseline.OutputLenAvg {
+	if targetCards != baseline.TotalNPUs || req.InputLen != baseline.InputLenAvg || req.OutputLen != baseline.OutputLenAvg || (req.Concurrency > 0 && req.Concurrency != baseline.Concurrency) {
 		diffs = append(diffs, model.SimConfigDiff{
 			Item:        "场景负载与规模",
 			BaselineVal: fmt.Sprintf("%d卡 · 输入%d/输出%d · 并发%d", baseline.TotalNPUs, baseline.InputLenAvg, baseline.OutputLenAvg, baseline.Concurrency),
-			SimVal:      fmt.Sprintf("%d卡 · 输入%d/输出%d", targetCards, firstPositive(req.InputLen, baseline.InputLenAvg), firstPositive(req.OutputLen, baseline.OutputLenAvg)),
+			SimVal:      fmt.Sprintf("%d卡 · 输入%d/输出%d · 并发上限%d", targetCards, firstPositive(req.InputLen, baseline.InputLenAvg), firstPositive(req.OutputLen, baseline.OutputLenAvg), firstPositive(req.Concurrency, baseline.Concurrency)),
 			Reason:      "以当前推荐场景的目标规模和负载作为寻优约束，而不是沿用基线原始 workload",
 		})
 	}
-	if sim.Mode == "pd_ratio" {
+	switch sim.Mode {
+	case "pd_ratio":
 		diffs = append(diffs, model.SimConfigDiff{
 			Item:        "PD 配比与并行",
 			BaselineVal: baseline.TopologySummary,
 			SimVal:      fmt.Sprintf("%dP%dD · P %s · D %s · 均衡QPS %.2f", sim.PInstances, sim.DInstances, sim.PrefillParallel, sim.DecodeParallel, sim.BalancedQPS),
 			Reason:      "保持基线 PD 分离形态与单实例卡数，由 throughput-optimizer 搜索 P/D 配比、并行和并发",
 		})
-	} else if sim.Parallel != "" {
+	case "disagg_prefill":
 		diffs = append(diffs, model.SimConfigDiff{
-			Item:        "并行与批调度策略",
+			Item:        "Prefill 并行与批调度",
 			BaselineVal: baseline.TopologySummary,
-			SimVal:      fmt.Sprintf("PD混合 %s · concurrency=%d · batch=%d", sim.Parallel, sim.Concurrency, sim.BatchSize),
-			Reason:      "保持基线 PD 混合形态，由 throughput-optimizer 在 TTFT/TPOT 约束下搜索并行、batch 与并发",
+			SimVal:      fmt.Sprintf("Prefill %s · concurrency=%d · batch=%d", sim.Parallel, sim.Concurrency, sim.BatchSize),
+			Reason:      "针对 Prefill 阶段单独执行 TTFT 约束下的吞吐寻优",
+		})
+	case "disagg_decode":
+		diffs = append(diffs, model.SimConfigDiff{
+			Item:        "Decode 并行与批调度",
+			BaselineVal: baseline.TopologySummary,
+			SimVal:      fmt.Sprintf("Decode %s · concurrency=%d · batch=%d", sim.Parallel, sim.Concurrency, sim.BatchSize),
+			Reason:      "针对 Decode 阶段单独执行 TPOT 约束下的吞吐寻优",
+		})
+	default:
+		if sim.Parallel != "" {
+			diffs = append(diffs, model.SimConfigDiff{
+				Item:        "并行与批调度策略",
+				BaselineVal: baseline.TopologySummary,
+				SimVal:      fmt.Sprintf("PD混合 %s · concurrency=%d · batch=%d", sim.Parallel, sim.Concurrency, sim.BatchSize),
+				Reason:      "保持基线 PD 混合形态，由 throughput-optimizer 在 TTFT/TPOT 约束下搜索并行、batch 与并发",
+			})
+		}
+	}
+	if sim.KVOffloadEnabled {
+		diffs = append(diffs, model.SimConfigDiff{
+			Item:        "KV Cache Offload",
+			BaselineVal: baseline.DeployMode,
+			SimVal:      "已启用 Offload 仿真建模",
+			Reason:      "在仿真寻优阶段纳入 KV Cache Offload 参数约束以提升长文本/高并发显存利用率",
+		})
+	}
+	if sim.TargetQPS > 0 && sim.RecommendedTotalDevices > 0 {
+		diffs = append(diffs, model.SimConfigDiff{
+			Item:        "容量规划建议",
+			BaselineVal: fmt.Sprintf("%d 卡", targetCards),
+			SimVal:      fmt.Sprintf("目标 %.2f req/s → 建议 %d 卡", sim.TargetQPS, sim.RecommendedTotalDevices),
+			Reason:      "依据单实例仿真均衡 QPS 线性外推满足目标 QPS 所需的最小集群卡数",
 		})
 	}
 	diffs = append(diffs, model.SimConfigDiff{
