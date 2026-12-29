@@ -3101,12 +3101,14 @@
           <div class="bl-section" style="margin-bottom:0;">
             <h4>3. 验收测试脚本与部署手册</h4>
             <div class="deliv-layer-external" style="margin-bottom:12px;">
-              <div class="deliv-layer-head">
-                <div class="deliv-layer-title">性能 / 精度测试脚本与测试用例附件</div>
+              <div class="deliv-layer-head" style="margin-bottom:0;">
+                <div class="deliv-layer-title" style="display:inline-flex; align-items:center; gap:6px;">
+                  <span>性能 / 精度测试脚本与测试用例附件</span>
+                  <span class="help-tip-icon" data-tip="支持批量上传 .sh / .py / .json / .jsonl / .csv / .yaml / .zip / .tar.gz（单文件 ≤ 5MB），将自动打入部署包 tests/ 目录。">?</span>
+                </div>
                 <button type="button" class="btn btn-xs btn-primary" @click="triggerVerifyUpload">+ 上传测试附件</button>
               </div>
-              <div v-if="!(newBlForm.practice.verify_attachments || []).length" class="muted" style="font-size:11.5px;">支持批量上传 .sh / .py / .json / .jsonl / .csv / .yaml / .zip / .tar.gz（单文件 ≤ 5MB），将自动打入部署包 `tests/` 目录。</div>
-              <div v-for="(att, ai) in (newBlForm.practice.verify_attachments || [])" :key="'nv-'+ai" style="display:flex; justify-content:space-between; align-items:center; padding:6px 10px; border:1px solid #e2e8f0; border-radius:6px; margin-top:6px; font-size:12px; background:#f8fafc;">
+              <div v-for="(att, ai) in (newBlForm.practice.verify_attachments || [])" :key="'nv-'+ai" style="display:flex; justify-content:space-between; align-items:center; padding:6px 10px; border:1px solid #e2e8f0; border-radius:6px; margin-top:8px; font-size:12px; background:#f8fafc;">
                 <span>
                   <span class="badge badge-blue" style="margin-right:6px;">{{ att.category || '性能压测' }}</span>
                   <span class="mono">{{ att.filename }}</span>
@@ -3121,15 +3123,14 @@
 
             <div class="deliv-layer-external">
               <div class="deliv-layer-head">
-                <div class="deliv-layer-title">部署与验证指导手册</div>
+                <div class="deliv-layer-title" style="display:inline-flex; align-items:center; gap:6px;">
+                  <span>部署与验证指导手册</span>
+                  <span class="help-tip-icon" data-tip="支持填写外部文档链接（Wiki / Git / OBS），或上传 .md / .pdf / .docx / .txt（单文件 ≤ 5MB），附件将自动打入部署包 docs/ 目录。">?</span>
+                </div>
                 <button type="button" class="btn btn-xs btn-primary" @click="triggerManualUpload">+ 上传手册附件</button>
               </div>
-              <div class="form-group" style="margin-bottom:8px;">
-                <label>外部文档链接（Wiki / Git / OBS）</label>
-                <input class="form-control mono" v-model="newBlForm.practice.manual_doc_url" placeholder="https://... 或 obs://..." />
-              </div>
-              <div v-if="!(newBlForm.practice.manual_attachments || []).length" class="muted" style="font-size:11.5px;">支持上传 .md / .pdf / .docx / .txt（单文件 ≤ 5MB），将自动打入部署包 `docs/` 目录。</div>
-              <div v-for="(att, ai) in (newBlForm.practice.manual_attachments || [])" :key="'nm-'+ai" style="display:flex; justify-content:space-between; align-items:center; padding:6px 10px; border:1px solid #e2e8f0; border-radius:6px; margin-top:6px; font-size:12px; background:#f8fafc;">
+              <input class="form-control mono" v-model="newBlForm.practice.manual_doc_url" placeholder="外部文档链接（https://... 或 obs://...）" />
+              <div v-for="(att, ai) in (newBlForm.practice.manual_attachments || [])" :key="'nm-'+ai" style="display:flex; justify-content:space-between; align-items:center; padding:6px 10px; border:1px solid #e2e8f0; border-radius:6px; margin-top:8px; font-size:12px; background:#f8fafc;">
                 <span class="mono">{{ att.filename }} <span class="muted">({{ formatBytes(att.size_bytes) }})</span></span>
                 <div style="display:flex; gap:6px;">
                   <button type="button" class="btn btn-xs btn-outline" @click="downloadAttachment(att)">下载</button>
@@ -3138,17 +3139,16 @@
               </div>
             </div>
 
-            <div v-if="isNewBlPDDisagg && newBlForm.practice.proxy_mode === 'custom'" class="deliv-layer-external" style="margin-top:12px; border-color:#fde68a; background:#fffbeb;">
+            <div v-if="isNewBlPDDisagg && newBlForm.practice.proxy_mode === 'custom'" class="deliv-layer-external" style="margin-top:12px;">
               <div class="deliv-layer-head">
-                <div class="deliv-layer-title">P/D 对外编排接口说明文档（使用外部 Proxy）</div>
+                <div class="deliv-layer-title" style="display:inline-flex; align-items:center; gap:6px;">
+                  <span>P/D 对外编排接口说明文档（使用外部 Proxy）</span>
+                  <span class="help-tip-icon" data-tip="支持填写远程归档路径或文档链接，或上传 .md / .pdf / .docx / .txt / .yaml / .json（单文件 ≤ 5MB），附件将自动打入部署包 docs/proxy/ 目录。">?</span>
+                </div>
                 <button type="button" class="btn btn-xs btn-primary" @click="triggerProxyDocUpload">+ 上传说明文档</button>
               </div>
-              <div class="form-group" style="margin-bottom:8px;">
-                <label>远程归档路径 / 文档链接</label>
-                <input class="form-control mono" v-model="newBlForm.practice.proxy_interface_doc_url" placeholder="https://... 或 obs://...（与附件上传二选一或同时提供）" />
-              </div>
-              <div v-if="!(newBlForm.practice.proxy_interface_docs || []).length" class="muted" style="font-size:11.5px;">支持上传 .md / .pdf / .docx / .txt / .yaml / .json（单文件 ≤ 5MB），将自动打入部署包 `docs/proxy/` 目录。</div>
-              <div v-for="(att, ai) in (newBlForm.practice.proxy_interface_docs || [])" :key="'npd-'+ai" style="display:flex; justify-content:space-between; align-items:center; padding:6px 10px; border:1px solid #e2e8f0; border-radius:6px; margin-top:6px; font-size:12px; background:#fff;">
+              <input class="form-control mono" v-model="newBlForm.practice.proxy_interface_doc_url" placeholder="远程归档路径 / 文档链接（https://... 或 obs://...）" />
+              <div v-for="(att, ai) in (newBlForm.practice.proxy_interface_docs || [])" :key="'npd-'+ai" style="display:flex; justify-content:space-between; align-items:center; padding:6px 10px; border:1px solid #e2e8f0; border-radius:6px; margin-top:8px; font-size:12px; background:#f8fafc;">
                 <span class="mono">{{ att.filename }} <span class="muted">({{ formatBytes(att.size_bytes) }})</span></span>
                 <div style="display:flex; gap:6px;">
                   <button type="button" class="btn btn-xs btn-outline" @click="downloadAttachment(att)">下载</button>
