@@ -484,6 +484,9 @@ func TestRunThroughputOptimizerMock(t *testing.T) {
 	if pdRes.InputParams == nil || pdRes.InputParams["model-id"] == nil || pdRes.InputParams["device"] == nil || pdRes.InputParams["num-devices"] != 16 {
 		t.Fatalf("missing expected input_params: %+v", pdRes.InputParams)
 	}
+	if pdRes.ModelMappingNote != "" && pdRes.DeviceMappingNote == pdRes.ModelMappingNote {
+		t.Fatalf("expected DeviceMappingNote not to duplicate ModelMappingNote, got %q", pdRes.DeviceMappingNote)
+	}
 	if pdRes.TTFTMS <= 0 || pdRes.TPOTMS <= 0 || pdRes.ThroughputTPS <= 0 || pdRes.BalancedQPS <= 0 {
 		t.Fatalf("invalid pd_ratio mock metrics: %+v", pdRes)
 	}

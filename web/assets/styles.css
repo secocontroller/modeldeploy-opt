@@ -1983,9 +1983,23 @@ tr:hover td { background: #fafcff; }
   font-size: 12.5px;
   color: #0f172a;
   font-weight: 700;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  line-height: 1.4;
+  white-space: normal;
+  word-break: break-word;
+  font-variant-numeric: tabular-nums;
+}
+.rec-mapping-notice {
+  margin-top: 9px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.72);
+  border: 1px solid #bfdbfe;
+  color: #1e40af;
+  font-size: 12px;
+  line-height: 1.45;
+}
+.sim-report-wrap {
+  margin-top: 4px;
 }
 @media (max-width: 960px) {
   .rec-kpi-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }

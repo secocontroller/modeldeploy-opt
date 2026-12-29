@@ -1785,10 +1785,9 @@ func finalizeSimResult(parsed *model.SimulationOptimizeResult, optSpec *Throughp
 	}
 	notes := optSpec.Notes
 	for _, n := range notes {
-		if parsed.ModelMappingNote == "" && (strings.Contains(n, "模型") || strings.Contains(n, "Flash") || strings.Contains(n, "GLM")) {
+		if parsed.ModelMappingNote == "" && (strings.Contains(n, "模型") || strings.Contains(n, "Flash") || strings.Contains(n, "GLM") || strings.Contains(n, "支持矩阵")) {
 			parsed.ModelMappingNote = n
-		}
-		if parsed.DeviceMappingNote == "" && (strings.Contains(n, "画像") || strings.Contains(n, "映射到") || strings.Contains(n, "芯片")) {
+		} else if parsed.DeviceMappingNote == "" && (strings.Contains(n, "画像") || strings.Contains(n, "芯片") || strings.Contains(n, "硬件") || strings.Contains(n, "设备")) {
 			parsed.DeviceMappingNote = n
 		}
 	}

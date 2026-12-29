@@ -22,6 +22,7 @@ const app = createApp({
       simDiffExpanded: false,
       showClusterParams: false,
       recipeViewTab: 'scripts',
+      recipeWorkbenchTab: 'deploy',
       recipeRoleTab: 'prefill',
       recProgress: { visible: false, running: false, hasError: false, steps: [] },
       msmodelingStatus: null,
@@ -907,8 +908,18 @@ const app = createApp({
       return 'msModeling';
     },
 
-    formatSimInputParams(params) {
+    formatSimInputParams(params, coreOnly = false) {
       if (!params || typeof params !== 'object') return [];
+      const internalKeys = new Set([
+        'dump-original-results',
+        'jobs',
+        'log-level',
+        'performance-model'
+      ]);
+      const extraInternalWhenCore = new Set([
+        'speculative-method',
+        'num-speculative-tokens'
+      ]);
       const order = [
         'model-id',
         'device',
@@ -960,6 +971,8 @@ const app = createApp({
 
       const pushKey = k => {
         if (seen.has(k) || !Object.prototype.hasOwnProperty.call(params, k)) return;
+        if (internalKeys.has(k)) return;
+        if (coreOnly && extraInternalWhenCore.has(k)) return;
         seen.add(k);
         const raw = params[k];
         if (isEmptyVal(raw)) return;
@@ -983,8 +996,52 @@ const app = createApp({
       };
 
       order.forEach(pushKey);
-      Object.keys(params).sort().forEach(pushKey);
+      if (!coreOnly) {
+        Object.keys(params).sort().forEach(pushKey);
+      }
       return items;
+    },
+
+    formatSimExtraMetrics(sim) {
+      if (!sim || typeof sim !== 'object') return [];
+      const items = [];
+      if (sim.model_id) items.push({ label: '映射模型', value: sim.model_id, mono: true });
+      if (sim.device) {
+        const devText = sim.num_devices > 0 ? `${sim.device} · ${sim.num_devices} 卡` : sim.device;
+        items.push({ label: '设备画像与卡数', value: devText, mono: true });
+      }
+      const memParts = [];
+      if (sim.weight_memory_gb > 0) memParts.push(`权重 ${Number(sim.weight_memory_gb).toFixed(1)}G`);
+      if (sim.kv_cache_memory_gb > 0) memParts.push(`KV ${Number(sim.kv_cache_memory_gb).toFixed(1)}G`);
+      if (sim.activation_memory_gb > 0) memParts.push(`激活 ${Number(sim.activation_memory_gb).toFixed(1)}G`);
+      if (sim.memory_available_gb > 0) memParts.push(`可用 ${Number(sim.memory_available_gb).toFixed(1)}G`);
+      if (memParts.length > 0) {
+        items.push({ label: '显存分解', value: memParts.join(' / '), mono: true, wide: true });
+      }
+      if (sim.per_card_output_tps > 0) {
+        items.push({ label: '单卡输出吞吐', value: `${Number(sim.per_card_output_tps).toFixed(1)} tok/s`, mono: true });
+      }
+      if (sim.mode === 'pd_ratio') {
+        if (sim.prefill_qps > 0) items.push({ label: 'Prefill 侧 QPS', value: `${Number(sim.prefill_qps).toFixed(2)} req/s`, mono: true });
+        if (sim.decode_qps > 0) items.push({ label: 'Decode 侧 QPS', value: `${Number(sim.decode_qps).toFixed(2)} req/s`, mono: true });
+      }
+      if (sim.recommended_total_devices > 0) {
+        let capText = `建议 ${sim.recommended_total_devices} 卡`;
+        if (sim.target_qps > 0) capText += `（目标 ${Number(sim.target_qps).toFixed(2)} req/s）`;
+        items.push({ label: '容量规划建议', value: capText, mono: true, highlight: true });
+      }
+      return items;
+    },
+
+    activeRecipeMappingNotice() {
+      const sim = this.activeRecipe && this.activeRecipe.simulation;
+      if (!sim) return '';
+      const parts = [];
+      const mn = String(sim.model_mapping_note || '').trim();
+      const dn = String(sim.device_mapping_note || '').trim();
+      if (mn) parts.push(mn);
+      if (dn && dn !== mn) parts.push(dn);
+      return parts.join('；');
     },
 
     formatSimResultSummary(sim) {
@@ -1091,7 +1148,8 @@ const app = createApp({
     applyCompletedRecipe(cand, recipe, useSim) {
       this.applySceneParamsToRecipe(recipe);
       this.showClusterParams = !!(recipe && recipe.reuse_scope === 'customer_specific');
-      this.simDiffExpanded = !!(useSim && recipe && recipe.from_simulation);
+      this.recipeWorkbenchTab = 'deploy';
+      this.simDiffExpanded = false;
       this.activeRecipe = {
         ...recipe,
         from_simulation: !!recipe.from_simulation,
