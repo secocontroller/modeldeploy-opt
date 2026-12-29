@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>AscendRecipe · 昇腾模型推理基线与配方寻优平台</title>
-  <link rel="stylesheet" href="/assets/styles.css?v=20261229-01" />
+  <link rel="stylesheet" href="/assets/styles.css?v=20261229-02" />
   <script src="/assets/vendor/vue.global.prod.js"></script>
 </head>
 <body>
@@ -267,59 +267,82 @@
             <div v-for="(c, idx) in recResult.candidates" :key="c.cand_key"
                  class="rec-cand-card"
                  :class="{selected: selectedCandidate && selectedCandidate.cand_key === c.cand_key}">
-              <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:8px;">
-                <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center; min-width:0;">
+              <!-- Header: Checkbox + Code + Tier + Score -->
+              <div class="rec-cand-head">
+                <div class="rec-cand-title">
                   <input type="checkbox" :value="c.cand_key" v-model="selectedRecCompareIds" @click.stop
                          :disabled="selectedRecCompareIds.length >= 3 && !selectedRecCompareIds.includes(c.cand_key)"
                          title="最多勾选 3 个方案进行对比" />
-                  <a href="javascript:void(0)" class="mono" style="font-weight:700; font-size:12.5px; color:#2563eb; text-decoration:none; word-break:break-all;" title="点击查看基线详情" @click.stop="openBaselineDetail(c.baseline.id)">{{ c.baseline.code }}</a>
-                  <span v-if="c.match_tier" class="badge" :class="c.match_tier === 'T0' ? 'badge-green' : (c.match_tier === 'T1' ? 'badge-blue' : 'badge-amber')">{{ c.match_tier === 'T0' ? 'T0 直接复用' : (c.match_tier === 'T1' ? 'T1 可迁移适配' : 'T2 风险参考') }}</span>
-                  <span v-if="c.baseline.reuse_scope === 'customer_specific'" class="badge badge-amber" title="含客户受限镜像或权重，跨客户交付需替换">⚠️ 客户定制<span v-if="c.baseline.customer_name"> · {{ c.baseline.customer_name }}</span></span>
-                  <span v-if="c.total_score < 100 && c.sim_optimizable" class="badge badge-amber" :title="c.sim_reason">可仿真寻优</span>
+                  <a href="javascript:void(0)" class="rec-cand-code mono" title="点击查看基线详情" @click.stop="openBaselineDetail(c.baseline.id)">{{ c.baseline.code }}</a>
                 </div>
-                <div style="text-align:right; flex-shrink:0;">
-                  <div class="rec-cand-score">{{ c.total_score }}</div>
-                  <div class="muted" style="font-size:10.5px;">匹配分</div>
+                <div class="rec-cand-score-wrap">
+                  <div class="rec-cand-score" :class="c.total_score >= 100 ? 'is-exact' : (c.total_score >= 80 ? 'is-high' : 'is-mid')">{{ c.total_score }}</div>
+                  <div class="muted" style="font-size:10px;">匹配分</div>
                 </div>
               </div>
 
-              <div class="muted" style="font-size:11.5px; line-height:1.4;">
-                {{ c.baseline.card_name || c.baseline.chip_model }} · {{ c.baseline.node_count }}×{{ c.baseline.npus_per_node }}卡 · {{ deployModeLabel(c.baseline.deploy_mode) }} · {{ c.baseline.engine_name }}
+              <div class="rec-cand-tags">
+                <span v-if="c.match_tier" class="badge" :class="c.match_tier === 'T0' ? 'badge-green' : (c.match_tier === 'T1' ? 'badge-blue' : 'badge-amber')">{{ c.match_tier === 'T0' ? '直接复用' : (c.match_tier === 'T1' ? '可迁移适配' : '参考基线') }}</span>
+                <span v-if="c.baseline.reuse_scope === 'customer_specific'" class="badge badge-amber" title="含客户受限镜像或权重，跨客户交付需替换">⚠️ 客户定制<span v-if="c.baseline.customer_name"> · {{ c.baseline.customer_name }}</span></span>
               </div>
 
+              <!-- Structured 2x2 Baseline Specs -->
+              <div class="rec-cand-specs">
+                <div class="rec-spec-item">
+                  <span class="rec-spec-label">设备与规模</span>
+                  <span class="rec-spec-val" :title="(c.baseline.card_name || c.baseline.chip_model) + ' · ' + c.baseline.node_count + '×' + c.baseline.npus_per_node + '卡'">
+                    {{ c.baseline.card_name || c.baseline.chip_model }} · <b>{{ c.baseline.node_count }}×{{ c.baseline.npus_per_node }}卡</b>
+                  </span>
+                </div>
+                <div class="rec-spec-item">
+                  <span class="rec-spec-label">部署与框架</span>
+                  <span class="rec-spec-val">{{ deployModeLabel(c.baseline.deploy_mode) }} · {{ c.baseline.engine_name }}</span>
+                </div>
+                <div class="rec-spec-item">
+                  <span class="rec-spec-label">基线负载</span>
+                  <span class="rec-spec-val mono">输入 {{ c.baseline.input_len_avg }} / 输出 {{ c.baseline.output_len_avg }}</span>
+                </div>
+                <div class="rec-spec-item">
+                  <span class="rec-spec-label">精度与成熟度</span>
+                  <span class="rec-spec-val">{{ c.baseline.quantization || '-' }} · {{ maturityLabel(c.baseline.maturity) }}</span>
+                </div>
+              </div>
+
+              <!-- 4-Dimension Match Strip -->
               <div class="rec-dim-strip">
                 <span v-for="dim in candidateDimMatches(c)" :key="dim.key" class="rec-dim-pill" :class="'is-' + dim.status">
                   {{ dim.status === 'ok' ? '✓' : '△' }} {{ dim.label }}
                 </span>
               </div>
 
-              <div v-if="c.total_score < 100" class="rec-gap-bar">
-                <span style="min-width:0;">{{ candidateGapSummary(c) }}</span>
-                <button type="button" class="btn btn-xs btn-outline" style="flex-shrink:0; background:#fff;" @click.stop="openGapInspectModal(c)">
-                  查看差异
-                </button>
-              </div>
-
+              <!-- Unified Footer: Gap link left, Recipe CTAs right -->
               <div class="rec-cand-footer" style="margin-top:auto;">
-                <template v-if="c.total_score < 100 && c.sim_optimizable">
-                  <button type="button" class="btn btn-sm"
-                          :disabled="recLoading"
-                          :class="selectedCandidate && selectedCandidate.cand_key === c.cand_key && selectedRecipeMode === 'sim' ? 'btn-success' : 'btn-primary'"
-                          @click.stop="generateRecipeForCandidate(c, true)">
-                    {{ recLoading && selectedCandidate && selectedCandidate.cand_key === c.cand_key && selectedRecipeMode === 'sim' ? '仿真寻优中...' : '基于仿真生成配方' }}
+                <div>
+                  <button v-if="c.total_score < 100" type="button" class="btn btn-xs btn-outline" @click.stop="openGapInspectModal(c)">
+                    查看差异
                   </button>
-                  <button type="button" class="btn btn-sm"
-                          :disabled="recLoading"
-                          :class="selectedCandidate && selectedCandidate.cand_key === c.cand_key && selectedRecipeMode === 'direct' ? 'btn-success' : 'btn-outline'"
+                </div>
+                <div class="rec-cand-actions">
+                  <template v-if="c.total_score < 100 && c.sim_optimizable">
+                    <button type="button" class="btn btn-sm"
+                            :disabled="recLoading"
+                            :class="selectedCandidate && selectedCandidate.cand_key === c.cand_key && selectedRecipeMode === 'sim' ? 'btn-success' : 'btn-primary'"
+                            @click.stop="generateRecipeForCandidate(c, true)">
+                      {{ recLoading && selectedCandidate && selectedCandidate.cand_key === c.cand_key && selectedRecipeMode === 'sim' ? '仿真寻优中...' : '基于仿真生成配方' }}
+                    </button>
+                    <button type="button" class="btn btn-sm"
+                            :disabled="recLoading"
+                            :class="selectedCandidate && selectedCandidate.cand_key === c.cand_key && selectedRecipeMode === 'direct' ? 'btn-success' : 'btn-outline'"
+                            @click.stop="generateRecipeForCandidate(c, false)">
+                      直接生成配方
+                    </button>
+                  </template>
+                  <button v-else type="button" class="btn btn-sm"
+                          :class="selectedCandidate && selectedCandidate.cand_key === c.cand_key && selectedRecipeMode === 'direct' ? 'btn-success' : 'btn-primary'"
                           @click.stop="generateRecipeForCandidate(c, false)">
                     直接生成配方
                   </button>
-                </template>
-                <button v-else type="button" class="btn btn-sm"
-                        :class="selectedCandidate && selectedCandidate.cand_key === c.cand_key && selectedRecipeMode === 'direct' ? 'btn-success' : 'btn-primary'"
-                        @click.stop="generateRecipeForCandidate(c, false)">
-                  直接生成配方
-                </button>
+                </div>
               </div>
             </div>
           </div>
