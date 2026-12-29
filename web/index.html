@@ -1723,12 +1723,7 @@
           </div>
 
           <div class="bl-section">
-            <h4>2. 宿主机环境与预检脚本</h4>
-            <div v-if="hasHostRequirements(detailPractice.host_requirements)" class="grid-2" style="gap:10px; margin-bottom:12px;">
-              <div class="bl-ro-field"><div class="bl-ro-label">HDK / NPU 驱动与固件版本</div><div class="bl-ro-val mono">{{ detailPractice.host_requirements.npu_driver_hdk || '—' }}</div></div>
-              <div class="bl-ro-field"><div class="bl-ro-label">归档路径</div><div class="bl-ro-val mono" style="word-break:break-all;">{{ detailPractice.host_requirements.npu_driver_hdk_uri || '—' }}</div></div>
-            </div>
-            <div class="bl-ro-label" style="font-weight:600; margin-bottom:6px;">环境预检脚本</div>
+            <h4>2. 宿主机环境预检脚本</h4>
             <div v-if="!detailPreflightDeliverables.length" class="muted" style="font-size:12px;">暂无环境预检脚本</div>
             <div v-for="d in detailPreflightDeliverables" :key="d.id" style="margin-bottom:10px;">
               <div class="code-wrap">
@@ -3067,38 +3062,19 @@
             </details>
           </div>
 
-          <!-- Card 2: 宿主机环境与预检脚本 -->
+          <!-- Card 2: 宿主机环境预检脚本 -->
           <div class="bl-section">
-            <h4>2. 宿主机环境与预检脚本</h4>
-            <div class="deliv-layer-external" style="margin-bottom:12px;">
-              <div class="deliv-layer-head">
-                <div class="deliv-layer-title">宿主机基础软件包（Ascend HDK · NPU 驱动与固件）</div>
-              </div>
-              <div class="grid-2" style="gap:10px;">
-                <div class="form-group" style="margin-bottom:0;">
-                  <label>HDK / NPU 驱动与固件版本</label>
-                  <input class="form-control mono" v-model="newBlForm.practice.host_requirements.npu_driver_hdk" placeholder="如 HDK 25.2.RC1 (Driver 25.2.RC1 / Firmware 7.7.0.1)" />
-                </div>
-                <div class="form-group" style="margin-bottom:0;">
-                  <label>归档路径</label>
-                  <input class="form-control mono" v-model="newBlForm.practice.host_requirements.npu_driver_hdk_uri" placeholder="如 obs://ascend-releases/hdk/25.2.RC1/Ascend-hdk-950-driver_firmware.tar.gz" />
-                </div>
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:12px; margin-bottom:10px; flex-wrap:wrap;">
+              <h4 style="margin:0;">2. 宿主机环境预检脚本</h4>
+              <div class="deliv-toolbar-actions">
+                <button type="button" class="btn btn-xs btn-outline" @click="triggerLocalFileImport('preflight_script')">上传脚本文件</button>
+                <button type="button" class="btn btn-xs btn-outline" @click="fillPracticeTemplate('preflight_script')">填充标准模板</button>
               </div>
             </div>
-
-            <div class="deliv-layer-hosted">
-              <div class="deliv-layer-head">
-                <div class="deliv-layer-title">环境预检脚本</div>
-                <div class="deliv-toolbar-actions">
-                  <button type="button" class="btn btn-xs btn-outline" @click="triggerLocalFileImport('preflight_script')">上传脚本文件</button>
-                  <button type="button" class="btn btn-xs btn-outline" @click="fillPracticeTemplate('preflight_script')">填充标准模板</button>
-                </div>
-              </div>
-              <div v-if="isNewBlMultiNode" style="margin-bottom:8px; padding:6px 10px; border-radius:6px; background:#eff6ff; border:1px solid #bfdbfe; color:#1e40af; font-size:11.5px;">
-                多节点集群建议在预检脚本中包含 SSH 免密连通、节点间网卡 MTU 一致性及时间同步检查（点击「填充标准模板」可自动生成）。
-              </div>
-              <textarea class="form-control mono deliv-code-area" style="min-height:130px !important;" v-model="newBlForm.practice.preflight_script" placeholder="检查 npu-smi info、Host OS/内核、DDR 与 ulimit -l 锁页内存、网卡 MTU、权重盘/独立 NVMe 等宿主机环境约束"></textarea>
+            <div v-if="isNewBlMultiNode" style="margin-bottom:8px; padding:6px 10px; border-radius:6px; background:#eff6ff; border:1px solid #bfdbfe; color:#1e40af; font-size:11.5px;">
+              多节点集群建议在预检脚本中包含 SSH 免密连通、节点间网卡 MTU 一致性及时间同步检查（点击「填充标准模板」可自动生成）。
             </div>
+            <textarea class="form-control mono deliv-code-area" style="min-height:130px !important;" v-model="newBlForm.practice.preflight_script" placeholder="检查 MIN_HDK_VERSION（npu-smi info）、Host OS/内核、DDR 与 ulimit -l 锁页内存、网卡 MTU、权重盘/独立 NVMe 等宿主机环境约束"></textarea>
           </div>
 
           <!-- Card 3: 验收测试脚本与部署手册 -->
@@ -3352,6 +3328,6 @@
 <script src="/assets/model-registry-store.js?v=20261229-01"></script>
 <script src="/assets/model-registry.js?v=20261229-06"></script>
 <script src="/assets/hardware-registry.js?v=20261229-07"></script>
-<script src="/assets/app.js?v=20261229-22"></script>
+<script src="/assets/app.js?v=20261229-23"></script>
 </body>
 </html>
