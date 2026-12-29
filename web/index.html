@@ -63,13 +63,7 @@
         <!-- Zone 1: Clean Scenario Input Card -->
         <div class="card">
           <div class="card-header" style="margin-bottom:12px;">
-            <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
-              <h2 class="card-title">🎯 目标场景配置</h2>
-              <span v-if="msmodelingStatus" class="sim-conn-badge" :class="msmodelingStatus.msmodeling_available ? (msmodelingStatus.msmodeling_mode === 'http' ? 'is-http' : 'is-cli') : 'is-offline'"
-                    :title="msmodelingStatusTooltip">
-                {{ msmodelingStatusLabel }}
-              </span>
-            </div>
+            <h2 class="card-title">🎯 目标场景配置</h2>
             <button class="btn btn-primary" :disabled="recLoading" @click="runRecommend">
               {{ recLoading ? '寻优中...' : '🔍 开始寻优' }}
             </button>
@@ -141,7 +135,7 @@
           </div>
 
           <div v-if="showRecAdvanced" class="rec-advanced-box">
-            <div class="grid-3" style="align-items:end; gap:14px;">
+            <div class="grid-2" style="align-items:end; gap:14px;">
               <div class="form-group">
                 <label>推理框架偏好</label>
                 <select class="form-control" v-model="recForm.engine_name">
@@ -149,16 +143,6 @@
                   <option value="vLLM">vLLM</option>
                   <option value="MindIE">MindIE</option>
                   <option value="SGLang">SGLang</option>
-                </select>
-              </div>
-              <div class="form-group">
-                <label>仿真寻优模式</label>
-                <select class="form-control" v-model="recForm.sim_mode">
-                  <option value="">自动（跟随基线部署形态）</option>
-                  <option value="aggregation">PD 混部寻优</option>
-                  <option value="pd_ratio">PD 分离配比寻优</option>
-                  <option value="disagg_prefill">Prefill 单阶段寻优</option>
-                  <option value="disagg_decode">Decode 单阶段寻优</option>
                 </select>
               </div>
               <div class="form-group">
@@ -174,14 +158,6 @@
               <label style="display:inline-flex; align-items:center; gap:7px; margin:0; cursor:pointer; font-weight:600; color:#334155; font-size:12.5px;">
                 <input type="checkbox" v-model="recForm.general_only" />
                 <span>仅匹配通用基线</span>
-              </label>
-              <label style="display:inline-flex; align-items:center; gap:7px; margin:0; cursor:pointer; font-weight:600; color:#334155; font-size:12.5px;">
-                <input type="checkbox" v-model="recForm.enable_decode_kv_offload" />
-                <span>启用 Decode KV Cache Offload</span>
-              </label>
-              <label style="display:inline-flex; align-items:center; gap:7px; margin:0; cursor:pointer; font-weight:600; color:#334155; font-size:12.5px;">
-                <input type="checkbox" v-model="recForm.compile_enabled" />
-                <span>启用图编译加速 (--compile)</span>
               </label>
             </div>
           </div>
