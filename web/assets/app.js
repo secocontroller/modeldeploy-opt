@@ -200,6 +200,9 @@ const app = createApp({
           prefill_custom_weight_label: '',
           decode_custom_weight_label: '',
           colocated_custom_weight_label: '',
+          prefill_custom_quant: '',
+          decode_custom_quant: '',
+          colocated_custom_quant: '',
           prefill_image: '', decode_image: '', proxy_image: '', colocated_image: '', memcache_image: '',
           prefill_weight_uri: '', decode_weight_uri: '', colocated_weight_uri: '',
           prefill_docker_args: 'docker run -itd --net=host --shm-size={{SHM_SIZE}} -v /usr/local/Ascend/driver:/usr/local/Ascend/driver -v {{WEIGHT_DIR}}:/models {{IMAGE_URI}} bash',
@@ -2436,11 +2439,48 @@ const app = createApp({
     },
     syncPDSameArtifacts() {
       const p = this.newBlForm && this.newBlForm.practice;
-      if (!p || !this.isNewBlPDDisagg || !p.pd_same_artifacts) return;
-      p.decode_image = p.prefill_image || '';
-      p.decode_weight_mode = p.prefill_weight_mode || 'registry';
-      p.decode_weight_uri = p.prefill_weight_uri || '';
-      p.decode_custom_weight_label = p.prefill_custom_weight_label || '';
+      if (!p) return;
+      if (this.isNewBlPDDisagg && p.pd_same_artifacts) {
+        p.decode_image = p.prefill_image || '';
+        p.decode_weight_mode = p.prefill_weight_mode || 'registry';
+        p.decode_weight_uri = p.prefill_weight_uri || '';
+        p.decode_custom_weight_label = p.prefill_custom_weight_label || '';
+        p.decode_custom_quant = p.prefill_custom_quant || '';
+      }
+      this.syncQuantizationFromWeights();
+    },
+    syncQuantizationFromWeights() {
+      const p = this.newBlForm && this.newBlForm.practice;
+      if (!p) return;
+      const resolveRoleQuant = (role) => {
+        const mode = p[role + '_weight_mode'] || 'registry';
+        const uri = p[role + '_weight_uri'] || '';
+        if (mode === 'custom') {
+          return String(p[role + '_custom_quant'] || '').trim();
+        }
+        const art = this.findArtifactByUri(uri);
+        if (art && art.quantization) {
+          return String(art.quantization).trim();
+        }
+        return String(p[role + '_custom_quant'] || '').trim();
+      };
+      if (this.isNewBlPDDisagg) {
+        if (p.pd_same_artifacts) {
+          const q = resolveRoleQuant('prefill');
+          if (q) this.newBlForm.quantization = q;
+        } else {
+          const pQ = resolveRoleQuant('prefill');
+          const dQ = resolveRoleQuant('decode');
+          if (pQ && dQ) {
+            this.newBlForm.quantization = pQ === dQ ? pQ : `P:${pQ} / D:${dQ}`;
+          } else if (pQ || dQ) {
+            this.newBlForm.quantization = pQ || dQ;
+          }
+        }
+      } else {
+        const cQ = resolveRoleQuant('colocated');
+        if (cQ) this.newBlForm.quantization = cQ;
+      }
     },
     parseScriptIntoRoleSpec(role, silent = false) {
       const raw = String(this.newBlForm.practice[role + '_node_config'] || '');
@@ -2563,6 +2603,9 @@ const app = createApp({
           prefill_custom_weight_label: '',
           decode_custom_weight_label: '',
           colocated_custom_weight_label: '',
+          prefill_custom_quant: '',
+          decode_custom_quant: '',
+          colocated_custom_quant: '',
           prefill_image: '', decode_image: '', proxy_image: '', colocated_image: '', memcache_image: '',
           prefill_weight_uri: '', decode_weight_uri: '', colocated_weight_uri: '',
           prefill_docker_args: 'docker run -itd --net=host --shm-size={{SHM_SIZE}} -v /usr/local/Ascend/driver:/usr/local/Ascend/driver -v {{WEIGHT_DIR}}:/models {{IMAGE_URI}} bash',
@@ -3346,6 +3389,7 @@ const app = createApp({
         this.newBlForm.tpot_avg_ms = +(this.newBlForm.tpot_p90_ms * 0.85).toFixed(1);
         this.newBlForm.throughput_per_npu_tps = +(this.newBlForm.total_throughput_tps / Math.max(1, this.newBlForm.total_npus)).toFixed(1);
         this.syncPDSameArtifacts();
+        this.syncQuantizationFromWeights();
         const practice = this.newBlForm.practice || {};
         const activeRoles = this.isNewBlPDDisagg ? ['prefill', 'decode'] : ['colocated'];
         activeRoles.forEach(r => {
