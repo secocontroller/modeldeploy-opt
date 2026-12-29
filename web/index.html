@@ -2558,37 +2558,7 @@
                       <button type="button" class="btn btn-xs btn-outline" @click="fillPracticeTemplate('prefill_node_config')">生成推荐脚本</button>
                     </div>
                   </div>
-                  <textarea class="form-control mono deliv-code-area" v-model="newBlForm.practice.prefill_node_config" placeholder="粘贴或编辑可运行的启动脚本，保存时自动提取关键参数生成 recipe.yaml"></textarea>
-                  <details style="margin-top:10px;">
-                    <summary style="cursor:pointer; font-size:12px; color:#475569;">▸ 高级：容器配置（SHM / 网络 / 挂载 / docker run）与角色环境变量</summary>
-                    <div style="margin-top:10px;">
-                      <div class="grid-3" style="gap:10px;">
-                        <div class="form-group" style="margin-bottom:0;">
-                          <label>共享内存 (SHM)</label>
-                          <input class="form-control mono" v-model="roleSpec('prefill').shm_size" placeholder="${SHM_SIZE}" />
-                        </div>
-                        <div class="form-group" style="margin-bottom:0;">
-                          <label>网络模式</label>
-                          <select class="form-control" v-model="roleSpec('prefill').net_mode">
-                            <option value="host">host</option>
-                            <option value="bridge">bridge</option>
-                          </select>
-                        </div>
-                        <div class="form-group" style="margin-bottom:0;">
-                          <label>附加挂载 (Mounts)</label>
-                          <textarea class="form-control mono" rows="2" v-model="roleSpec('prefill').mounts_text" placeholder="/usr/local/Ascend/driver:/usr/local/Ascend/driver"></textarea>
-                        </div>
-                      </div>
-                      <div class="form-group" style="margin-top:10px; margin-bottom:0;">
-                        <label>角色专属环境变量 (role.env)</label>
-                        <textarea class="form-control mono" rows="2" v-model="roleSpec('prefill').role_env_text" placeholder="VLLM_USE_FASTOKENS=1"></textarea>
-                      </div>
-                      <div class="form-group" style="margin-top:10px; margin-bottom:0;">
-                        <label>自定义 docker run 覆盖</label>
-                        <textarea class="form-control mono" rows="3" v-model="newBlForm.practice.prefill_docker_args" placeholder="docker run -itd --net=host --shm-size={{SHM_SIZE}} -v /usr/local/Ascend/driver:/usr/local/Ascend/driver -v {{WEIGHT_DIR}}:/models {{IMAGE_URI}} bash"></textarea>
-                      </div>
-                    </div>
-                  </details>
+                  <textarea class="form-control mono deliv-code-area" v-model="newBlForm.practice.prefill_node_config" placeholder="粘贴或编辑可运行的启动脚本（角色专属环境变量可直接 export 写在脚本顶部，保存时自动提取生成 recipe.yaml）"></textarea>
                 </div>
               </div>
 
@@ -2612,37 +2582,7 @@
                       <button type="button" class="btn btn-xs btn-outline" @click="fillPracticeTemplate('decode_node_config')">生成推荐脚本</button>
                     </div>
                   </div>
-                  <textarea class="form-control mono deliv-code-area" v-model="newBlForm.practice.decode_node_config" placeholder="粘贴或编辑可运行的启动脚本，保存时自动提取关键参数生成 recipe.yaml"></textarea>
-                  <details style="margin-top:10px;">
-                    <summary style="cursor:pointer; font-size:12px; color:#475569;">▸ 高级：容器配置（SHM / 网络 / 挂载 / docker run）与角色环境变量</summary>
-                    <div style="margin-top:10px;">
-                      <div class="grid-3" style="gap:10px;">
-                        <div class="form-group" style="margin-bottom:0;">
-                          <label>共享内存 (SHM)</label>
-                          <input class="form-control mono" v-model="roleSpec('decode').shm_size" placeholder="${SHM_SIZE}" />
-                        </div>
-                        <div class="form-group" style="margin-bottom:0;">
-                          <label>网络模式</label>
-                          <select class="form-control" v-model="roleSpec('decode').net_mode">
-                            <option value="host">host</option>
-                            <option value="bridge">bridge</option>
-                          </select>
-                        </div>
-                        <div class="form-group" style="margin-bottom:0;">
-                          <label>附加挂载 (Mounts)</label>
-                          <textarea class="form-control mono" rows="2" v-model="roleSpec('decode').mounts_text" placeholder="/usr/local/Ascend/driver:/usr/local/Ascend/driver"></textarea>
-                        </div>
-                      </div>
-                      <div class="form-group" style="margin-top:10px; margin-bottom:0;">
-                        <label>角色专属环境变量 (role.env)</label>
-                        <textarea class="form-control mono" rows="2" v-model="roleSpec('decode').role_env_text" placeholder="HCCL_BUFFSIZE=1600"></textarea>
-                      </div>
-                      <div class="form-group" style="margin-top:10px; margin-bottom:0;">
-                        <label>自定义 docker run 覆盖</label>
-                        <textarea class="form-control mono" rows="3" v-model="newBlForm.practice.decode_docker_args" placeholder="docker run -itd --net=host --shm-size={{SHM_SIZE}} -v /usr/local/Ascend/driver:/usr/local/Ascend/driver -v {{WEIGHT_DIR}}:/models {{IMAGE_URI}} bash"></textarea>
-                      </div>
-                    </div>
-                  </details>
+                  <textarea class="form-control mono deliv-code-area" v-model="newBlForm.practice.decode_node_config" placeholder="粘贴或编辑可运行的启动脚本（角色专属环境变量可直接 export 写在脚本顶部，保存时自动提取生成 recipe.yaml）"></textarea>
                 </div>
               </div>
 
@@ -2666,10 +2606,6 @@
                       </div>
                     </div>
                     <textarea class="form-control mono deliv-code-area" v-model="newBlForm.practice.proxy_node_config" placeholder="粘贴 Proxy 启动脚本（支持 ${PROXY_HOST_IP}、${PREFILL_HOST_IP}、${DECODE_HOST_IP} 变量）"></textarea>
-                    <details style="margin-top:10px;">
-                      <summary style="cursor:pointer; font-size:12px; color:#475569;">▸ 高级：自定义 docker run 覆盖</summary>
-                      <textarea class="form-control mono" style="margin-top:8px;" rows="3" v-model="newBlForm.practice.proxy_docker_args" placeholder="docker run -itd --net=host {{IMAGE_URI}} bash"></textarea>
-                    </details>
                   </div>
                 </template>
                 <div v-else style="padding:10px 12px; border-radius:6px; background:#fffbeb; border:1px solid #fde68a; color:#92400e; font-size:12px;">
@@ -2688,10 +2624,6 @@
                     </div>
                   </div>
                   <textarea class="form-control mono deliv-code-area" v-model="newBlForm.practice.memcache_node_config" placeholder="填写 KV 池化服务启动脚本（支持 ${PREFILL_HOST_IP}、${NIC_NAME} 等变量）"></textarea>
-                  <details style="margin-top:10px;">
-                    <summary style="cursor:pointer; font-size:12px; color:#475569;">▸ 高级：自定义 docker run 覆盖</summary>
-                    <textarea class="form-control mono" style="margin-top:8px;" rows="3" v-model="newBlForm.practice.memcache_docker_args" placeholder="docker run -itd --net=host --shm-size={{SHM_SIZE}} -v /usr/local/Ascend/driver:/usr/local/Ascend/driver {{IMAGE_URI}} bash"></textarea>
-                  </details>
                 </div>
               </div>
 
@@ -2715,43 +2647,13 @@
                       <button type="button" class="btn btn-xs btn-outline" @click="fillPracticeTemplate('colocated_node_config')">生成推荐脚本</button>
                     </div>
                   </div>
-                  <textarea class="form-control mono deliv-code-area" v-model="newBlForm.practice.colocated_node_config" placeholder="粘贴或编辑可运行的启动脚本，保存时自动提取关键参数生成 recipe.yaml"></textarea>
-                  <details style="margin-top:10px;">
-                    <summary style="cursor:pointer; font-size:12px; color:#475569;">▸ 高级：容器配置（SHM / 网络 / 挂载 / docker run）与角色环境变量</summary>
-                    <div style="margin-top:10px;">
-                      <div class="grid-3" style="gap:10px;">
-                        <div class="form-group" style="margin-bottom:0;">
-                          <label>共享内存 (SHM)</label>
-                          <input class="form-control mono" v-model="roleSpec('colocated').shm_size" placeholder="${SHM_SIZE}" />
-                        </div>
-                        <div class="form-group" style="margin-bottom:0;">
-                          <label>网络模式</label>
-                          <select class="form-control" v-model="roleSpec('colocated').net_mode">
-                            <option value="host">host</option>
-                            <option value="bridge">bridge</option>
-                          </select>
-                        </div>
-                        <div class="form-group" style="margin-bottom:0;">
-                          <label>附加挂载 (Mounts)</label>
-                          <textarea class="form-control mono" rows="2" v-model="roleSpec('colocated').mounts_text" placeholder="/usr/local/Ascend/driver:/usr/local/Ascend/driver"></textarea>
-                        </div>
-                      </div>
-                      <div class="form-group" style="margin-top:10px; margin-bottom:0;">
-                        <label>角色专属环境变量 (role.env)</label>
-                        <textarea class="form-control mono" rows="2" v-model="roleSpec('colocated').role_env_text" placeholder="VLLM_USE_FASTOKENS=1"></textarea>
-                      </div>
-                      <div class="form-group" style="margin-top:10px; margin-bottom:0;">
-                        <label>自定义 docker run 覆盖</label>
-                        <textarea class="form-control mono" rows="3" v-model="newBlForm.practice.colocated_docker_args" placeholder="docker run -itd --net=host --shm-size={{SHM_SIZE}} -v /usr/local/Ascend/driver:/usr/local/Ascend/driver -v {{WEIGHT_DIR}}:/models {{IMAGE_URI}} bash"></textarea>
-                      </div>
-                    </div>
-                  </details>
+                  <textarea class="form-control mono deliv-code-area" v-model="newBlForm.practice.colocated_node_config" placeholder="粘贴或编辑可运行的启动脚本（角色专属环境变量可直接 export 写在脚本顶部，保存时自动提取生成 recipe.yaml）"></textarea>
                 </div>
               </div>
             </div>
           </div>
 
-          <div class="bl-section" style="margin-bottom:0;">
+          <div class="bl-section">
             <div style="display:flex; justify-content:space-between; align-items:center; gap:12px; margin-bottom:10px; flex-wrap:wrap;">
               <h4 style="margin:0;">集群全局环境变量（ENV / HCCL / KV 传输）</h4>
               <div class="deliv-toolbar-actions">
@@ -2760,6 +2662,46 @@
               </div>
             </div>
             <textarea class="form-control mono deliv-code-area" style="min-height:110px !important;" v-model="newBlForm.practice.deploy_config" placeholder="填写 export HCCL_SOCKET_IFNAME=... 等全局环境变量"></textarea>
+          </div>
+
+          <div class="bl-section" style="margin-bottom:0;">
+            <details>
+              <summary style="cursor:pointer; font-size:13px; font-weight:700; color:#1e293b; list-style:none;">▸ 容器运行配置 <span class="muted" style="font-weight:400; font-size:12px; margin-left:6px;">默认使用昇腾标准 docker run，特殊挂载或参数时展开修改</span></summary>
+              <div style="margin-top:12px;">
+                <template v-if="isNewBlPDDisagg">
+                  <div class="grid-2" style="gap:10px;">
+                    <div class="form-group" style="margin-bottom:0;">
+                      <label>Prefill 容器 docker run</label>
+                      <textarea class="form-control mono" rows="2" v-model="newBlForm.practice.prefill_docker_args" placeholder="docker run -itd --net=host --shm-size={{SHM_SIZE}} -v /usr/local/Ascend/driver:/usr/local/Ascend/driver -v {{WEIGHT_DIR}}:/models {{IMAGE_URI}} bash"></textarea>
+                    </div>
+                    <div class="form-group" style="margin-bottom:0;">
+                      <label>Decode 容器 docker run</label>
+                      <textarea class="form-control mono" rows="2" v-model="newBlForm.practice.decode_docker_args" placeholder="docker run -itd --net=host --shm-size={{SHM_SIZE}} -v /usr/local/Ascend/driver:/usr/local/Ascend/driver -v {{WEIGHT_DIR}}:/models {{IMAGE_URI}} bash"></textarea>
+                    </div>
+                  </div>
+                  <div v-if="newBlForm.practice.proxy_mode !== 'custom' || isNewBlMemcache" class="grid-2" style="gap:10px; margin-top:10px;">
+                    <div v-if="newBlForm.practice.proxy_mode !== 'custom'" class="form-group" style="margin-bottom:0;">
+                      <label>Proxy 容器 docker run</label>
+                      <textarea class="form-control mono" rows="2" v-model="newBlForm.practice.proxy_docker_args" placeholder="docker run -itd --net=host {{IMAGE_URI}} bash"></textarea>
+                    </div>
+                    <div v-if="isNewBlMemcache" class="form-group" style="margin-bottom:0;">
+                      <label>KV 池化容器 docker run</label>
+                      <textarea class="form-control mono" rows="2" v-model="newBlForm.practice.memcache_docker_args" placeholder="docker run -itd --net=host --shm-size={{SHM_SIZE}} -v /usr/local/Ascend/driver:/usr/local/Ascend/driver {{IMAGE_URI}} bash"></textarea>
+                    </div>
+                  </div>
+                </template>
+                <template v-else>
+                  <div class="form-group" style="margin-bottom:0;">
+                    <label>推理容器 docker run</label>
+                    <textarea class="form-control mono" rows="2" v-model="newBlForm.practice.colocated_docker_args" placeholder="docker run -itd --net=host --shm-size={{SHM_SIZE}} -v /usr/local/Ascend/driver:/usr/local/Ascend/driver -v {{WEIGHT_DIR}}:/models {{IMAGE_URI}} bash"></textarea>
+                  </div>
+                  <div v-if="isNewBlMemcache" class="form-group" style="margin-top:10px; margin-bottom:0;">
+                    <label>KV 池化容器 docker run</label>
+                    <textarea class="form-control mono" rows="2" v-model="newBlForm.practice.memcache_docker_args" placeholder="docker run -itd --net=host --shm-size={{SHM_SIZE}} -v /usr/local/Ascend/driver:/usr/local/Ascend/driver {{IMAGE_URI}} bash"></textarea>
+                  </div>
+                </template>
+              </div>
+            </details>
           </div>
         </div>
 
