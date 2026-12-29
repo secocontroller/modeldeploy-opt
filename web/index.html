@@ -2748,10 +2748,6 @@
                       <button type="button" class="cfg-view-seg-btn" :class="{ active: newBlForm.practice.deploy_env_view === 'script' }" @click="switchClusterEnvView('script')">脚本视图</button>
                     </div>
                     <button v-if="newBlForm.practice.deploy_env_view !== 'script'" type="button" class="btn btn-xs btn-outline" @click="fillClusterEnvPresets">填充常用项</button>
-                    <template v-else>
-                      <button type="button" class="btn btn-xs btn-outline" @click="triggerLocalFileImport('deploy_config')">导入本地文件</button>
-                      <button type="button" class="btn btn-xs btn-outline" @click="fillPracticeTemplate('deploy_config')">填充标准模板</button>
-                    </template>
                   </div>
                 </div>
                 <div v-if="newBlForm.practice.deploy_env_view !== 'script'">
