@@ -669,7 +669,6 @@ window.HardwareRegistryComponent = {
           </div>
         </div>
         <div style="display:flex; gap:6px;">
-          <button class="btn btn-sm btn-primary" @click="jumpRecommend(inspectCard)">🚀 用该设备寻优</button>
           <button class="btn btn-sm btn-outline" @click="openEditModal(inspectCard)">编辑</button>
           <button class="btn btn-sm btn-outline" @click="inspectCard = null">关闭</button>
         </div>
