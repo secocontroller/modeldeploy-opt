@@ -2735,52 +2735,13 @@
 
           <div class="bl-section" style="margin-bottom:0;">
             <details>
-              <summary style="cursor:pointer; font-size:13px; font-weight:700; color:#1e293b; list-style:none;">▸ 高级：集群公共环境变量与容器配置 <span class="muted" style="font-weight:400; font-size:12px; margin-left:6px;">默认使用昇腾标准配置，仅跨节点共用 ENV（写入 recipe.yaml 顶层 env）或自定义 docker run 时展开</span></summary>
+              <summary style="cursor:pointer; font-size:13px; font-weight:700; color:#1e293b; list-style:none;">▸ 高级：集群公共环境变量 <span class="muted" style="font-weight:400; font-size:12px; margin-left:6px;">跨角色共享的 ENV / HCCL / KV 传输变量（写入 recipe.yaml 顶层 env），按需展开</span></summary>
               <div style="margin-top:12px;">
-                <div style="display:flex; justify-content:space-between; align-items:center; gap:12px; margin-bottom:8px; flex-wrap:wrap;">
-                  <div style="font-size:12.5px; font-weight:700; color:#334155;">集群公共环境变量（ENV / HCCL / KV 传输）</div>
-                  <div class="deliv-toolbar-actions">
-                    <button type="button" class="btn btn-xs btn-outline" @click="triggerLocalFileImport('deploy_config')">导入本地文件</button>
-                    <button type="button" class="btn btn-xs btn-outline" @click="fillPracticeTemplate('deploy_config')">填充标准模板</button>
-                  </div>
+                <div style="display:flex; justify-content:flex-end; gap:6px; margin-bottom:8px;">
+                  <button type="button" class="btn btn-xs btn-outline" @click="triggerLocalFileImport('deploy_config')">导入本地文件</button>
+                  <button type="button" class="btn btn-xs btn-outline" @click="fillPracticeTemplate('deploy_config')">填充标准模板</button>
                 </div>
                 <textarea class="form-control mono deliv-code-area" style="min-height:100px !important;" v-model="newBlForm.practice.deploy_config" placeholder="填写 export HCCL_SOCKET_IFNAME=... 等跨角色共用环境变量"></textarea>
-
-                <div style="margin-top:14px; padding-top:12px; border-top:1px dashed #e2e8f0;">
-                  <div style="font-size:12.5px; font-weight:700; color:#334155; margin-bottom:8px;">容器运行配置（docker run 覆盖）</div>
-                  <template v-if="isNewBlPDDisagg">
-                    <div class="grid-2" style="gap:10px;">
-                      <div class="form-group" style="margin-bottom:0;">
-                        <label>Prefill 容器 docker run</label>
-                        <textarea class="form-control mono" rows="2" v-model="newBlForm.practice.prefill_docker_args" placeholder="docker run -itd --net=host --shm-size={{SHM_SIZE}} -v /usr/local/Ascend/driver:/usr/local/Ascend/driver -v {{WEIGHT_DIR}}:/models {{IMAGE_URI}} bash"></textarea>
-                      </div>
-                      <div class="form-group" style="margin-bottom:0;">
-                        <label>Decode 容器 docker run</label>
-                        <textarea class="form-control mono" rows="2" v-model="newBlForm.practice.decode_docker_args" placeholder="docker run -itd --net=host --shm-size={{SHM_SIZE}} -v /usr/local/Ascend/driver:/usr/local/Ascend/driver -v {{WEIGHT_DIR}}:/models {{IMAGE_URI}} bash"></textarea>
-                      </div>
-                    </div>
-                    <div v-if="newBlForm.practice.proxy_mode !== 'custom' || isNewBlMemcache" class="grid-2" style="gap:10px; margin-top:10px;">
-                      <div v-if="newBlForm.practice.proxy_mode !== 'custom'" class="form-group" style="margin-bottom:0;">
-                        <label>Proxy 容器 docker run</label>
-                        <textarea class="form-control mono" rows="2" v-model="newBlForm.practice.proxy_docker_args" placeholder="docker run -itd --net=host {{IMAGE_URI}} bash"></textarea>
-                      </div>
-                      <div v-if="isNewBlMemcache" class="form-group" style="margin-bottom:0;">
-                        <label>KV 池化容器 docker run</label>
-                        <textarea class="form-control mono" rows="2" v-model="newBlForm.practice.memcache_docker_args" placeholder="docker run -itd --net=host --shm-size={{SHM_SIZE}} -v /usr/local/Ascend/driver:/usr/local/Ascend/driver {{IMAGE_URI}} bash"></textarea>
-                      </div>
-                    </div>
-                  </template>
-                  <template v-else>
-                    <div class="form-group" style="margin-bottom:0;">
-                      <label>推理容器 docker run</label>
-                      <textarea class="form-control mono" rows="2" v-model="newBlForm.practice.colocated_docker_args" placeholder="docker run -itd --net=host --shm-size={{SHM_SIZE}} -v /usr/local/Ascend/driver:/usr/local/Ascend/driver -v {{WEIGHT_DIR}}:/models {{IMAGE_URI}} bash"></textarea>
-                    </div>
-                    <div v-if="isNewBlMemcache" class="form-group" style="margin-top:10px; margin-bottom:0;">
-                      <label>KV 池化容器 docker run</label>
-                      <textarea class="form-control mono" rows="2" v-model="newBlForm.practice.memcache_docker_args" placeholder="docker run -itd --net=host --shm-size={{SHM_SIZE}} -v /usr/local/Ascend/driver:/usr/local/Ascend/driver {{IMAGE_URI}} bash"></textarea>
-                    </div>
-                  </template>
-                </div>
               </div>
             </details>
           </div>
@@ -3009,6 +2970,44 @@
                 <input class="form-control mono" v-model="newBlForm.practice.memcache_image" placeholder="swr.../mooncake-memcache:tag" />
               </div>
             </template>
+
+            <details style="margin-top:12px; padding-top:10px; border-top:1px dashed #e2e8f0;">
+              <summary style="cursor:pointer; font-size:12.5px; font-weight:600; color:#334155; list-style:none;">▸ 高级：容器运行配置（docker run） <span class="muted" style="font-weight:400; font-size:11.5px; margin-left:6px;">默认使用昇腾标准容器模板，特殊挂载或参数时展开修改</span></summary>
+              <div style="margin-top:10px;">
+                <template v-if="isNewBlPDDisagg">
+                  <div class="grid-2" style="gap:10px;">
+                    <div class="form-group" style="margin-bottom:0;">
+                      <label>Prefill 容器 docker run</label>
+                      <textarea class="form-control mono" rows="2" v-model="newBlForm.practice.prefill_docker_args" placeholder="docker run -itd --net=host --shm-size={{SHM_SIZE}} -v /usr/local/Ascend/driver:/usr/local/Ascend/driver -v {{WEIGHT_DIR}}:/models {{IMAGE_URI}} bash"></textarea>
+                    </div>
+                    <div class="form-group" style="margin-bottom:0;">
+                      <label>Decode 容器 docker run</label>
+                      <textarea class="form-control mono" rows="2" v-model="newBlForm.practice.decode_docker_args" placeholder="docker run -itd --net=host --shm-size={{SHM_SIZE}} -v /usr/local/Ascend/driver:/usr/local/Ascend/driver -v {{WEIGHT_DIR}}:/models {{IMAGE_URI}} bash"></textarea>
+                    </div>
+                  </div>
+                  <div v-if="newBlForm.practice.proxy_mode !== 'custom' || isNewBlMemcache" class="grid-2" style="gap:10px; margin-top:10px;">
+                    <div v-if="newBlForm.practice.proxy_mode !== 'custom'" class="form-group" style="margin-bottom:0;">
+                      <label>Proxy 容器 docker run</label>
+                      <textarea class="form-control mono" rows="2" v-model="newBlForm.practice.proxy_docker_args" placeholder="docker run -itd --net=host {{IMAGE_URI}} bash"></textarea>
+                    </div>
+                    <div v-if="isNewBlMemcache" class="form-group" style="margin-bottom:0;">
+                      <label>KV 池化容器 docker run</label>
+                      <textarea class="form-control mono" rows="2" v-model="newBlForm.practice.memcache_docker_args" placeholder="docker run -itd --net=host --shm-size={{SHM_SIZE}} -v /usr/local/Ascend/driver:/usr/local/Ascend/driver {{IMAGE_URI}} bash"></textarea>
+                    </div>
+                  </div>
+                </template>
+                <template v-else>
+                  <div class="form-group" style="margin-bottom:0;">
+                    <label>推理容器 docker run</label>
+                    <textarea class="form-control mono" rows="2" v-model="newBlForm.practice.colocated_docker_args" placeholder="docker run -itd --net=host --shm-size={{SHM_SIZE}} -v /usr/local/Ascend/driver:/usr/local/Ascend/driver -v {{WEIGHT_DIR}}:/models {{IMAGE_URI}} bash"></textarea>
+                  </div>
+                  <div v-if="isNewBlMemcache" class="form-group" style="margin-top:10px; margin-bottom:0;">
+                    <label>KV 池化容器 docker run</label>
+                    <textarea class="form-control mono" rows="2" v-model="newBlForm.practice.memcache_docker_args" placeholder="docker run -itd --net=host --shm-size={{SHM_SIZE}} -v /usr/local/Ascend/driver:/usr/local/Ascend/driver {{IMAGE_URI}} bash"></textarea>
+                  </div>
+                </template>
+              </div>
+            </details>
           </div>
 
           <!-- Card 2: 宿主机环境与预检脚本 -->
