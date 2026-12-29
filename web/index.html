@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>AscendRecipe · 昇腾模型推理基线与配方寻优平台</title>
-  <link rel="stylesheet" href="/assets/styles.css?v=20261229-07" />
+  <link rel="stylesheet" href="/assets/styles.css?v=20261229-08" />
   <script src="/assets/vendor/vue.global.prod.js"></script>
 </head>
 <body>
@@ -1060,8 +1060,8 @@
                 </tr>
                 <tr v-for="b in sortedBaselines" :key="b.id">
                   <td>
-                    <a href="javascript:void(0)" class="mono" style="font-size:12px; color:#2563eb; font-weight:600;" @click="openBaselineDetail(b.id)">{{ b.code }}</a>
-                    <div v-if="b.parent_baseline_code" class="muted" style="font-size:11.5px; margin-top:2px;">
+                    <a href="javascript:void(0)" class="mr-link" @click="openBaselineDetail(b.id)">{{ b.code }}</a>
+                    <div v-if="b.parent_baseline_code" class="muted" style="font-size:12px; margin-top:2px;">
                       ↳ 派生自 <span class="mono">{{ b.parent_baseline_code }}</span>
                     </div>
                   </td>
@@ -1071,18 +1071,18 @@
                   </td>
                   <td>
                     <div><b>{{ b.card_name || b.chip_model }}</b></div>
-                    <div class="muted">{{ b.node_count }}节点 × {{ b.npus_per_node }}卡 = {{ b.total_npus }}卡</div>
+                    <div class="muted" style="font-size:12px;">{{ b.node_count }}节点 × {{ b.npus_per_node }}卡 = {{ b.total_npus }}卡</div>
                   </td>
-                  <td class="mono" style="font-size:12px;">
+                  <td style="font-size:12.5px;">
                     {{ formatBaselineWorkload(b) }}
-                    <div v-if="(!b.business_type || b.business_type === 'text_gen') && b.qps > 0" class="muted">QPS {{ b.qps }}</div>
+                    <div v-if="(!b.business_type || b.business_type === 'text_gen') && b.qps > 0" class="muted" style="font-size:12px;">QPS {{ b.qps }}</div>
                   </td>
-                  <td class="mono" style="font-size:12px; white-space:nowrap;">
+                  <td style="font-size:12.5px; white-space:nowrap;">
                     <template v-if="formatBaselineSLA(b).length">
                       <div v-for="(line, li) in formatBaselineSLA(b)" :key="b.id + '-sla-' + li">
                         {{ line.label }}:
                         <b :style="{color: line.fail ? '#dc2626' : '#059669'}">{{ line.achieved }}</b>
-                        <span v-if="line.target" class="muted"> / {{ line.target }}</span>
+                        <span v-if="line.target" class="muted" style="font-size:12px;"> / {{ line.target }}</span>
                       </div>
                     </template>
                     <span v-else class="muted">—</span>
@@ -1093,7 +1093,7 @@
                   <td>
                     <span class="badge" :class="b.publish_status==='published'?'badge-green':'badge-gray'">{{ publishStatusLabel(b.publish_status) }}</span>
                   </td>
-                  <td class="mono muted" style="font-size:12px; white-space:nowrap;">{{ formatDate(b.updated_at) }}</td>
+                  <td class="muted" style="font-size:12px; white-space:nowrap;">{{ formatDate(b.updated_at) }}</td>
                   <td>
                     <div style="display:flex; gap:5px; white-space:nowrap;">
                       <button class="btn btn-xs btn-primary" @click="openBaselineDetail(b.id)">查看</button>
@@ -3092,8 +3092,8 @@
   <div v-if="toastMsg" class="toast">{{ toastMsg }}</div>
 </div>
 <script src="/assets/model-registry-store.js?v=20261229-01"></script>
-<script src="/assets/model-registry.js?v=20261229-05"></script>
-<script src="/assets/hardware-registry.js?v=20261229-06"></script>
+<script src="/assets/model-registry.js?v=20261229-06"></script>
+<script src="/assets/hardware-registry.js?v=20261229-07"></script>
 <script src="/assets/app.js?v=20261229-08"></script>
 </body>
 </html>

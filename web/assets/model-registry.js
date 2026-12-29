@@ -1049,17 +1049,17 @@ window.ModelRegistryComponent = {
               <td>
                 <span v-for="a in (m.architectureType || [])" :key="a" class="badge badge-blue" style="margin:1px 3px 1px 0;">{{ a }}</span>
               </td>
-              <td class="mono"><b>{{ m.parameterCount || '-' }}</b></td>
-              <td class="mono"><b>{{ getArtifactsByModel(m.id).length }}</b></td>
+              <td style="font-size:13px;"><b>{{ m.parameterCount || '-' }}</b></td>
+              <td style="font-size:13px;"><b>{{ getArtifactsByModel(m.id).length }}</b></td>
               <td>
                 <div>
                   <span class="badge" :class="m.simulationSupported ? 'badge-green' : 'badge-gray'">
                     {{ m.simulationSupported ? '已支持' : '不支持' }}
                   </span>
                 </div>
-                <div class="muted mono" style="font-size:11.5px; margin-top:2px;">关联基线 {{ getBaselineCountByModel(m) }} 条</div>
+                <div class="muted" style="font-size:12px; margin-top:2px;">关联基线 {{ getBaselineCountByModel(m) }} 条</div>
               </td>
-              <td class="mono muted" style="font-size:12px;">{{ formatDate(m.updatedAt) }}</td>
+              <td class="muted" style="font-size:12px; white-space:nowrap;">{{ formatDate(m.updatedAt) }}</td>
               <td>
                 <div style="display:flex; gap:5px; white-space:nowrap;">
                   <button class="btn btn-xs btn-primary" @click="openModelDetail(m.id)">查看</button>
@@ -1493,20 +1493,20 @@ window.ModelRegistryComponent = {
             <tbody>
               <tr v-for="b in currentModelBaselines" :key="b.id">
                 <td>
-                  <a href="javascript:void(0)" class="mr-link mono" style="font-size:12px;" title="点击查看基线详情" @click="$emit('open-baseline', b.id)">{{ b.code }}</a>
-                  <div style="font-size:12px; font-weight:600; margin-top:2px;">
-                    <a href="javascript:void(0)" class="mr-link" style="color:#0f172a;" title="点击查看基线详情" @click="$emit('open-baseline', b.id)">{{ b.title }}</a>
+                  <a href="javascript:void(0)" class="mr-link" title="点击查看基线详情" @click="$emit('open-baseline', b.id)">{{ b.code }}</a>
+                  <div style="font-size:12px; font-weight:500; margin-top:2px;">
+                    <a href="javascript:void(0)" class="mr-link" style="color:var(--text-main); font-weight:500;" title="点击查看基线详情" @click="$emit('open-baseline', b.id)">{{ b.title }}</a>
                   </div>
                 </td>
-                <td style="font-size:12px;">
+                <td style="font-size:12.5px;">
                   <div><b>{{ b.card_name || b.chip_model }}</b></div>
-                  <div class="muted">{{ b.node_count }}节点 × {{ b.npus_per_node }}卡 = {{ b.total_npus }}卡</div>
+                  <div class="muted" style="font-size:12px;">{{ b.node_count }}节点 × {{ b.npus_per_node }}卡 = {{ b.total_npus }}卡</div>
                 </td>
-                <td style="font-size:12px;">
+                <td style="font-size:12.5px;">
                   <div>{{ b.deploy_mode }}</div>
-                  <div class="muted mono">{{ b.quantization || '—' }}</div>
+                  <div class="muted" style="font-size:12px;">{{ b.quantization || '—' }}</div>
                 </td>
-                <td class="mono" style="font-size:11.5px;">
+                <td style="font-size:12.5px;">
                   <template v-if="b.ttft_p90_ms > 0 || b.tpot_p90_ms > 0">
                     TTFT {{ b.ttft_p90_ms || '—' }}ms<br/>TPOT {{ b.tpot_p90_ms || '—' }}ms
                   </template>
