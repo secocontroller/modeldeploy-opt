@@ -881,8 +881,7 @@
                   <th>模型</th>
                   <th>设备与规模</th>
                   <th>负载 (In/Out/C)</th>
-                  <th>SLA要求</th>
-                  <th>达成的SLA</th>
+                  <th>SLA（达成 / 要求）</th>
                   <th>成熟度</th>
                   <th>发布状态</th>
                   <th>更新时间</th>
@@ -891,7 +890,7 @@
               </thead>
               <tbody>
                 <tr v-if="sortedBaselines.length === 0">
-                  <td colspan="10" style="text-align:center; padding:28px;" class="muted">暂无匹配的场景基线</td>
+                  <td colspan="9" style="text-align:center; padding:28px;" class="muted">暂无匹配的场景基线</td>
                 </tr>
                 <tr v-for="b in sortedBaselines" :key="b.id">
                   <td>
@@ -911,17 +910,20 @@
                     {{ b.input_len_avg }} / {{ b.output_len_avg }}<br/>
                     <span class="muted">C={{ b.concurrency }}</span>
                   </td>
-                  <td class="mono" style="font-size:12px;">
-                    <template v-if="b.target_ttft_ms > 0 || b.target_tpot_ms > 0">
-                      <div v-if="b.target_ttft_ms > 0">TTFT ≤ <b>{{ b.target_ttft_ms }}ms</b></div>
-                      <div v-if="b.target_tpot_ms > 0">TPOT ≤ <b>{{ b.target_tpot_ms }}ms</b></div>
-                    </template>
-                    <span v-else class="muted">—</span>
-                  </td>
-                  <td class="mono" style="font-size:12px;">
-                    <template v-if="b.ttft_p90_ms > 0 || b.tpot_p90_ms > 0">
-                      <div v-if="b.ttft_p90_ms > 0">TTFT: <b>{{ b.ttft_p90_ms }}ms</b></div>
-                      <div v-if="b.tpot_p90_ms > 0">TPOT: <b>{{ b.tpot_p90_ms }}ms</b></div>
+                  <td class="mono" style="font-size:12px; white-space:nowrap;">
+                    <template v-if="b.ttft_p90_ms > 0 || b.target_ttft_ms > 0 || b.tpot_p90_ms > 0 || b.target_tpot_ms > 0">
+                      <div v-if="b.ttft_p90_ms > 0 || b.target_ttft_ms > 0">
+                        TTFT:
+                        <b v-if="b.ttft_p90_ms > 0" :style="{color: (b.target_ttft_ms > 0 && b.ttft_p90_ms > b.target_ttft_ms) ? '#dc2626' : '#059669'}">{{ b.ttft_p90_ms }}ms</b>
+                        <span v-else class="muted">—</span>
+                        <span v-if="b.target_ttft_ms > 0" class="muted"> / ≤ {{ b.target_ttft_ms }}ms</span>
+                      </div>
+                      <div v-if="b.tpot_p90_ms > 0 || b.target_tpot_ms > 0">
+                        TPOT:
+                        <b v-if="b.tpot_p90_ms > 0" :style="{color: (b.target_tpot_ms > 0 && b.tpot_p90_ms > b.target_tpot_ms) ? '#dc2626' : '#059669'}">{{ b.tpot_p90_ms }}ms</b>
+                        <span v-else class="muted">—</span>
+                        <span v-if="b.target_tpot_ms > 0" class="muted"> / ≤ {{ b.target_tpot_ms }}ms</span>
+                      </div>
                     </template>
                     <span v-else class="muted">—</span>
                   </td>
@@ -936,6 +938,7 @@
                     <div style="display:flex; gap:4px; white-space:nowrap;">
                       <button class="btn btn-xs btn-primary" @click="openBaselineDetail(b.id)">查看</button>
                       <button class="btn btn-xs btn-outline" @click="openEditBaselineModal(b.id)">编辑</button>
+                      <a class="btn btn-xs btn-success" :href="'/api/v1/baselines/' + b.id + '/bundle'" style="text-decoration:none;">导出部署包</a>
                       <button class="btn btn-xs btn-danger" @click="deleteBaseline(b)">删除</button>
                     </div>
                   </td>
@@ -1568,9 +1571,7 @@
         <div style="display:flex; gap:8px; flex-wrap:wrap;">
           <button v-if="detailStep > 1" type="button" class="btn btn-outline" @click="detailStep--">← 上一步</button>
           <button v-if="detailStep < 3" type="button" class="btn btn-primary" @click="detailStep++">下一步 →</button>
-          <a class="btn btn-success" :href="'/api/v1/baselines/' + detailBaseline.id + '/bundle'">📦 导出部署包 (.tar.gz)</a>
           <button type="button" class="btn btn-outline" @click="openEditBaselineModal(detailBaseline.id); detailBaseline=null;">✏️ 编辑</button>
-          <button type="button" class="btn btn-outline" @click="detailBaseline = null">关闭</button>
         </div>
       </div>
     </div>
