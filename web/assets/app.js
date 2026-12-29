@@ -2565,6 +2565,78 @@ const app = createApp({
       if (!k) return null;
       return this.getEngineConfigCatalog().find(x => x.key === k) || null;
     },
+    onNewBlEngineChange() {
+      const eng = String((this.newBlForm && this.newBlForm.engine_name) || 'vLLM').toLowerCase();
+      const targetEngine = eng.includes('sglang') ? 'sglang' : (eng.includes('mindie') ? 'mindie' : 'vllm');
+      const mapToSGLang = {
+        '--tensor-parallel-size': { key: '--tp-size', kind: 'arg' },
+        '-tp': { key: '--tp-size', kind: 'arg' },
+        'MINDIE_TP_SIZE': { key: '--tp-size', kind: 'arg' },
+        '--data-parallel-size': { key: '--dp-size', kind: 'arg' },
+        '-dp': { key: '--dp-size', kind: 'arg' },
+        'MINDIE_DP_SIZE': { key: '--dp-size', kind: 'arg' },
+        '--pipeline-parallel-size': { key: '--pp-size', kind: 'arg' },
+        '-pp': { key: '--pp-size', kind: 'arg' },
+        '--max-model-len': { key: '--context-length', kind: 'arg' },
+        'MINDIE_MAX_SEQ_LEN': { key: '--context-length', kind: 'arg' },
+        '--max-num-seqs': { key: '--max-running-requests', kind: 'arg' },
+        'MINDIE_MAX_BATCH_SIZE': { key: '--max-running-requests', kind: 'arg' },
+        '--gpu-memory-utilization': { key: '--mem-fraction-static', kind: 'arg' },
+        '--enable-prefix-caching': { key: '--enable-radix-cache', kind: 'arg', is_flag: true }
+      };
+      const mapToVLLM = {
+        '--tp-size': { key: '--tensor-parallel-size', kind: 'arg' },
+        'MINDIE_TP_SIZE': { key: '--tensor-parallel-size', kind: 'arg' },
+        '--dp-size': { key: '--data-parallel-size', kind: 'arg' },
+        'MINDIE_DP_SIZE': { key: '--data-parallel-size', kind: 'arg' },
+        '--pp-size': { key: '--pipeline-parallel-size', kind: 'arg' },
+        '--context-length': { key: '--max-model-len', kind: 'arg' },
+        'MINDIE_MAX_SEQ_LEN': { key: '--max-model-len', kind: 'arg' },
+        '--max-running-requests': { key: '--max-num-seqs', kind: 'arg' },
+        'MINDIE_MAX_BATCH_SIZE': { key: '--max-num-seqs', kind: 'arg' },
+        '--mem-fraction-static': { key: '--gpu-memory-utilization', kind: 'arg' },
+        '--enable-radix-cache': { key: '--enable-prefix-caching', kind: 'arg', is_flag: true }
+      };
+      const mapToMindIE = {
+        '--tensor-parallel-size': { key: 'MINDIE_TP_SIZE', kind: 'env' },
+        '--tp-size': { key: 'MINDIE_TP_SIZE', kind: 'env' },
+        '-tp': { key: 'MINDIE_TP_SIZE', kind: 'env' },
+        '--data-parallel-size': { key: 'MINDIE_DP_SIZE', kind: 'env' },
+        '--dp-size': { key: 'MINDIE_DP_SIZE', kind: 'env' },
+        '-dp': { key: 'MINDIE_DP_SIZE', kind: 'env' },
+        '--max-model-len': { key: 'MINDIE_MAX_SEQ_LEN', kind: 'env' },
+        '--context-length': { key: 'MINDIE_MAX_SEQ_LEN', kind: 'env' },
+        '--max-num-seqs': { key: 'MINDIE_MAX_BATCH_SIZE', kind: 'env' },
+        '--max-running-requests': { key: 'MINDIE_MAX_BATCH_SIZE', kind: 'env' }
+      };
+      const keyMap = targetEngine === 'sglang' ? mapToSGLang : (targetEngine === 'mindie' ? mapToMindIE : mapToVLLM);
+      ['prefill', 'decode', 'colocated'].forEach(r => {
+        const rs = this.roleSpec(r);
+        const raw = String((this.newBlForm.practice && this.newBlForm.practice[r + '_node_config']) || '').trim();
+        if (rs.view_mode === 'script' && raw) {
+          this.scriptToConfigItems(r);
+        }
+        rs.launch_cmd = '';
+        if (Array.isArray(rs.config_items) && rs.config_items.length) {
+          rs.config_items.forEach(it => {
+            if (!it) return;
+            const k = String(it.key || '').trim();
+            const mapped = keyMap[k];
+            if (mapped) {
+              it.key = mapped.key;
+              it.kind = mapped.kind;
+              if (mapped.is_flag !== undefined) {
+                it.is_flag = !!mapped.is_flag;
+                if (it.is_flag) it.value = '';
+              }
+            }
+          });
+        }
+        if ((Array.isArray(rs.config_items) && rs.config_items.length) || raw) {
+          this.configItemsToScript(r);
+        }
+      });
+    },
     switchRoleConfigView(role, targetMode) {
       const rs = this.roleSpec(role);
       if (rs.view_mode === targetMode) return;
@@ -2763,7 +2835,8 @@ const app = createApp({
         if (!s) return '""';
         if (/^[A-Za-z0-9._:/=-]+$/.test(s)) return s;
         if (s.includes('{') || s.includes('"') || s.includes('$')) {
-          if (s.includes('$') && !s.includes('{')) return `"${s}"`;
+          const st = s.trim();
+          if (s.includes('$') && !st.startsWith('{') && !st.startsWith('[')) return `"${s}"`;
           return `'${s.replace(/'/g, "'\\''")}'`;
         }
         if (/\s/.test(s)) return `"${s}"`;
@@ -2777,6 +2850,14 @@ const app = createApp({
       }
       lines.push('');
       let cmd = String(rs.launch_cmd || '').trim();
+      const cmdLower = cmd.toLowerCase();
+      if (cmd && (
+        (eng.includes('sglang') && (cmdLower.startsWith('vllm serve') || cmdLower.startsWith('mindieservice_daemon'))) ||
+        (eng.includes('mindie') && (cmdLower.startsWith('vllm serve') || cmdLower.includes('sglang.launch_server'))) ||
+        (!eng.includes('sglang') && !eng.includes('mindie') && (cmdLower.includes('sglang.launch_server') || cmdLower.startsWith('mindieservice_daemon')))
+      )) {
+        cmd = '';
+      }
       const argKeySet = new Set(argItems.map(it => String(it.key).trim()));
       const autoFlags = [];
       if (!cmd) {
@@ -2785,14 +2866,14 @@ const app = createApp({
           if (!argKeySet.has('--model-path')) autoFlags.push('--model-path "${WEIGHT_DIR}"');
           if (!argKeySet.has('--served-model-name')) autoFlags.push(`--served-model-name "${served}"`);
           if (!argKeySet.has('--host')) autoFlags.push('--host 0.0.0.0');
-          if (!argKeySet.has('--port')) autoFlags.push('--port ${SERVICE_PORT}');
+          if (!argKeySet.has('--port')) autoFlags.push('--port "${SERVICE_PORT}"');
         } else if (eng.includes('mindie')) {
           cmd = 'mindieservice_daemon';
         } else {
           cmd = 'vllm serve "${WEIGHT_DIR}"';
           if (!argKeySet.has('--served-model-name')) autoFlags.push(`--served-model-name "${served}"`);
           if (!argKeySet.has('--host')) autoFlags.push('--host 0.0.0.0');
-          if (!argKeySet.has('--port')) autoFlags.push('--port ${SERVICE_PORT}');
+          if (!argKeySet.has('--port')) autoFlags.push('--port "${SERVICE_PORT}"');
         }
       }
       const renderedArgs = [
@@ -3236,7 +3317,14 @@ const app = createApp({
               '# TODO: 在此补充压测命令（如 vllm bench serve / aisbench）'
             ].join('\n')
       };
+      if (field === 'prefill_node_config' || field === 'decode_node_config' || field === 'colocated_node_config') {
+        const r = field.replace('_node_config', '');
+        this.roleSpec(r).launch_cmd = '';
+      }
       this.newBlForm.practice[field] = templates[field] || '';
+      if (field === 'prefill_node_config' || field === 'decode_node_config' || field === 'colocated_node_config') {
+        this.scriptToConfigItems(field.replace('_node_config', ''));
+      }
       this.showToast('已填充标准模板，可按需修改或导入本地文件');
     },
     triggerLocalFileImport(field) {

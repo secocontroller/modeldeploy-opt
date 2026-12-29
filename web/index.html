@@ -2495,7 +2495,7 @@
             <div class="grid-2">
               <div class="form-group">
                 <label>推理框架 <span class="req">*</span></label>
-                <select class="form-control" v-model="newBlForm.engine_name">
+                <select class="form-control" v-model="newBlForm.engine_name" @change="onNewBlEngineChange">
                   <option value="vLLM">vLLM</option>
                   <option value="MindIE">MindIE</option>
                   <option value="SGLang">SGLang</option>
@@ -3309,6 +3309,6 @@
 <script src="/assets/model-registry-store.js?v=20261229-01"></script>
 <script src="/assets/model-registry.js?v=20261229-06"></script>
 <script src="/assets/hardware-registry.js?v=20261229-07"></script>
-<script src="/assets/app.js?v=20261229-14"></script>
+<script src="/assets/app.js?v=20261229-15"></script>
 </body>
 </html>
