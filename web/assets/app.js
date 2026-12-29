@@ -187,6 +187,7 @@ const app = createApp({
         image_uri: '', owner_fde: '', summary: '',
         sla_req_custom: [], sla_res_custom: [],
         practice: {
+          pd_same_artifacts: true,
           proxy_mode: 'bundled',
           proxy_orchestration_api: '',
           proxy_interface_doc_url: '',
@@ -347,33 +348,29 @@ const app = createApp({
       const hasText = (v) => !!(v && String(v).trim());
       if (this.isNewBlPDDisagg) {
         const proxyFilled = p.proxy_mode === 'custom'
-          ? (hasText(p.proxy_orchestration_api) || hasText(p.proxy_interface_doc_url) || (Array.isArray(p.proxy_interface_docs) && p.proxy_interface_docs.length > 0))
-          : (hasText(p.proxy_image) || hasText(p.proxy_node_config));
+          ? true
+          : (hasText(p.proxy_node_config) || hasText(p.proxy_docker_args));
         const roleFilled = (r) => {
           const rs = (p.role_specs && p.role_specs[r]) || {};
-          return hasText(p[r + '_image']) || hasText(p[r + '_weight_uri']) || hasText(p[r + '_node_config']) || (rs.start_mode === 'structured' && hasText(rs.engine_args_text));
+          return hasText(p[r + '_node_config']) || (rs.start_mode === 'structured' && hasText(rs.engine_args_text));
         };
         const tabs = [
-          { key: 'prefill', label: 'Prefill (P)', sub: '镜像 / 权重 / 启动', filled: roleFilled('prefill') },
-          { key: 'decode', label: 'Decode (D)', sub: '镜像 / 权重 / 启动', filled: roleFilled('decode') },
-          { key: 'proxy', label: 'Proxy', sub: p.proxy_mode === 'custom' ? '客户自定义接口' : '镜像 / 路由配置', filled: proxyFilled }
+          { key: 'prefill', label: 'Prefill (P)', filled: roleFilled('prefill') },
+          { key: 'decode', label: 'Decode (D)', filled: roleFilled('decode') },
+          { key: 'proxy', label: 'Proxy', filled: proxyFilled }
         ];
         if (this.isNewBlMemcache) {
-          tabs.push({ key: 'kv_pool', label: 'KV池化 (Memcache)', sub: '池化镜像 / 启动', filled: hasText(p.memcache_image) || hasText(p.memcache_node_config) });
+          tabs.push({ key: 'kv_pool', label: 'KV池化 (Memcache)', filled: hasText(p.memcache_node_config) });
         }
-        tabs.push({ key: 'host_env', label: '宿主机与集群配置', sub: 'NPU 宿主机 / ENV / 约束', filled: this.hasHostRequirements(p.host_requirements) || hasText(p.deploy_config) || hasText(p.preflight_script) });
-        tabs.push({ key: 'verify_docs', label: '验收测试与手册', sub: '测试附件 / 手册 / 脚本', filled: hasText(p.manual_doc_url) || (Array.isArray(p.verify_attachments) && p.verify_attachments.length > 0) || (Array.isArray(p.manual_attachments) && p.manual_attachments.length > 0) });
         return tabs;
       }
       const rsCol = (p.role_specs && p.role_specs.colocated) || {};
       const colocatedTabs = [
-        { key: 'colocated', label: '推理服务节点', sub: '镜像 / 权重 / 启动', filled: hasText(p.colocated_image) || hasText(p.colocated_weight_uri) || hasText(p.colocated_node_config) || (rsCol.start_mode === 'structured' && hasText(rsCol.engine_args_text)) }
+        { key: 'colocated', label: '推理服务节点', filled: hasText(p.colocated_node_config) || (rsCol.start_mode === 'structured' && hasText(rsCol.engine_args_text)) }
       ];
       if (this.isNewBlMemcache) {
-        colocatedTabs.push({ key: 'kv_pool', label: 'KV池化 (Memcache)', sub: '池化镜像 / 启动', filled: hasText(p.memcache_image) || hasText(p.memcache_node_config) });
+        colocatedTabs.push({ key: 'kv_pool', label: 'KV池化 (Memcache)', filled: hasText(p.memcache_node_config) });
       }
-      colocatedTabs.push({ key: 'host_env', label: '宿主机与集群配置', sub: 'NPU 宿主机 / ENV / 约束', filled: this.hasHostRequirements(p.host_requirements) || hasText(p.deploy_config) || hasText(p.preflight_script) });
-      colocatedTabs.push({ key: 'verify_docs', label: '验收测试与手册', sub: '测试附件 / 手册 / 脚本', filled: hasText(p.manual_doc_url) || (Array.isArray(p.verify_attachments) && p.verify_attachments.length > 0) || (Array.isArray(p.manual_attachments) && p.manual_attachments.length > 0) });
       return colocatedTabs;
     },
     newBlManifestItems() {
@@ -526,6 +523,8 @@ const app = createApp({
       const list = (this.detailBaseline && this.detailBaseline.deliverables) || [];
       list.forEach(d => {
         if (!d) return;
+        const fnLower = String(d.filename || '').toLowerCase();
+        if (fnLower.endsWith('_image.txt') || fnLower.endsWith('_weight.txt')) return;
         const k = `${d.category || ''} ${d.filename || ''} ${d.title || ''}`.toLowerCase();
         if (k.includes('prefill') && !k.includes('verify') && !k.includes('smoke')) {
           g.prefill.push(d);
@@ -547,31 +546,49 @@ const app = createApp({
       });
       return g;
     },
+    detailPreflightDeliverables() {
+      const g = this.detailDeliverablesByRole;
+      return (g.global_config || []).filter(d => {
+        const k = `${d.filename || ''} ${d.title || ''}`.toLowerCase();
+        return k.includes('preflight') || k.includes('预检');
+      });
+    },
+    detailClusterEnvDeliverables() {
+      const g = this.detailDeliverablesByRole;
+      return (g.global_config || []).filter(d => {
+        const k = `${d.filename || ''} ${d.title || ''}`.toLowerCase();
+        return !k.includes('preflight') && !k.includes('预检');
+      });
+    },
+    detailIsPDSameArtifacts() {
+      if (!this.isDetailPDDisagg) return false;
+      const pImg = (this.detailPDArtifacts && this.detailPDArtifacts.prefill_image) || this.detailPractice.prefill_image || this.detailBaseline.image_uri || '';
+      const dImg = (this.detailPDArtifacts && this.detailPDArtifacts.decode_image) || this.detailPractice.decode_image || this.detailBaseline.image_uri || '';
+      const pW = (this.detailPDArtifacts && this.detailPDArtifacts.prefill_weight_uri) || this.detailPractice.prefill_weight_uri || this.detailBaseline.weight_uri || '';
+      const dW = (this.detailPDArtifacts && this.detailPDArtifacts.decode_weight_uri) || this.detailPractice.decode_weight_uri || this.detailBaseline.weight_uri || '';
+      return pImg === dImg && pW === dW;
+    },
     detailRoleTabs() {
       if (!this.detailBaseline) return [];
       const g = this.detailDeliverablesByRole;
       const p = this.detailPractice;
       if (this.isDetailPDDisagg) {
         const tabs = [
-          { key: 'prefill', label: 'Prefill (P)', filled: !!(p.prefill_image || p.prefill_weight_uri || g.prefill.length) },
-          { key: 'decode', label: 'Decode (D)', filled: !!(p.decode_image || p.decode_weight_uri || g.decode.length) },
-          { key: 'proxy', label: 'Proxy', filled: p.proxy_mode === 'custom' ? !!(p.proxy_orchestration_api || p.proxy_interface_doc_url || (p.proxy_interface_docs || []).length) : !!(p.proxy_image || g.proxy.length) }
+          { key: 'prefill', label: 'Prefill (P)', filled: !!(p.prefill_docker_args || g.prefill.length) },
+          { key: 'decode', label: 'Decode (D)', filled: !!(p.decode_docker_args || g.decode.length) },
+          { key: 'proxy', label: 'Proxy', filled: p.proxy_mode === 'custom' ? true : !!(p.proxy_docker_args || g.proxy.length) }
         ];
         if (this.isDetailMemcache) {
-          tabs.push({ key: 'kv_pool', label: 'KV池化 (Memcache)', filled: g.kv_pool.length > 0 });
+          tabs.push({ key: 'kv_pool', label: 'KV池化 (Memcache)', filled: !!(p.kv_pool_docker_args || g.kv_pool.length > 0) });
         }
-        tabs.push({ key: 'host_env', label: '宿主机与集群配置', filled: !!(this.hasHostRequirements(p.host_requirements) || p.risk_notes || g.global_config.length) });
-        tabs.push({ key: 'verify_docs', label: '验收测试与手册', filled: !!(p.manual_doc_url || (p.verify_attachments || []).length || (p.manual_attachments || []).length || g.global_verify.length) });
         return tabs;
       }
       const detailColocatedTabs = [
-        { key: 'colocated', label: '合并服务', filled: !!(this.detailBaseline.image_uri || this.detailBaseline.weight_uri || g.colocated.length) }
+        { key: 'colocated', label: '推理服务节点', filled: !!(p.colocated_docker_args || g.colocated.length) }
       ];
       if (this.isDetailMemcache) {
-        detailColocatedTabs.push({ key: 'kv_pool', label: 'KV池化 (Memcache)', filled: g.kv_pool.length > 0 });
+        detailColocatedTabs.push({ key: 'kv_pool', label: 'KV池化 (Memcache)', filled: !!(p.kv_pool_docker_args || g.kv_pool.length > 0) });
       }
-      detailColocatedTabs.push({ key: 'host_env', label: '宿主机与集群配置', filled: !!(this.hasHostRequirements(p.host_requirements) || p.risk_notes || g.global_config.length) });
-      detailColocatedTabs.push({ key: 'verify_docs', label: '验收测试与手册', filled: !!(p.manual_doc_url || (p.verify_attachments || []).length || (p.manual_attachments || []).length || g.global_verify.length) });
       return detailColocatedTabs;
     },
     selectedBaselineModelArtifacts() {
@@ -2058,6 +2075,17 @@ const app = createApp({
           }
         }
       };
+      const pSaved = profile.practice || {};
+      const inferredSame = (!pSaved.prefill_image && !pSaved.decode_image) || (pSaved.prefill_image === pSaved.decode_image && pSaved.prefill_weight_uri === pSaved.decode_weight_uri);
+      this.newBlForm.practice.pd_same_artifacts = pSaved.pd_same_artifacts !== undefined ? !!pSaved.pd_same_artifacts : inferredSame;
+      ['prefill', 'decode', 'colocated'].forEach(r => {
+        if (!String(this.newBlForm.practice[r + '_node_config'] || '').trim()) {
+          const rs = this.roleSpec(r);
+          if (rs && (rs.engine_args_text || rs.max_model_len || rs.max_num_seqs)) {
+            this.newBlForm.practice[r + '_node_config'] = this.renderRoleStartupScriptPreview(r);
+          }
+        }
+      });
       ['prefill_docker_args', 'decode_docker_args', 'proxy_docker_args', 'memcache_docker_args', 'colocated_docker_args'].forEach(k => {
         const val = String(this.newBlForm.practice[k] || '').trim();
         if (val && !/^docker\s+run\b/i.test(val)) {
@@ -2406,10 +2434,18 @@ const app = createApp({
       }
       return lines.join('\n');
     },
-    parseScriptIntoRoleSpec(role) {
+    syncPDSameArtifacts() {
+      const p = this.newBlForm && this.newBlForm.practice;
+      if (!p || !this.isNewBlPDDisagg || !p.pd_same_artifacts) return;
+      p.decode_image = p.prefill_image || '';
+      p.decode_weight_mode = p.prefill_weight_mode || 'registry';
+      p.decode_weight_uri = p.prefill_weight_uri || '';
+      p.decode_custom_weight_label = p.prefill_custom_weight_label || '';
+    },
+    parseScriptIntoRoleSpec(role, silent = false) {
       const raw = String(this.newBlForm.practice[role + '_node_config'] || '');
       if (!raw.trim()) {
-        this.showToast('脚本内容为空，请先粘贴启动脚本');
+        if (!silent) this.showToast('脚本内容为空，请先粘贴启动脚本');
         return;
       }
       const rs = this.roleSpec(role);
@@ -2467,8 +2503,10 @@ const app = createApp({
       });
       if (envLines.length) rs.role_env_text = envLines.join('\n');
       if (argLines.length) rs.engine_args_text = argLines.join('\n');
-      rs.start_mode = 'structured';
-      this.showToast('已解析脚本至结构化配置（并行参数沿用第 2 步）');
+      if (!silent) {
+        rs.start_mode = 'structured';
+        this.showToast('已解析脚本至结构化配置（并行参数沿用第 2 步）');
+      }
     },
     emptyNewBlForm() {
       return {
@@ -2512,6 +2550,7 @@ const app = createApp({
         image_uri: '', owner_fde: '', summary: '',
         sla_req_custom: [], sla_res_custom: [],
         practice: {
+          pd_same_artifacts: true,
           proxy_mode: 'bundled',
           proxy_orchestration_api: '',
           proxy_interface_doc_url: '',
@@ -2659,67 +2698,44 @@ const app = createApp({
       const cur = this.newBlForm.practice[field] || '';
       if (cur.trim() && !confirm('当前输入框已有内容，确认用昇腾标准模板覆盖吗？')) return;
       const templates = {
-        prefill_node_config: [
-          '# Prefill 节点启动配置（支持一键渲染变量）',
-          'role: prefill',
-          'host_ip: {{PREFILL_HOST_IP}}',
-          'nic: {{NIC_NAME}}',
-          'weight_dir: {{WEIGHT_DIR}}',
-          'device_ids: "0,1,2,3,4,5,6,7"',
-          'port: 8100',
-          'extra_args:',
-          '  - --tensor-parallel-size 8',
-          '  - --enforce-eager'
-        ].join('\n'),
-        decode_node_config: [
-          '# Decode 节点启动配置（支持一键渲染变量）',
-          'role: decode',
-          'host_ip: {{DECODE_HOST_IP}}',
-          'nic: {{NIC_NAME}}',
-          'weight_dir: {{WEIGHT_DIR}}',
-          'device_ids: "0,1,2,3,4,5,6,7"',
-          'port: 8200',
-          'extra_args:',
-          '  - --tensor-parallel-size 8',
-          '  - --max-num-seqs 64'
-        ].join('\n'),
+        prefill_node_config: this.renderRoleStartupScriptPreview('prefill'),
+        decode_node_config: this.renderRoleStartupScriptPreview('decode'),
+        colocated_node_config: this.renderRoleStartupScriptPreview('colocated'),
         proxy_node_config: [
-          '# Proxy 路由节点配置（支持一键渲染变量）',
-          'role: proxy',
-          'listen: "{{PROXY_HOST_IP}}:8000"',
-          'prefill_endpoints:',
-          '  - "http://{{PREFILL_HOST_IP}}:8100"',
-          'decode_endpoints:',
-          '  - "http://{{DECODE_HOST_IP}}:8200"',
-          'routing_policy: round_robin'
+          '#!/usr/bin/env bash',
+          'set -euo pipefail',
+          '# Proxy 路由节点启动脚本（IP 与端口从 config/cluster.env 读取）',
+          'PROXY_HOST="${PROXY_HOST_IP:-0.0.0.0}"',
+          'PROXY_PORT="${PROXY_PORT:-8000}"',
+          'PREFILL_URL="http://${PREFILL_HOST_IP:-127.0.0.1}:${PREFILL_PORT:-8100}"',
+          'DECODE_URL="http://${DECODE_HOST_IP:-127.0.0.1}:${DECODE_PORT:-8200}"',
+          '',
+          'python3 -m vllm_ascend.proxy \\',
+          '  --host "${PROXY_HOST}" \\',
+          '  --port "${PROXY_PORT}" \\',
+          '  --prefiller-hosts "${PREFILL_URL}" \\',
+          '  --decoder-hosts "${DECODE_URL}"'
         ].join('\n'),
         memcache_node_config: [
-          '# KV Pool (Memcache / Mooncake) 服务配置',
-          'role: kv_pool',
-          'bind_ip: {{PREFILL_HOST_IP}}',
-          'nic: {{NIC_NAME}}',
-          'port: 50051',
-          'pool_size_gb: 512',
-          'protocol: rdma'
-        ].join('\n'),
-        colocated_node_config: [
-          '# 混布节点启动配置（支持一键渲染变量）',
-          'role: colocated',
-          'host_ip: {{PREFILL_HOST_IP}}',
-          'nic: {{NIC_NAME}}',
-          'weight_dir: {{WEIGHT_DIR}}',
-          'device_ids: "0,1,2,3,4,5,6,7"',
-          'port: 8000',
-          'extra_args:',
-          '  - --tensor-parallel-size 8'
+          '#!/usr/bin/env bash',
+          'set -euo pipefail',
+          '# KV Pool (Memcache / Mooncake) 服务启动脚本',
+          'BIND_IP="${META_SERVICE_IP:-${PREFILL_HOST_IP:-0.0.0.0}}"',
+          'NIC="${NIC_NAME:-eth0}"',
+          'PORT="${KV_POOL_PORT:-50051}"',
+          '',
+          'mooncake_master \\',
+          '  --host "${BIND_IP}" \\',
+          '  --port "${PORT}" \\',
+          '  --device_name "${NIC}"'
         ].join('\n'),
         deploy_config: [
-          '# 全局部署与环境变量配置',
-          'HCCL_IF_IP: {{PREFILL_HOST_IP}}',
-          'HCCL_SOCKET_IFNAME: {{NIC_NAME}}',
-          'GLOO_SOCKET_IFNAME: {{NIC_NAME}}',
-          'KV_TRANSFER_PROTOCOL: mooncake_direct',
-          'ENABLE_PREFIX_CACHING: true'
+          '# 集群全局环境变量（将被 source 后注入各服务容器）',
+          'export HCCL_IF_IP="${PREFILL_HOST_IP}"',
+          'export HCCL_SOCKET_IFNAME="${NIC_NAME}"',
+          'export GLOO_SOCKET_IFNAME="${NIC_NAME}"',
+          'export HCCL_BUFFSIZE=1600',
+          'export PYTORCH_NPU_ALLOC_CONF="expandable_segments:True"'
         ].join('\n'),
         preflight_script: [
           '#!/usr/bin/env bash',
@@ -3329,7 +3345,15 @@ const app = createApp({
         this.newBlForm.ttft_avg_ms = +(this.newBlForm.ttft_p90_ms * 0.8).toFixed(1);
         this.newBlForm.tpot_avg_ms = +(this.newBlForm.tpot_p90_ms * 0.85).toFixed(1);
         this.newBlForm.throughput_per_npu_tps = +(this.newBlForm.total_throughput_tps / Math.max(1, this.newBlForm.total_npus)).toFixed(1);
+        this.syncPDSameArtifacts();
         const practice = this.newBlForm.practice || {};
+        const activeRoles = this.isNewBlPDDisagg ? ['prefill', 'decode'] : ['colocated'];
+        activeRoles.forEach(r => {
+          if (String(practice[r + '_node_config'] || '').trim()) {
+            this.parseScriptIntoRoleSpec(r, true);
+            this.roleSpec(r).start_mode = 'script';
+          }
+        });
         this.newBlForm.image_uri = this.isNewBlPDDisagg
           ? (practice.prefill_image || practice.decode_image || '')
           : (practice.colocated_image || '');
