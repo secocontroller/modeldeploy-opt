@@ -781,14 +781,17 @@ func (h *Handler) handleDownloadBaselineBundle(w http.ResponseWriter, r *http.Re
 		return
 	}
 	req := model.RecommendRequest{
-		ChipModel:    b.ChipModel,
-		NodeCount:    b.NodeCount,
-		TotalNPUs:    b.TotalNPUs,
-		InputLen:     b.InputLenAvg,
-		OutputLen:    b.OutputLenAvg,
-		Concurrency:  b.Concurrency,
-		TargetTTFTMS: b.TTFTP90MS,
-		TargetTPOTMS: b.TPOTP90MS,
+		ChipModel:       b.ChipModel,
+		NodeCount:       b.NodeCount,
+		TotalNPUs:       b.TotalNPUs,
+		BusinessType:    b.BusinessType,
+		WorkloadProfile: b.WorkloadProfile,
+		SLATargets:      b.SLATargets,
+		InputLen:        b.InputLenAvg,
+		OutputLen:       b.OutputLenAvg,
+		Concurrency:     b.Concurrency,
+		TargetTTFTMS:    b.TTFTP90MS,
+		TargetTPOTMS:    b.TPOTP90MS,
 	}
 	cards, _ := h.repo.ListHardwareProfiles()
 	cand := model.MatchCandidate{Baseline: *b, TotalScore: 100, MatchGrade: "Exact", SLAFeasibility: "LIKELY_PASS"}

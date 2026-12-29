@@ -721,8 +721,41 @@
             </div>
           </div>
 
-          <!-- Deployment Scripts & Deliverables (aligned with Baseline Step 3 role tabs) -->
+          <!-- Deployment Scripts & Deliverables (aligned with Baseline Step 2/3 & recipe.yaml dual view) -->
           <div style="margin-top:12px;">
+            <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; margin-bottom:10px;">
+              <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                <span v-if="isActiveRecipePDDisagg && activeRecipe.proxy_mode === 'custom'" class="badge badge-amber">外部 Proxy</span>
+                <span v-if="activeRecipe.inter_node_network" class="badge badge-gray mono">{{ activeRecipe.inter_node_network }}</span>
+                <span v-if="activeRecipe.kv_transfer_backend" class="badge badge-gray mono">{{ activeRecipe.kv_transfer_backend }}</span>
+                <span v-if="activeRecipe.multi_node_launcher" class="badge badge-gray">{{ multiNodeLauncherLabel(activeRecipe.multi_node_launcher) }}</span>
+                <span v-if="activeRecipe.weight_distribution" class="badge badge-gray">{{ weightDistributionLabel(activeRecipe.weight_distribution) }}</span>
+              </div>
+              <div class="cfg-view-seg">
+                <button type="button" class="cfg-view-seg-btn" :class="{ active: recipeDetailView !== 'yaml' }" @click="recipeDetailView = 'items'">配置项视图</button>
+                <button type="button" class="cfg-view-seg-btn" :class="{ active: recipeDetailView === 'yaml' }" @click="recipeDetailView = 'yaml'">recipe.yaml 视图</button>
+              </div>
+            </div>
+
+            <div v-if="recipeDetailView === 'yaml'" class="deliv-panel">
+              <div class="deliv-layer-hosted">
+                <div class="deliv-layer-head">
+                  <div>
+                    <div class="deliv-layer-title">recipe.yaml <span class="muted" style="font-weight:400; font-size:11.5px;">（ascendrecipe.io/v2 · 与导出部署包内 recipe.yaml 完全一致）</span></div>
+                  </div>
+                  <div class="deliv-toolbar-actions">
+                    <button type="button" class="btn btn-xs btn-primary" @click="copyText(activeRecipe.recipe_yaml || '')">📋 复制 recipe.yaml</button>
+                    <button type="button" class="btn btn-xs btn-outline" @click="downloadRecipeYAML">⬇️ 下载 recipe.yaml</button>
+                  </div>
+                </div>
+                <div v-if="!activeRecipe.recipe_yaml" class="muted" style="font-size:12px;">暂无 recipe.yaml 内容</div>
+                <div v-else class="code-wrap">
+                  <pre class="code-pre" style="max-height:540px; overflow:auto;">{{ activeRecipe.recipe_yaml }}</pre>
+                </div>
+              </div>
+            </div>
+
+            <template v-else>
             <div class="deliv-role-tabs">
               <button v-for="t in activeRecipeRoleTabs" :key="t.key" type="button"
                       class="deliv-role-tab" :class="{active: recipeRoleTab === t.key}"
@@ -919,15 +952,6 @@
                     <li v-for="(rw, ri) in activeRecipe.risk_warnings" :key="ri">{{ rw }}</li>
                   </ul>
                 </div>
-                <div v-if="hasHostRequirements(activeRecipe.host_requirements)" class="deliv-layer-external" style="margin-bottom:12px;">
-                  <div class="deliv-layer-head">
-                    <div class="deliv-layer-title">宿主机基础软件包（Ascend HDK · NPU 驱动与固件）</div>
-                  </div>
-                  <div class="grid-2" style="font-size:12.5px; gap:10px;">
-                    <div><span class="muted">HDK / NPU 驱动与固件版本</span><div class="mono" style="margin-top:2px;">{{ activeRecipe.host_requirements.npu_driver_hdk || '—' }}</div></div>
-                    <div><span class="muted">归档路径</span><div class="mono" style="margin-top:2px; word-break:break-all;">{{ activeRecipe.host_requirements.npu_driver_hdk_uri || '—' }}</div></div>
-                  </div>
-                </div>
                 <div class="deliv-layer-hosted">
                   <div class="deliv-layer-head">
                     <div class="deliv-layer-title">全局部署配置（环境变量 / 网络 / 预检补丁）</div>
@@ -965,7 +989,11 @@
                   <div class="deliv-layer-head">
                     <div class="deliv-layer-title">验收/测试脚本附件</div>
                   </div>
-                  <div v-if="!(activeRecipe.verify_attachments || []).length" class="muted" style="font-size:12px;">暂无测试附件</div>
+                  <div v-if="activeRecipe.verify_script_url" style="font-size:12.5px; margin-bottom:8px;">
+                    <span class="muted">外部脚本链接：</span>
+                    <a :href="activeRecipe.verify_script_url" target="_blank" class="mono" style="color:#2563eb; word-break:break-all;">{{ activeRecipe.verify_script_url }}</a>
+                  </div>
+                  <div v-if="!(activeRecipe.verify_attachments || []).length && !activeRecipe.verify_script_url" class="muted" style="font-size:12px;">暂无测试附件</div>
                   <div v-for="(att, ai) in (activeRecipe.verify_attachments || [])" :key="'rv-'+ai" style="display:flex; justify-content:space-between; align-items:center; padding:6px 10px; border:1px solid #e2e8f0; border-radius:6px; margin-bottom:6px; font-size:12px;">
                     <span>
                       <span class="badge badge-blue" style="margin-right:6px;">{{ att.category || '测试脚本' }}</span>
@@ -992,6 +1020,7 @@
                 </div>
               </div>
             </div>
+            </template>
           </div>
           </div>
         </div>
@@ -3328,6 +3357,6 @@
 <script src="/assets/model-registry-store.js?v=20261229-01"></script>
 <script src="/assets/model-registry.js?v=20261229-06"></script>
 <script src="/assets/hardware-registry.js?v=20261229-07"></script>
-<script src="/assets/app.js?v=20261229-23"></script>
+<script src="/assets/app.js?v=20261229-24"></script>
 </body>
 </html>

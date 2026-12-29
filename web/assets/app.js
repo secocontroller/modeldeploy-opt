@@ -23,6 +23,7 @@ const app = createApp({
       showClusterParams: false,
       recipeViewTab: 'scripts',
       recipeWorkbenchTab: 'deploy',
+      recipeDetailView: 'items',
       recipeRoleTab: 'prefill',
       recProgress: { visible: false, running: false, hasError: false, steps: [] },
       msmodelingStatus: null,
@@ -722,20 +723,22 @@ const app = createApp({
         const pd = this.activeRecipe.pd_artifacts || {};
         const tabs = [
           { key: 'prefill', label: 'Prefill (P)', filled: !!(pd.prefill_image || pd.prefill_weight_uri || g.prefill.length) },
-          { key: 'decode', label: 'Decode (D)', filled: !!(pd.decode_image || pd.decode_weight_uri || g.decode.length) },
-          { key: 'proxy', label: 'Proxy', filled: pd.proxy_mode === 'custom' ? !!(pd.proxy_orchestration_api || pd.proxy_interface_doc_url || (pd.proxy_interface_docs || []).length) : !!(pd.proxy_image || g.proxy.length) }
+          { key: 'decode', label: 'Decode (D)', filled: !!(pd.decode_image || pd.decode_weight_uri || g.decode.length) }
         ];
+        if (this.activeRecipe.proxy_mode !== 'custom' && pd.proxy_mode !== 'custom') {
+          tabs.push({ key: 'proxy', label: 'Proxy', filled: !!(pd.proxy_image || g.proxy.length) });
+        }
         if (this.isActiveRecipeMemcache) {
           tabs.push({ key: 'kv_pool', label: 'KV池化 (Memcache)', filled: g.kv_pool.length > 0 });
         }
         tabs.push({ key: 'host_env', label: '宿主机与集群配置', filled: !!(this.hasHostRequirements(this.activeRecipe.host_requirements) || (this.activeRecipe.risk_warnings || []).length || g.global_config.length) });
-        tabs.push({ key: 'verify_docs', label: '验收测试与手册', filled: !!(this.activeRecipe.manual_doc_url || (this.activeRecipe.verify_attachments || []).length || (this.activeRecipe.manual_attachments || []).length || g.global_verify.length) });
+        tabs.push({ key: 'verify_docs', label: '验收测试与手册', filled: !!(this.activeRecipe.manual_doc_url || this.activeRecipe.verify_script_url || (this.activeRecipe.verify_attachments || []).length || (this.activeRecipe.manual_attachments || []).length || g.global_verify.length) });
         return tabs;
       }
       return [
         { key: 'colocated', label: '推理服务节点', filled: !!(this.activeRecipe.image_uri || g.colocated.length) },
         { key: 'host_env', label: '宿主机与集群配置', filled: !!(this.hasHostRequirements(this.activeRecipe.host_requirements) || (this.activeRecipe.risk_warnings || []).length || g.global_config.length) },
-        { key: 'verify_docs', label: '验收测试与手册', filled: !!(this.activeRecipe.manual_doc_url || (this.activeRecipe.verify_attachments || []).length || (this.activeRecipe.manual_attachments || []).length || g.global_verify.length) }
+        { key: 'verify_docs', label: '验收测试与手册', filled: !!(this.activeRecipe.manual_doc_url || this.activeRecipe.verify_script_url || (this.activeRecipe.verify_attachments || []).length || (this.activeRecipe.manual_attachments || []).length || g.global_verify.length) }
       ];
     },
     modelFamilies() {
@@ -1652,9 +1655,26 @@ const app = createApp({
       });
     },
 
+    downloadRecipeYAML() {
+      if (!this.activeRecipe || !this.activeRecipe.recipe_yaml) {
+        this.showToast('当前配方暂无 recipe.yaml 内容');
+        return;
+      }
+      const blob = new Blob([this.activeRecipe.recipe_yaml], { type: 'text/yaml;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${this.activeRecipe.recipe_id || 'recipe'}-recipe.yaml`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      this.showToast('已下载 recipe.yaml');
+    },
     async generateRecipeForCandidate(cand, useSim = false) {
       this.stopSimPolling();
       this.simDiffExpanded = false;
+      this.recipeDetailView = 'items';
       this.selectedCandidate = cand;
       this.selectedRecipeMode = useSim ? 'sim' : 'direct';
       if (!useSim) {

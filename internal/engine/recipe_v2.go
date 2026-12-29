@@ -313,7 +313,11 @@ func BuildRecipeV2(recipe *model.DeploymentRecipe, baseline *model.ScenarioBasel
 	}
 
 	// Topology
-	topo := model.RecipeV2Topology{Mode: mode}
+	topo := model.RecipeV2Topology{
+		Mode:              mode,
+		InterNodeNetwork:  strings.TrimSpace(recipe.InterNodeNetwork),
+		MultiNodeLauncher: strings.TrimSpace(recipe.MultiNodeLauncher),
+	}
 	if mode != "colocated" {
 		pInfo := &model.RecipeV2Proxy{Mode: proxyModeV2}
 		if recipe.PDArtifacts != nil && (recipe.PDArtifacts.ProxyInterfaceDocURL != "" || len(recipe.PDArtifacts.ProxyInterfaceDocs) > 0) {
@@ -329,6 +333,7 @@ func BuildRecipeV2(recipe *model.DeploymentRecipe, baseline *model.ScenarioBasel
 		}
 		kvt := &model.RecipeV2KVTransfer{
 			Protocol: kvProto,
+			Backend:  strings.TrimSpace(recipe.KVTransferBackend),
 			Links:    []model.RecipeV2KVLink{{From: "prefill", To: "decode"}},
 		}
 		if mode == "pd_memcache" || pc.KVPoolEnabled {
@@ -745,9 +750,10 @@ func BuildRecipeV2(recipe *model.DeploymentRecipe, baseline *model.ScenarioBasel
 			SLAExpected: sla,
 		},
 		Artifacts: model.RecipeV2Artifacts{
-			HostHDK: hostHDK,
-			Images:  images,
-			Weights: weights,
+			HostHDK:            hostHDK,
+			WeightDistribution: strings.TrimSpace(recipe.WeightDistribution),
+			Images:             images,
+			Weights:            weights,
 		},
 		Topology:     topo,
 		Env:          globalEnv,

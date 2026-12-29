@@ -553,6 +553,11 @@ type DeploymentRecipe struct {
 	VerifyAttachments  []AttachmentFile          `json:"verify_attachments,omitempty"`
 	ManualAttachments  []AttachmentFile          `json:"manual_attachments,omitempty"`
 	ManualDocURL       string                    `json:"manual_doc_url,omitempty"`
+	VerifyScriptURL    string                    `json:"verify_script_url,omitempty"`
+	WeightDistribution string                    `json:"weight_distribution,omitempty"`
+	KVTransferBackend  string                    `json:"kv_transfer_backend,omitempty"`
+	MultiNodeLauncher  string                    `json:"multi_node_launcher,omitempty"`
+	InterNodeNetwork   string                    `json:"inter_node_network,omitempty"`
 	DeployContext      *BundleDeployContext      `json:"deploy_context,omitempty"`
 	ModelName          string                    `json:"model_name"`
 	ModelVariant       string                    `json:"model_variant"`
@@ -579,6 +584,7 @@ type DeploymentRecipe struct {
 	SimDiffs           []SimConfigDiff           `json:"sim_diffs,omitempty"`
 	Simulation         *SimulationOptimizeResult `json:"simulation,omitempty"`
 	RecipeV2           *RecipeV2                 `json:"recipe_v2,omitempty"`
+	RecipeYAML         string                    `json:"recipe_yaml,omitempty"`
 }
 
 // L1CheckItem represents one mandatory L1 pre-check gate verdict.

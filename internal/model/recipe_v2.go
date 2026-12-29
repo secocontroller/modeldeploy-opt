@@ -88,9 +88,10 @@ type RecipeV2SLAExpected struct {
 }
 
 type RecipeV2Artifacts struct {
-	HostHDK *RecipeV2HostHDK  `json:"host_hdk,omitempty" yaml:"host_hdk,omitempty"`
-	Images  map[string]string `json:"images" yaml:"images"`
-	Weights map[string]string `json:"weights" yaml:"weights"`
+	HostHDK            *RecipeV2HostHDK  `json:"host_hdk,omitempty" yaml:"host_hdk,omitempty"`
+	WeightDistribution string            `json:"weight_distribution,omitempty" yaml:"weight_distribution,omitempty"`
+	Images             map[string]string `json:"images" yaml:"images"`
+	Weights            map[string]string `json:"weights" yaml:"weights"`
 }
 
 type RecipeV2HostHDK struct {
@@ -99,9 +100,11 @@ type RecipeV2HostHDK struct {
 }
 
 type RecipeV2Topology struct {
-	Mode       string              `json:"mode" yaml:"mode"` // colocated | pd_disaggregated | pd_memcache | epd_disaggregated
-	Proxy      *RecipeV2Proxy      `json:"proxy,omitempty" yaml:"proxy,omitempty"`
-	KVTransfer *RecipeV2KVTransfer `json:"kv_transfer,omitempty" yaml:"kv_transfer,omitempty"`
+	Mode              string              `json:"mode" yaml:"mode"` // colocated | pd_disaggregated | pd_memcache | epd_disaggregated
+	InterNodeNetwork  string              `json:"inter_node_network,omitempty" yaml:"inter_node_network,omitempty"`
+	MultiNodeLauncher string              `json:"multi_node_launcher,omitempty" yaml:"multi_node_launcher,omitempty"`
+	Proxy             *RecipeV2Proxy      `json:"proxy,omitempty" yaml:"proxy,omitempty"`
+	KVTransfer        *RecipeV2KVTransfer `json:"kv_transfer,omitempty" yaml:"kv_transfer,omitempty"`
 }
 
 type RecipeV2Proxy struct {
@@ -111,6 +114,7 @@ type RecipeV2Proxy struct {
 
 type RecipeV2KVTransfer struct {
 	Protocol string           `json:"protocol,omitempty" yaml:"protocol,omitempty"` // mooncake | nixl | llm_datadist | none
+	Backend  string           `json:"backend,omitempty" yaml:"backend,omitempty"`
 	Links    []RecipeV2KVLink `json:"links,omitempty" yaml:"links,omitempty"`
 	KVPool   *RecipeV2KVPool  `json:"kv_pool,omitempty" yaml:"kv_pool,omitempty"`
 }

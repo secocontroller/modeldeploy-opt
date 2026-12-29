@@ -574,12 +574,30 @@ func GenerateRecipe(req model.RecommendRequest, cand model.MatchCandidate, deliv
 	var verifyAtts []model.AttachmentFile
 	var manualAtts []model.AttachmentFile
 	manualDocURL := ""
+	verifyScriptURL := ""
+	weightDist := ""
+	kvBackend := ""
+	multiNodeLauncher := ""
+	interNodeNet := ""
+	if b.DeployHardwareConfig != nil {
+		interNodeNet = strings.TrimSpace(b.DeployHardwareConfig.InterNodeNetwork)
+	}
+	if req.DeployHardwareConfig != nil && strings.TrimSpace(req.DeployHardwareConfig.InterNodeNetwork) != "" {
+		interNodeNet = strings.TrimSpace(req.DeployHardwareConfig.InterNodeNetwork)
+	}
 	var rawPrefillDocker, rawDecodeDocker, rawProxyDocker, rawColocatedDocker, rawPreflight, rawDeployCfg string
 	if len(b.ProfileJSON) > 0 {
 		var profExtra struct {
+			DeployHardwareConfig struct {
+				InterNodeNetwork string `json:"inter_node_network"`
+			} `json:"deploy_hardware_config"`
 			Practice struct {
 				HostRequirements     *model.HostEnvRequirements `json:"host_requirements"`
 				VerifyAttachments    []model.AttachmentFile     `json:"verify_attachments"`
+				VerifyScriptURL      string                     `json:"verify_script_url"`
+				WeightDistribution   string                     `json:"weight_distribution"`
+				KVTransferBackend    string                     `json:"kv_transfer_backend"`
+				MultiNodeLauncher    string                     `json:"multi_node_launcher"`
 				ManualAttachments    []model.AttachmentFile     `json:"manual_attachments"`
 				ManualDocURL         string                     `json:"manual_doc_url"`
 				ProxyInterfaceDocURL string                     `json:"proxy_interface_doc_url"`
@@ -595,6 +613,13 @@ func GenerateRecipe(req model.RecommendRequest, cand model.MatchCandidate, deliv
 		if json.Unmarshal(b.ProfileJSON, &profExtra) == nil {
 			hostReqs = profExtra.Practice.HostRequirements
 			verifyAtts = profExtra.Practice.VerifyAttachments
+			verifyScriptURL = strings.TrimSpace(profExtra.Practice.VerifyScriptURL)
+			weightDist = strings.TrimSpace(profExtra.Practice.WeightDistribution)
+			kvBackend = strings.TrimSpace(profExtra.Practice.KVTransferBackend)
+			multiNodeLauncher = strings.TrimSpace(profExtra.Practice.MultiNodeLauncher)
+			if interNodeNet == "" {
+				interNodeNet = strings.TrimSpace(profExtra.DeployHardwareConfig.InterNodeNetwork)
+			}
 			manualAtts = profExtra.Practice.ManualAttachments
 			manualDocURL = strings.TrimSpace(profExtra.Practice.ManualDocURL)
 			rawPrefillDocker = strings.TrimSpace(profExtra.Practice.PrefillDockerArgs)
@@ -708,6 +733,11 @@ func GenerateRecipe(req model.RecommendRequest, cand model.MatchCandidate, deliv
 		VerifyAttachments:  verifyAtts,
 		ManualAttachments:  manualAtts,
 		ManualDocURL:       manualDocURL,
+		VerifyScriptURL:    verifyScriptURL,
+		WeightDistribution: weightDist,
+		KVTransferBackend:  kvBackend,
+		MultiNodeLauncher:  multiNodeLauncher,
+		InterNodeNetwork:   interNodeNet,
 		DeployContext:      deployCtx,
 		ModelName:          b.ModelName,
 		ModelVariant:       b.ModelVariant,
@@ -731,6 +761,7 @@ func GenerateRecipe(req model.RecommendRequest, cand model.MatchCandidate, deliv
 		Sections:           sections,
 	}
 	recipe.RecipeV2 = BuildRecipeV2(recipe, &b, targetCard)
+	recipe.RecipeYAML = MarshalRecipeV2YAML(recipe.RecipeV2)
 	return recipe
 }
 
@@ -1075,6 +1106,9 @@ func yamlQuote(s string) string {
 }
 
 func buildRecipeYAML(recipe *model.DeploymentRecipe) string {
+	if recipe != nil && strings.TrimSpace(recipe.RecipeYAML) != "" {
+		return recipe.RecipeYAML
+	}
 	v2 := recipe.RecipeV2
 	if v2 == nil {
 		v2 = BuildRecipeV2(recipe, nil, nil)
@@ -1247,6 +1281,9 @@ func BuildBundleTarGz(recipe *model.DeploymentRecipe) ([]byte, error) {
 				readme += fmt.Sprintf("- `docs/proxy/%s`\n", safe)
 			}
 		}
+	}
+	if recipe.VerifyScriptURL != "" {
+		readme += "\n## Verification Scripts URL\n- " + recipe.VerifyScriptURL + "\n"
 	}
 	if recipe.ManualDocURL != "" || len(recipe.ManualAttachments) > 0 {
 		readme += "\n## Deployment & Verification Manual\n"
@@ -2031,6 +2068,10 @@ pull_once() {
   pull_image "${img}" "${label}"
   PULLED="${PULLED} ${img}"
 }
+
+if [ -n "${WEIGHT_DISTRIBUTION:-}" ]; then
+  echo "[01_PULL] Weight distribution strategy: ${WEIGHT_DISTRIBUTION}"
+fi
 
 if [[ "${DEPLOY_MODE:-}" == *PD* || "${DEPLOY_MODE:-}" == *pd* ]] && [[ "${DEPLOY_MODE:-}" != *Colocated* && "${DEPLOY_MODE:-}" != *colocated* && "${DEPLOY_MODE:-}" != *混合* ]]; then
   if [ "${DEPLOY_ROLE}" = "all" ] || [ "${DEPLOY_ROLE}" = "prefill" ]; then

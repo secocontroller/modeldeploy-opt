@@ -246,6 +246,9 @@ func ApplySimulationToRecipe(recipe *model.DeploymentRecipe, req model.Recommend
 			sec.Content = applyRoleParallelFlags(sec.Content, sim.TP, sim.PP, sim.DP, sim.Concurrency, req.MaxBatchedTokens, prefixCacheEnabled)
 		}
 	}
+	if recipe.RecipeV2 != nil {
+		recipe.RecipeYAML = MarshalRecipeV2YAML(recipe.RecipeV2)
+	}
 }
 
 func recipeSectionRole(sec *model.RecipeSection) string {
