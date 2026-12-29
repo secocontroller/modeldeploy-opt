@@ -273,6 +273,7 @@ const app = createApp({
             npu_driver_hdk_uri: ''
           },
           verify_attachments: [],
+          verify_script_url: '',
           manual_attachments: [],
           manual_doc_url: '',
           verify_script: '',
@@ -2088,6 +2089,7 @@ const app = createApp({
             ...((profile.practice && profile.practice.host_requirements) || {})
           },
           verify_attachments: Array.isArray(profile.practice && profile.practice.verify_attachments) ? [...profile.practice.verify_attachments] : [],
+          verify_script_url: (profile.practice && profile.practice.verify_script_url) || '',
           manual_attachments: Array.isArray(profile.practice && profile.practice.manual_attachments) ? [...profile.practice.manual_attachments] : [],
           manual_doc_url: (profile.practice && profile.practice.manual_doc_url) || '',
           proxy_interface_docs: Array.isArray(profile.practice && profile.practice.proxy_interface_docs) ? [...profile.practice.proxy_interface_docs] : [],
@@ -3364,6 +3366,7 @@ const app = createApp({
             npu_driver_hdk_uri: ''
           },
           verify_attachments: [],
+          verify_script_url: '',
           manual_attachments: [],
           manual_doc_url: '',
           verify_script: '',

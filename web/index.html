@@ -949,7 +949,7 @@
               <div v-if="recipeRoleTab === 'verify_docs'">
                 <div v-if="activeRecipe.manual_doc_url || (activeRecipe.manual_attachments || []).length" class="deliv-layer-hosted" style="margin-bottom:12px;">
                   <div class="deliv-layer-head">
-                    <div class="deliv-layer-title">部署与验证指导手册</div>
+                    <div class="deliv-layer-title">指导手册附件</div>
                   </div>
                   <div v-if="activeRecipe.manual_doc_url" style="font-size:12.5px; margin-bottom:8px;">
                     <span class="muted">外部文档链接：</span>
@@ -963,7 +963,7 @@
 
                 <div class="deliv-layer-hosted" style="margin-bottom:12px;">
                   <div class="deliv-layer-head">
-                    <div class="deliv-layer-title">测试脚本与用例附件</div>
+                    <div class="deliv-layer-title">验收/测试脚本附件</div>
                   </div>
                   <div v-if="!(activeRecipe.verify_attachments || []).length" class="muted" style="font-size:12px;">暂无测试附件</div>
                   <div v-for="(att, ai) in (activeRecipe.verify_attachments || [])" :key="'rv-'+ai" style="display:flex; justify-content:space-between; align-items:center; padding:6px 10px; border:1px solid #e2e8f0; border-radius:6px; margin-bottom:6px; font-size:12px;">
@@ -1742,12 +1742,16 @@
           </div>
 
           <div class="bl-section" style="margin-bottom:0;">
-            <h4>3. 验收测试脚本与部署手册</h4>
+            <h4>3. 测试脚本与指导手册</h4>
             <div class="deliv-layer-hosted" style="margin-bottom:12px;">
               <div class="deliv-layer-head">
-                <div class="deliv-layer-title">测试脚本与用例附件</div>
+                <div class="deliv-layer-title">验收/测试脚本附件</div>
               </div>
-              <div v-if="!(detailPractice.verify_attachments || []).length" class="muted" style="font-size:12px;">暂无测试附件</div>
+              <div v-if="detailPractice.verify_script_url" class="bl-ro-field" style="margin-bottom:8px;">
+                <div class="bl-ro-label">外部脚本链接</div>
+                <div class="bl-ro-val mono"><a :href="detailPractice.verify_script_url" target="_blank" style="color:#2563eb;">{{ detailPractice.verify_script_url }}</a></div>
+              </div>
+              <div v-if="!(detailPractice.verify_attachments || []).length && !detailPractice.verify_script_url" class="muted" style="font-size:12px;">暂无测试附件</div>
               <div v-for="(att, ai) in (detailPractice.verify_attachments || [])" :key="'dv-'+ai" style="display:flex; justify-content:space-between; align-items:center; padding:6px 10px; border:1px solid #e2e8f0; border-radius:6px; margin-bottom:6px; font-size:12px;">
                 <span>
                   <span class="badge badge-blue" style="margin-right:6px;">{{ att.category || '测试脚本' }}</span>
@@ -1775,7 +1779,7 @@
 
             <div v-if="detailPractice.manual_doc_url || (detailPractice.manual_attachments || []).length" class="deliv-layer-hosted" style="margin-bottom:12px;">
               <div class="deliv-layer-head">
-                <div class="deliv-layer-title">部署与验证指导手册</div>
+                <div class="deliv-layer-title">指导手册附件</div>
               </div>
               <div v-if="detailPractice.manual_doc_url" class="bl-ro-field" style="margin-bottom:8px;">
                 <div class="bl-ro-label">外部文档链接</div>
@@ -3099,15 +3103,16 @@
 
           <!-- Card 3: 验收测试脚本与部署手册 -->
           <div class="bl-section" style="margin-bottom:0;">
-            <h4>3. 验收测试脚本与部署手册</h4>
+            <h4>3. 测试脚本与指导手册</h4>
             <div class="deliv-layer-external" style="margin-bottom:12px;">
-              <div class="deliv-layer-head" style="margin-bottom:0;">
+              <div class="deliv-layer-head">
                 <div class="deliv-layer-title" style="display:inline-flex; align-items:center; gap:6px;">
-                  <span>测试脚本与用例附件</span>
-                  <span class="help-tip-icon" data-tip="支持批量上传 .sh / .py / .json / .jsonl / .csv / .yaml / .zip / .tar.gz（单文件 ≤ 5MB），将自动打入部署包 tests/ 目录。">?</span>
+                  <span>验收/测试脚本附件</span>
+                  <span class="help-tip-icon" data-tip="支持填写测试脚本/用例外部链接（Git / OBS / Wiki），或批量上传 .sh / .py / .json / .jsonl / .csv / .yaml / .zip / .tar.gz（单文件 ≤ 5MB），附件将自动打入部署包 tests/ 目录。">?</span>
                 </div>
                 <button type="button" class="btn btn-xs btn-primary" @click="triggerVerifyUpload">+ 上传测试附件</button>
               </div>
+              <input class="form-control mono" v-model="newBlForm.practice.verify_script_url" placeholder="测试脚本/用例链接（https://... 或 obs://...）" />
               <div v-for="(att, ai) in (newBlForm.practice.verify_attachments || [])" :key="'nv-'+ai" style="display:flex; justify-content:space-between; align-items:center; padding:6px 10px; border:1px solid #e2e8f0; border-radius:6px; margin-top:8px; font-size:12px; background:#f8fafc;">
                 <span>
                   <span class="badge badge-blue" style="margin-right:6px;">{{ att.category || '性能压测' }}</span>
@@ -3124,8 +3129,8 @@
             <div class="deliv-layer-external">
               <div class="deliv-layer-head">
                 <div class="deliv-layer-title" style="display:inline-flex; align-items:center; gap:6px;">
-                  <span>部署与验证指导手册</span>
-                  <span class="help-tip-icon" data-tip="支持填写外部文档链接（Wiki / Git / OBS），或上传 .md / .pdf / .docx / .txt（单文件 ≤ 5MB），附件将自动打入部署包 docs/ 目录。">?</span>
+                  <span>指导手册附件</span>
+                  <span class="help-tip-icon" data-tip="支持填写部署与验证指导手册外部链接（Wiki / Git / OBS），或上传 .md / .pdf / .docx / .txt（单文件 ≤ 5MB），附件将自动打入部署包 docs/ 目录。">?</span>
                 </div>
                 <button type="button" class="btn btn-xs btn-primary" @click="triggerManualUpload">+ 上传手册附件</button>
               </div>
@@ -3347,6 +3352,6 @@
 <script src="/assets/model-registry-store.js?v=20261229-01"></script>
 <script src="/assets/model-registry.js?v=20261229-06"></script>
 <script src="/assets/hardware-registry.js?v=20261229-07"></script>
-<script src="/assets/app.js?v=20261229-21"></script>
+<script src="/assets/app.js?v=20261229-22"></script>
 </body>
 </html>
