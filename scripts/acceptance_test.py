@@ -59,37 +59,35 @@ def api_bytes(path, method="GET", body=None):
 def main():
     print("=== AscendRecipe Commercial Acceptance Suite (AC-01 ~ AC-14) ===")
 
-    # AC-01: Base Assets — exact 9 msModeling-aligned Ascend 950PR/950DT SKUs + 4 real models
+    # AC-01: Base Assets — 4 selected msModeling-aligned Ascend 950PR/950DT SKUs + 4 real models
     _, hdrs, cards = api("/api/v1/cards")
     assert hdrs.get("Cache-Control") == "no-store", f"Expected no-store, got {hdrs.get('Cache-Control')}"
-    assert len(cards) == 9, f"Expected 9 msModeling-aligned cards, got {len(cards)}"
+    assert len(cards) == 4, f"Expected 4 selected msModeling cards, got {len(cards)}"
     card_chips = sorted(set(c["chip_model"] for c in cards))
     assert card_chips == ["Ascend 950DT", "Ascend 950PR"], f"Unexpected chips: {card_chips}"
     pr_cards = [c for c in cards if c["chip_model"] == "Ascend 950PR"]
     dt_cards = [c for c in cards if c["chip_model"] == "Ascend 950DT"]
-    assert len(pr_cards) == 5 and len(dt_cards) == 4, f"Expected 5 PR + 4 DT, got {len(pr_cards)} + {len(dt_cards)}"
-    assert sorted(set(c["hbm_capacity_gb"] for c in pr_cards)) == [84, 112, 128]
-    assert sorted(set(c["cube_core_count"] for c in pr_cards)) == [28, 32]
-    assert sorted(set(c["vector_core_count"] for c in pr_cards)) == [56, 64]
+    assert len(pr_cards) == 2 and len(dt_cards) == 2, f"Expected 2 PR + 2 DT, got {len(pr_cards)} + {len(dt_cards)}"
+    assert sorted(set(c["hbm_capacity_gb"] for c in pr_cards)) == [112, 128]
+    assert sorted(set(c["cube_core_count"] for c in pr_cards)) == [32]
+    assert sorted(set(c["vector_core_count"] for c in pr_cards)) == [64]
     assert sorted(set(c["hbm_capacity_gb"] for c in dt_cards)) == [96, 144]
-    assert sorted(set(c["cube_core_count"] for c in dt_cards)) == [28, 32]
-    assert sorted(set(c["vector_core_count"] for c in dt_cards)) == [56, 64]
-    assert sorted(set(c["fp16_bf16_tflops"] for c in cards)) == [378, 432]
-    assert sorted(set(c["fp32_tflops"] for c in cards)) == [189, 216]
-    assert sorted(set(c["fp8_tflops"] for c in cards)) == [756, 865]
-    assert sorted(set(c["mxfp4_tflops"] for c in cards)) == [1512, 1730]
+    assert sorted(set(c["cube_core_count"] for c in dt_cards)) == [32]
+    assert sorted(set(c["vector_core_count"] for c in dt_cards)) == [64]
+    assert sorted(set(c["fp16_bf16_tflops"] for c in cards)) == [432]
+    assert sorted(set(c["fp32_tflops"] for c in cards)) == [216]
+    assert sorted(set(c["fp8_tflops"] for c in cards)) == [865]
+    assert sorted(set(c["mxfp4_tflops"] for c in cards)) == [1730]
     card_950pr = next(c for c in pr_cards if c["card_name"] == "Ascend 950PR · Atlas 950 (32C/128G)")
     card_950dt = next(c for c in dt_cards if c["card_name"] == "Ascend 950DT · Atlas 950 (32C/144G)")
     assert card_950pr["sim_hardware_name"] == "ATLAS_950_486T_128G"
     assert card_950dt["sim_hardware_name"] == "ATLAS_950_486T_144G"
     expected_sim_names = {
-        "ATLAS_950_486T_128G", "ATLAS_850_486T_128G", "ATLAS_850_486T_112G",
-        "ATLAS_350_425T_112G", "ATLAS_350_425T_84G",
+        "ATLAS_950_486T_128G", "ATLAS_850_486T_112G",
         "ATLAS_950_486T_144G", "ATLAS_950_486T_96G",
-        "ATLAS_850E_486T_96G", "ATLAS_850E_425T_96G",
     }
     assert {c["sim_hardware_name"] for c in cards} == expected_sim_names
-    print(f"[PASS] AC-01 Device Registry aligned with msModeling ({len(cards)} SKUs: 5x 950PR + 4x 950DT)")
+    print(f"[PASS] AC-01 Device Registry aligned with msModeling ({len(cards)} SKUs: 2x 950PR + 2x 950DT)")
 
     _, _, models = api("/api/v1/models")
     model_names = sorted(m["name"] for m in models)
@@ -164,9 +162,12 @@ def main():
     assert l1["theoretical_tpot_ms"] > 0 and l1["estimated_weight_gb"] > 0
     assert r_ok["normalized_model"] == "DeepSeek-V4.1-Flash"
     assert len(r_ok["candidates"]) >= 2
+    assert r_ok["candidates"][0]["match_tier"] == "T0"
     assert r_ok["candidates"][0]["total_score"] == 100
+    assert r_ok["candidates"][1]["match_tier"] == "T1"
     assert r_ok["candidates"][1]["total_score"] < 100
-    _, _, r_cold = api("/api/v1/recommend", "POST", {
+    # Hard Gate 1: Unknown model -> 0 candidates with diagnostic note
+    _, _, r_unknown = api("/api/v1/recommend", "POST", {
         "model_query": "Unknown-Future-LLM-999B",
         "card_id": card_950dt["id"],
         "chip_model": "Ascend 950DT",
@@ -174,8 +175,19 @@ def main():
         "input_len": 8192, "output_len": 1024, "concurrency": 32,
         "target_ttft_ms": 200, "target_tpot_ms": 15,
     })
-    assert len(r_cold["candidates"]) > 0
-    print(f"[PASS] AC-05 Roofline + typo norm + cold-start ({len(r_cold['candidates'])} refs) + non-100 simulatable candidate verified")
+    assert len(r_unknown["candidates"]) == 0, f"Expected 0 candidates for unknown model, got {len(r_unknown['candidates'])}"
+    assert "模型相同" in r_unknown["model_match_note"]
+    # Hard Gate 2: Cross-architecture (A2 / 910B vs A5 baselines) -> 0 candidates
+    _, _, r_xarch = api("/api/v1/recommend", "POST", {
+        "model_query": "DeepSeek-V4.1-Flash",
+        "chip_model": "Ascend 910B",
+        "node_count": 2, "total_npus": 16,
+        "input_len": 16384, "output_len": 1024, "concurrency": 64,
+        "target_ttft_ms": 150, "target_tpot_ms": 10,
+    })
+    assert len(r_xarch["candidates"]) == 0, f"Expected 0 candidates for cross-arch A2 query, got {len(r_xarch['candidates'])}"
+    assert "硬件架构" in r_xarch["model_match_note"]
+    print("[PASS] AC-05 Roofline + typo norm + hard gates (unknown model & cross-arch=0) + T0/T1 tiering verified")
 
     # AC-06: Published-only default vs include_unpublished=true
     _, _, r_pub = api("/api/v1/recommend", "POST", {
@@ -341,8 +353,8 @@ def main():
     # Confirm DB still clean after temp tests
     _, _, cards_after = api("/api/v1/cards")
     _, _, bls_after = api("/api/v1/baselines")
-    assert len(cards_after) == 9 and len(bls_after) == 9
-    print("[PASS] AC-14 Clean database state verified (9 msModeling-aligned devices, 4 models, 9 baselines)")
+    assert len(cards_after) == 4 and len(bls_after) == 9
+    print("[PASS] AC-14 Clean database state verified (4 msModeling-aligned devices, 4 models, 9 baselines)")
     print("\n=== ALL 14 COMMERCIAL ACCEPTANCE GATES PASSED (14/14) ===")
 
 
