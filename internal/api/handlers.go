@@ -58,6 +58,7 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 
 	mux.HandleFunc("GET /api/v1/baselines", h.handleListBaselines)
 	mux.HandleFunc("POST /api/v1/baselines", h.handleCreateBaseline)
+	mux.HandleFunc("POST /api/v1/baselines/import/vllm-recipe", h.handleImportVLLMRecipe)
 	mux.HandleFunc("GET /api/v1/baselines/{id}", h.handleGetBaseline)
 	mux.HandleFunc("PUT /api/v1/baselines/{id}", h.handleUpdateBaseline)
 	mux.HandleFunc("DELETE /api/v1/baselines/{id}", h.handleDeleteBaseline)
@@ -431,6 +432,67 @@ func (h *Handler) handleCreateBaseline(w http.ResponseWriter, r *http.Request) {
 	created, _ := h.repo.GetBaseline(id)
 	log.Printf("[INFO] Created baseline id=%d code=%s", id, b.Code)
 	writeJSON(w, http.StatusCreated, created)
+}
+
+func (h *Handler) handleImportVLLMRecipe(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		YAMLContent     string   `json:"yaml_content"`
+		Variant         string   `json:"variant"`
+		EnabledFeatures []string `json:"enabled_features"`
+		UpstreamPath    string   `json:"upstream_path"`
+		CardID          int64    `json:"card_id"`
+		Save            bool     `json:"save"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json payload")
+		return
+	}
+	cards, _ := h.repo.ListHardwareProfiles()
+	var targetCard *model.AICardProfile
+	if req.CardID > 0 {
+		for i := range cards {
+			if cards[i].ID == req.CardID {
+				targetCard = &cards[i]
+				break
+			}
+		}
+	}
+	if targetCard == nil && len(cards) > 0 {
+		targetCard = &cards[0]
+	}
+
+	recipeV2, blPreview, err := engine.ImportVLLMRecipeYAML(req.YAMLContent, req.Variant, req.EnabledFeatures, req.UpstreamPath, targetCard)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	resp := map[string]any{
+		"recipe_v2":        recipeV2,
+		"recipe_yaml":      engine.MarshalRecipeV2YAML(recipeV2),
+		"baseline_preview": blPreview,
+	}
+	if req.Save {
+		models, _ := h.repo.ListModels()
+		for _, m := range models {
+			if strings.EqualFold(m.Name, blPreview.ModelName) {
+				blPreview.ModelID = m.ID
+				break
+			}
+		}
+		if blPreview.ModelID == 0 {
+			writeErr(w, http.StatusBadRequest, fmt.Sprintf("模型档案库中未找到「%s」，请先创建模型档案后再入库", blPreview.ModelName))
+			return
+		}
+		id, err := h.repo.CreateBaseline(blPreview)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		saved, _ := h.repo.GetBaseline(id)
+		resp["saved_baseline"] = saved
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (h *Handler) handleUpdateBaseline(w http.ResponseWriter, r *http.Request) {

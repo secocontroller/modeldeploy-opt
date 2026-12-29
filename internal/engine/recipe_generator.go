@@ -695,7 +695,7 @@ func GenerateRecipe(req model.RecommendRequest, cand model.MatchCandidate, deliv
 		DeployConfig:        renderStr(rawDeployCfg, "deploy_config"),
 	}
 
-	return &model.DeploymentRecipe{
+	recipe := &model.DeploymentRecipe{
 		RecipeID:           fmt.Sprintf("RCP-%s-%d", b.Code, time.Now().Unix()%10000),
 		GeneratedAt:        now,
 		SourceBaselineCode: b.Code,
@@ -730,6 +730,8 @@ func GenerateRecipe(req model.RecommendRequest, cand model.MatchCandidate, deliv
 		AdaptedParams:      adapted,
 		Sections:           sections,
 	}
+	recipe.RecipeV2 = BuildRecipeV2(recipe, &b, targetCard)
+	return recipe
 }
 
 func nextPowerOfTwoStep(v int) int {
@@ -1073,82 +1075,11 @@ func yamlQuote(s string) string {
 }
 
 func buildRecipeYAML(recipe *model.DeploymentRecipe) string {
-	proxyMode := strings.ToLower(strings.TrimSpace(recipe.ProxyMode))
-	if proxyMode != "custom" {
-		proxyMode = "bundled"
+	v2 := recipe.RecipeV2
+	if v2 == nil {
+		v2 = BuildRecipeV2(recipe, nil, nil)
 	}
-	var sb strings.Builder
-	sb.WriteString("# AscendRecipe Immutable Deployment Recipe (host-independent)\n")
-	sb.WriteString("# Customize runtime IPs/NIC/ports/paths in config/cluster.env only.\n")
-	sb.WriteString("schema_version: \"1.0\"\n")
-	sb.WriteString("recipe_id: " + yamlQuote(recipe.RecipeID) + "\n")
-	sb.WriteString("generated_at: " + yamlQuote(recipe.GeneratedAt) + "\n")
-	sb.WriteString("source_baseline_code: " + yamlQuote(recipe.SourceBaselineCode) + "\n")
-	fmt.Fprintf(&sb, "from_simulation: %t\n", recipe.FromSimulation)
-	if recipe.ReuseScope != "" {
-		sb.WriteString("reuse_scope: " + yamlQuote(recipe.ReuseScope) + "\n")
-	}
-	if recipe.CustomerName != "" {
-		sb.WriteString("customer_name: " + yamlQuote(recipe.CustomerName) + "\n")
-	}
-	sb.WriteString("model:\n")
-	sb.WriteString("  name: " + yamlQuote(recipe.ModelName) + "\n")
-	sb.WriteString("  variant: " + yamlQuote(recipe.ModelVariant) + "\n")
-	sb.WriteString("hardware:\n")
-	sb.WriteString("  target: " + yamlQuote(recipe.TargetHardware) + "\n")
-	sb.WriteString("deployment:\n")
-	sb.WriteString("  mode: " + yamlQuote(recipe.DeployMode) + "\n")
-	sb.WriteString("  proxy_mode: " + yamlQuote(proxyMode) + "\n")
-	sb.WriteString("  topology_summary: " + yamlQuote(recipe.TopologySummary) + "\n")
-	sb.WriteString("  engine_summary: " + yamlQuote(recipe.EngineSummary) + "\n")
-	sb.WriteString("sla_expected:\n")
-	fmt.Fprintf(&sb, "  ttft_ms: %.2f\n", recipe.ExpectedTTFTMS)
-	fmt.Fprintf(&sb, "  tpot_ms: %.2f\n", recipe.ExpectedTPOTMS)
-	fmt.Fprintf(&sb, "  throughput_tps: %.2f\n", recipe.ExpectedThroughput)
-	sb.WriteString("artifacts:\n")
-	sb.WriteString("  image_uri: " + yamlQuote(recipe.ImageURI) + "\n")
-	sb.WriteString("  weight_uri: " + yamlQuote(recipe.WeightURI) + "\n")
-	if recipe.PDArtifacts != nil {
-		sb.WriteString("  pd:\n")
-		sb.WriteString("    prefill_image: " + yamlQuote(recipe.PDArtifacts.PrefillImage) + "\n")
-		sb.WriteString("    decode_image: " + yamlQuote(recipe.PDArtifacts.DecodeImage) + "\n")
-		if proxyMode == "bundled" {
-			sb.WriteString("    proxy_image: " + yamlQuote(recipe.PDArtifacts.ProxyImage) + "\n")
-		}
-		sb.WriteString("    prefill_weight: " + yamlQuote(recipe.PDArtifacts.PrefillWeight) + "\n")
-		sb.WriteString("    decode_weight: " + yamlQuote(recipe.PDArtifacts.DecodeWeight) + "\n")
-	}
-	if hr := recipe.HostRequirements; hr != nil && (strings.TrimSpace(hr.NPUDriverHDK) != "" || strings.TrimSpace(hr.NPUDriverHDKURI) != "") {
-		sb.WriteString("host_requirements:\n")
-		sb.WriteString("  npu_driver_hdk: " + yamlQuote(strings.TrimSpace(hr.NPUDriverHDK)) + "\n")
-		sb.WriteString("  npu_driver_hdk_uri: " + yamlQuote(strings.TrimSpace(hr.NPUDriverHDKURI)) + "\n")
-	}
-	if sim := recipe.Simulation; sim != nil {
-		sb.WriteString("simulation:\n")
-		sb.WriteString("  engine: " + yamlQuote(sim.Engine) + "\n")
-		sb.WriteString("  mode: " + yamlQuote(sim.Mode) + "\n")
-		sb.WriteString("  model_id: " + yamlQuote(sim.ModelID) + "\n")
-		sb.WriteString("  device: " + yamlQuote(sim.Device) + "\n")
-		if sim.Parallel != "" {
-			sb.WriteString("  parallel: " + yamlQuote(sim.Parallel) + "\n")
-		}
-		if sim.PDRatio > 0 {
-			fmt.Fprintf(&sb, "  pd_ratio: %.2f\n", sim.PDRatio)
-		}
-		if sim.PrefillParallel != "" {
-			sb.WriteString("  prefill_parallel: " + yamlQuote(sim.PrefillParallel) + "\n")
-		}
-		if sim.DecodeParallel != "" {
-			sb.WriteString("  decode_parallel: " + yamlQuote(sim.DecodeParallel) + "\n")
-		}
-		if sim.BalancedQPS > 0 {
-			fmt.Fprintf(&sb, "  balanced_qps: %.2f\n", sim.BalancedQPS)
-		}
-		if sim.RecommendedTotalDevices > 0 {
-			fmt.Fprintf(&sb, "  recommended_total_devices: %d\n", sim.RecommendedTotalDevices)
-		}
-	}
-	return sb.String()
+	return MarshalRecipeV2YAML(v2)
 }
 
 func buildBundleManifest(recipe *model.DeploymentRecipe, entries []bundleEntry) ([]byte, error) {
@@ -1620,8 +1551,10 @@ PROXY_MODE=%s
 # Topology & Network
 PREFILL_HOST_IP=%s
 DECODE_HOST_IP=%s
+DECODE_MASTER_IP=%s
 PROXY_HOST_IP=%s
 META_SERVICE_IP=%s
+NODE_RANK='0'
 NIC_NAME=%s
 VISIBLE_DEVICES=%s
 SERVICE_PORT=%d
@@ -1657,6 +1590,7 @@ COLOCATED_START_SCRIPT=%s
 		shellSingleQuote(recipe.DeployMode),
 		shellSingleQuote(proxyMode),
 		shellSingleQuote(ctx.PrefillHostIP),
+		shellSingleQuote(ctx.DecodeHostIP),
 		shellSingleQuote(ctx.DecodeHostIP),
 		shellSingleQuote(ctx.ProxyHostIP),
 		shellSingleQuote(ctx.MetaServiceIP),

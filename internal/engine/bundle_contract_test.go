@@ -213,7 +213,7 @@ func TestBundleContractAndLifecycle(t *testing.T) {
 	// 4. Verify recipe.yaml contains key immutable metadata
 	ryBytes, _ := os.ReadFile(filepath.Join(root, "recipe.yaml"))
 	ry := string(ryBytes)
-	for _, want := range []string{`schema_version: "1.0"`, "BL-CONTRACT-950PR-PD", "DeepSeek-V4.1-Flash", "PD-Disaggregated"} {
+	for _, want := range []string{`api_version: ascendrecipe.io/v2`, "BL-CONTRACT-950PR-PD", "DeepSeek-V4.1-Flash", "pd_disaggregated"} {
 		if !strings.Contains(ry, want) {
 			t.Fatalf("recipe.yaml missing %q:\n%s", want, ry)
 		}
@@ -300,7 +300,20 @@ func TestBundleContractAndLifecycle(t *testing.T) {
 	}
 	_ = os.WriteFile(envPath, []byte(editedEnv), 0o644)
 
-	// 10. Tampering with an immutable script must fail manifest SHA256 gate
+	// 10. Tampering with recipe.yaml OR an immutable script must fail manifest SHA256 gate
+	rPath := filepath.Join(root, "recipe.yaml")
+	origR, _ := os.ReadFile(rPath)
+	for _, want := range []string{`api_version: ascendrecipe.io/v2`, "metadata:", "target:", "artifacts:", "topology:", "env:", "roles:", "parallelism:", "engine:", "verification:"} {
+		if !strings.Contains(string(origR), want) {
+			t.Fatalf("expected recipe.yaml v2 to contain %q, got:\n%s", want, string(origR))
+		}
+	}
+	_ = os.WriteFile(rPath, append(origR, []byte("\n# tampered recipe\n")...), 0o644)
+	if out, err := runBashCmd(t, root, "./deploy.sh", "preflight", "--dry-run"); err == nil || !strings.Contains(out, "SHA256_MISMATCH") {
+		t.Fatalf("expected SHA256 integrity failure on tampered recipe.yaml, err=%v\n%s", err, out)
+	}
+	_ = os.WriteFile(rPath, origR, 0o644)
+
 	s03Path := filepath.Join(root, "scripts/03_start_services.sh")
 	origS03, _ := os.ReadFile(s03Path)
 	_ = os.WriteFile(s03Path, append(origS03, []byte("\n# tampered\n")...), 0o755)

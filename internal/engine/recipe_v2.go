@@ -1,0 +1,679 @@
+package engine
+
+import (
+	"fmt"
+	"path/filepath"
+	"regexp"
+	"strings"
+
+	"gopkg.in/yaml.v3"
+	"modbaselib/internal/model"
+)
+
+var (
+	reRuntimeBraceVar = regexp.MustCompile(`\{\{([A-Z0-9_]+)\}\}`)
+	redactionKeys     = map[string]bool{
+		"TARGET_IMAGE_URI":  true,
+		"TARGET_WEIGHT_DIR": true,
+	}
+)
+
+// sanitizeRecipeV2Vars converts runtime {{VAR}} tokens to ${VAR} per AC-08,
+// while preserving customer-specific redaction markers {{TARGET_IMAGE_URI}} / {{TARGET_WEIGHT_DIR}}.
+func sanitizeRecipeV2Vars(s string) string {
+	return reRuntimeBraceVar.ReplaceAllStringFunc(s, func(m string) string {
+		key := m[2 : len(m)-2]
+		if redactionKeys[key] {
+			return m
+		}
+		return "${" + key + "}"
+	})
+}
+
+func normalizeRecipeV2Mode(deployMode string) string {
+	m := strings.ToLower(strings.TrimSpace(deployMode))
+	switch {
+	case strings.Contains(m, "memcache") || strings.Contains(m, "kv池化") || strings.Contains(m, "kv 池化"):
+		return "pd_memcache"
+	case strings.Contains(m, "epd"):
+		return "epd_disaggregated"
+	case strings.Contains(m, "pd-disagg") || strings.Contains(m, "pd分离"):
+		return "pd_disaggregated"
+	default:
+		return "colocated"
+	}
+}
+
+func normalizeEngineType(engineName string) string {
+	e := strings.ToLower(strings.TrimSpace(engineName))
+	switch {
+	case strings.Contains(e, "sglang"):
+		return "sglang"
+	case strings.Contains(e, "mindie"):
+		return "mindie"
+	case strings.Contains(e, "vllm"):
+		return "vllm"
+	case e == "":
+		return "vllm"
+	default:
+		return "custom"
+	}
+}
+
+func defaultEngineEntrypoint(engineType string) string {
+	switch engineType {
+	case "sglang":
+		return "python3 -m sglang.launch_server"
+	case "mindie":
+		return "mindieservice_daemon"
+	case "vllm":
+		return "vllm serve"
+	default:
+		return ""
+	}
+}
+
+func roleConfigFiles(roleKey string, sections []model.RecipeSection) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, sec := range sections {
+		fn := filepath.Base(strings.TrimSpace(sec.Filename))
+		low := strings.ToLower(fn)
+		if strings.HasSuffix(low, ".conf") || strings.HasSuffix(low, ".py") {
+			if roleKey == "prefill" || roleKey == "decode" || roleKey == "colocated" {
+				if !seen[fn] {
+					seen[fn] = true
+					out = append(out, fn)
+				}
+			}
+		}
+	}
+	return out
+}
+
+func buildRoleParallelAndFeatures(rc *model.RoleParallelConfig, quant, kvDtype string, enablePrefixCache bool) (*model.RecipeV2Parallelism, *model.RecipeV2Scheduler, *model.RecipeV2Features) {
+	par := &model.RecipeV2Parallelism{TP: 1, DP: 1}
+	sched := &model.RecipeV2Scheduler{}
+	feat := &model.RecipeV2Features{
+		Quantization:      quant,
+		KVCacheDtype:      kvDtype,
+		EnablePrefixCache: enablePrefixCache,
+	}
+	if rc != nil {
+		par.TP = rc.TP
+		par.DP = rc.DP
+		par.PP = rc.PP
+		par.EP = rc.EP
+		par.PCP = rc.PCP
+		sched.MaxNumSeqs = rc.MaxNumSeqs
+		sched.MaxNumBatchedTokens = rc.MaxNumBatchedTokens
+		sched.MaxModelLen = rc.MaxModelLen
+		sched.GPUMemoryUtilization = rc.GPUMemoryUtilization
+		feat.MoEBackend = rc.MoEBackend
+		feat.EnableEPLB = rc.EnableEPLB
+		feat.EPLBRedundantExperts = rc.EPLBRedundantExperts
+		feat.EngramCPUOffload = rc.EngramCPUOffload
+		feat.GraphMode = rc.ACLGraphMode
+		if rc.EnableSpecDecode {
+			feat.SpeculativeDecode = &model.RecipeV2SpecDecode{
+				Enabled:   true,
+				NumTokens: rc.SpecTokens,
+			}
+		}
+	}
+	if sched.MaxNumSeqs == 0 && sched.MaxNumBatchedTokens == 0 && sched.MaxModelLen == 0 && sched.GPUMemoryUtilization == 0 {
+		sched = nil
+	}
+	return par, sched, feat
+}
+
+func parseEnvMapFromDeployConfig(raw string) map[string]string {
+	out := map[string]string{}
+	for _, kv := range parseExtraEnvLines(raw) {
+		if idx := strings.Index(kv, "="); idx > 0 {
+			k := strings.TrimSpace(kv[:idx])
+			v := strings.Trim(strings.TrimSpace(kv[idx+1:]), `"'`)
+			out[k] = sanitizeRecipeV2Vars(v)
+		}
+	}
+	if len(out) == 0 {
+		return map[string]string{
+			"HCCL_OP_EXPANSION_MODE": "CCU_SCHED",
+			"HCCL_BUFFSIZE":          "1600",
+			"PYTORCH_NPU_ALLOC_CONF": "expandable_segments:True",
+			"OMP_PROC_BIND":          "false",
+		}
+	}
+	return out
+}
+
+// BuildRecipeV2 constructs the full ascendrecipe.io/v2 declarative recipe
+// from an existing DeploymentRecipe and optional ScenarioBaseline / AICardProfile.
+func BuildRecipeV2(recipe *model.DeploymentRecipe, baseline *model.ScenarioBaseline, card *model.AICardProfile) *model.RecipeV2 {
+	if recipe == nil {
+		return nil
+	}
+	mode := normalizeRecipeV2Mode(recipe.DeployMode)
+	proxyMode := strings.ToLower(strings.TrimSpace(recipe.ProxyMode))
+	if proxyMode != "custom" {
+		proxyMode = "bundled"
+	}
+	proxyModeV2 := "bundled"
+	if proxyMode == "custom" {
+		proxyModeV2 = "customer_provided"
+	}
+
+	bt := "text_gen"
+	maturity := ""
+	engineName := ""
+	engineVer := ""
+	totalNodes, npusPerNode, totalNPUs := 1, 8, 8
+	chipModel := ""
+	hwProfile := ""
+	servedName := strings.TrimSpace(strings.ToLower(recipe.ModelName))
+	if recipe.DeployContext != nil && strings.TrimSpace(recipe.DeployContext.ServedModelName) != "" {
+		servedName = strings.TrimSpace(recipe.DeployContext.ServedModelName)
+	}
+	if servedName == "" {
+		servedName = "model"
+	}
+
+	wl := model.RecipeV2Workload{}
+	sla := model.RecipeV2SLAExpected{
+		TTFTMS:        recipe.ExpectedTTFTMS,
+		TPOTMS:        recipe.ExpectedTPOTMS,
+		ThroughputTPS: recipe.ExpectedThroughput,
+	}
+	gates := &model.RecipeV2Gates{}
+
+	var pc model.ParallelConfig
+	kvProto := "none"
+	if baseline != nil {
+		if strings.TrimSpace(baseline.BusinessType) != "" {
+			bt = baseline.BusinessType
+		}
+		maturity = baseline.Maturity
+		engineName = baseline.EngineName
+		engineVer = baseline.EngineVersion
+		if baseline.NodeCount > 0 {
+			totalNodes = baseline.NodeCount
+		}
+		if baseline.NPUsPerNode > 0 {
+			npusPerNode = baseline.NPUsPerNode
+		}
+		if baseline.TotalNPUs > 0 {
+			totalNPUs = baseline.TotalNPUs
+		}
+		chipModel = baseline.ChipModel
+		pc = baseline.ParallelConfig
+		if strings.TrimSpace(baseline.KVTransferProtocol) != "" {
+			kvProto = strings.ToLower(strings.TrimSpace(baseline.KVTransferProtocol))
+		}
+		if bt == "text_gen" {
+			wl.InputLen = baseline.InputLenAvg
+			wl.OutputLen = baseline.OutputLenAvg
+			wl.PrefixCacheHitRatio = baseline.PrefixCacheHitRatio
+			gates.MaxTTFTMS = baseline.TargetTTFTMS
+			gates.MaxTPOTMS = baseline.TargetTPOTMS
+			if baseline.QPS > 0 {
+				gates.MinQPS = baseline.QPS
+			}
+		} else {
+			if baseline.WorkloadProfile != nil {
+				wl.Resolution = baseline.WorkloadProfile.Resolution
+				wl.Steps = baseline.WorkloadProfile.Steps
+				wl.BatchImages = baseline.WorkloadProfile.BatchImages
+				wl.VideoDurationS = baseline.WorkloadProfile.VideoDurationS
+				wl.InputAudioSec = baseline.WorkloadProfile.InputAudioSec
+				wl.OutputAudioSec = baseline.WorkloadProfile.OutputAudioSec
+			}
+			if baseline.SLAAchieved != nil {
+				sla.TTFTMS = 0
+				sla.TPOTMS = 0
+				sla.ThroughputTPS = 0
+				sla.E2ELatencyS = baseline.SLAAchieved.E2ELatencyS
+				sla.ImagesPerMin = baseline.SLAAchieved.ImagesPerMin
+				sla.VideosPerMin = baseline.SLAAchieved.VideosPerMin
+				sla.TTFAMs = baseline.SLAAchieved.TTFAMs
+				sla.RTF = baseline.SLAAchieved.RTF
+				sla.QPS = baseline.SLAAchieved.QPS
+			}
+			if baseline.SLATargets != nil {
+				gates.MaxRTF = baseline.SLATargets.RTF
+				gates.MinQPS = baseline.SLATargets.QPS
+			}
+		}
+	}
+	if card != nil {
+		if strings.TrimSpace(card.SimHardwareName) != "" {
+			hwProfile = strings.TrimSpace(card.SimHardwareName)
+		}
+		if chipModel == "" {
+			chipModel = card.ChipModel
+		}
+	}
+	if hwProfile == "" {
+		if chipModel != "" {
+			hwProfile = chipModel
+		} else {
+			hwProfile = recipe.TargetHardware
+		}
+	}
+	if engineName == "" {
+		parts := strings.Fields(strings.TrimSpace(recipe.EngineSummary))
+		if len(parts) > 0 {
+			engineName = parts[0]
+		}
+		if len(parts) > 1 {
+			engineVer = parts[1]
+		}
+	}
+	engineType := normalizeEngineType(engineName)
+
+	// Artifacts (logical image & weight maps)
+	images := map[string]string{}
+	weights := map[string]string{}
+	primaryImgKey := engineType + "_a5"
+	if engineType == "custom" {
+		primaryImgKey = "default"
+	}
+	images[primaryImgKey] = sanitizeRecipeV2Vars(recipe.ImageURI)
+	weights["default"] = sanitizeRecipeV2Vars(recipe.WeightURI)
+	if recipe.PDArtifacts != nil {
+		pImg := sanitizeRecipeV2Vars(recipe.PDArtifacts.PrefillImage)
+		dImg := sanitizeRecipeV2Vars(recipe.PDArtifacts.DecodeImage)
+		if pImg != "" {
+			images[primaryImgKey] = pImg
+		}
+		if dImg != "" && dImg != pImg {
+			images["decode"] = dImg
+		}
+		if proxyMode == "bundled" && strings.TrimSpace(recipe.PDArtifacts.ProxyImage) != "" {
+			images["proxy"] = sanitizeRecipeV2Vars(recipe.PDArtifacts.ProxyImage)
+		}
+		pW := sanitizeRecipeV2Vars(recipe.PDArtifacts.PrefillWeight)
+		dW := sanitizeRecipeV2Vars(recipe.PDArtifacts.DecodeWeight)
+		if pW != "" && dW != "" && pW != dW {
+			weights["prefill_w"] = pW
+			weights["decode_w"] = dW
+		} else if pW != "" {
+			weights["default"] = pW
+		} else if dW != "" {
+			weights["default"] = dW
+		}
+	}
+
+	var hostHDK *model.RecipeV2HostHDK
+	if hr := recipe.HostRequirements; hr != nil && (strings.TrimSpace(hr.NPUDriverHDK) != "" || strings.TrimSpace(hr.NPUDriverHDKURI) != "") {
+		hostHDK = &model.RecipeV2HostHDK{
+			Version:    strings.TrimSpace(hr.NPUDriverHDK),
+			ArchiveURI: strings.TrimSpace(hr.NPUDriverHDKURI),
+		}
+	}
+
+	// Topology
+	topo := model.RecipeV2Topology{Mode: mode}
+	if mode != "colocated" {
+		pInfo := &model.RecipeV2Proxy{Mode: proxyModeV2}
+		if recipe.PDArtifacts != nil && (recipe.PDArtifacts.ProxyInterfaceDocURL != "" || len(recipe.PDArtifacts.ProxyInterfaceDocs) > 0) {
+			if len(recipe.PDArtifacts.ProxyInterfaceDocs) > 0 {
+				pInfo.InterfaceDoc = "docs/proxy/" + filepath.Base(recipe.PDArtifacts.ProxyInterfaceDocs[0].Filename)
+			} else {
+				pInfo.InterfaceDoc = recipe.PDArtifacts.ProxyInterfaceDocURL
+			}
+		}
+		topo.Proxy = pInfo
+		if kvProto == "none" && mode == "pd_memcache" {
+			kvProto = "mooncake"
+		}
+		kvt := &model.RecipeV2KVTransfer{
+			Protocol: kvProto,
+			Links:    []model.RecipeV2KVLink{{From: "prefill", To: "decode"}},
+		}
+		if mode == "pd_memcache" || pc.KVPoolEnabled {
+			tier := pc.KVPoolTier
+			if tier == "" {
+				tier = "DRAM"
+			}
+			kvt.KVPool = &model.RecipeV2KVPool{
+				Enabled:    true,
+				Tier:       tier,
+				DRAMGB:     pc.KVPoolDRAMGB,
+				NVMeDevice: "${DEDICATED_NVME_DEVICE}",
+			}
+		}
+		topo.KVTransfer = kvt
+	}
+
+	// Global ENV
+	rawDeployCfg := ""
+	if recipe.DeployContext != nil {
+		rawDeployCfg = recipe.DeployContext.DeployConfig
+	}
+	globalEnv := parseEnvMapFromDeployConfig(rawDeployCfg)
+
+	// Roles
+	roles := map[string]model.RecipeV2Role{}
+	defaultMounts := []string{
+		"/usr/local/Ascend/driver:/usr/local/Ascend/driver",
+		"${WEIGHT_DIR}:/models",
+	}
+	if mode != "colocated" {
+		// Prefill role
+		pWeightRef := "default"
+		if _, ok := weights["prefill_w"]; ok {
+			pWeightRef = "prefill_w"
+		}
+		pNodesPerRep := 1
+		pNPUsPerNode := npusPerNode
+		if pc.Prefill != nil && pc.Prefill.Nodes > 1 {
+			pNodesPerRep = pc.Prefill.Nodes
+		}
+		if pc.Prefill != nil && pc.Prefill.NPUs > 0 && pc.Prefill.NPUs < pNPUsPerNode {
+			pNPUsPerNode = pc.Prefill.NPUs
+		}
+		pInit := "dp_rpc"
+		pMaster := ""
+		pRankEnv := ""
+		if pNodesPerRep > 1 {
+			pMaster = "${PREFILL_HOST_IP}"
+			pRankEnv = "NODE_RANK"
+		}
+		pPar, pSched, pFeat := buildRoleParallelAndFeatures(pc.Prefill, recipe.Quantization, recipe.KVCacheDtype, pc.EnablePrefixCache)
+		pOverride := findRoleScript(recipe.Sections, "prefill")
+		roles["prefill"] = model.RecipeV2Role{
+			Kind:     "prefill",
+			Replicas: 1,
+			Placement: model.RecipeV2Placement{
+				NodesPerReplica: pNodesPerRep,
+				NPUsPerNode:     pNPUsPerNode,
+				DistributedInit: pInit,
+				MasterHost:      pMaster,
+				RPCPort:         "${DP_RPC_PORT}",
+				NodeRankEnv:     pRankEnv,
+			},
+			Container: model.RecipeV2Container{
+				ImageRef:       primaryImgKey,
+				WeightRef:      pWeightRef,
+				ShmSize:        "${SHM_SIZE}",
+				NetMode:        "host",
+				Ulimits:        []string{"memlock=-1:-1"},
+				VisibleDevices: "${VISIBLE_DEVICES}",
+				Mounts:         defaultMounts,
+			},
+			Parallelism: pPar,
+			Scheduler:   pSched,
+			Features:    pFeat,
+			Engine: model.RecipeV2Engine{
+				Type:           engineType,
+				Version:        engineVer,
+				Entrypoint:     defaultEngineEntrypoint(engineType),
+				ConfigFiles:    roleConfigFiles("prefill", recipe.Sections),
+				ScriptOverride: pOverride,
+			},
+			Healthcheck: &model.RecipeV2Healthcheck{
+				Port:        "${SERVICE_PORT}",
+				Path:        "/health",
+				TimeoutSec:  600,
+				IntervalSec: 5,
+			},
+		}
+
+		// Decode role
+		dImgRef := primaryImgKey
+		if _, ok := images["decode"]; ok {
+			dImgRef = "decode"
+		}
+		dWeightRef := "default"
+		if _, ok := weights["decode_w"]; ok {
+			dWeightRef = "decode_w"
+		}
+		dNodesPerRep := 1
+		dNPUsPerNode := npusPerNode
+		if pc.Decode != nil && pc.Decode.Nodes > 1 {
+			dNodesPerRep = pc.Decode.Nodes
+		}
+		if pc.Decode != nil && pc.Decode.NPUs > 0 && pc.Decode.NPUs < dNPUsPerNode {
+			dNPUsPerNode = pc.Decode.NPUs
+		}
+		dMaster := ""
+		dRankEnv := ""
+		if dNodesPerRep > 1 {
+			dMaster = "${DECODE_MASTER_IP}"
+			dRankEnv = "NODE_RANK"
+		}
+		dPar, dSched, dFeat := buildRoleParallelAndFeatures(pc.Decode, recipe.Quantization, recipe.KVCacheDtype, false)
+		dOverride := findRoleScript(recipe.Sections, "decode")
+		roles["decode"] = model.RecipeV2Role{
+			Kind:     "decode",
+			Replicas: 1,
+			Placement: model.RecipeV2Placement{
+				NodesPerReplica: dNodesPerRep,
+				NPUsPerNode:     dNPUsPerNode,
+				DistributedInit: "dp_rpc",
+				MasterHost:      dMaster,
+				RPCPort:         "${DP_RPC_PORT}",
+				NodeRankEnv:     dRankEnv,
+			},
+			Container: model.RecipeV2Container{
+				ImageRef:       dImgRef,
+				WeightRef:      dWeightRef,
+				ShmSize:        "${SHM_SIZE}",
+				NetMode:        "host",
+				Ulimits:        []string{"memlock=-1:-1"},
+				VisibleDevices: "${VISIBLE_DEVICES}",
+				Mounts:         defaultMounts,
+			},
+			Parallelism: dPar,
+			Scheduler:   dSched,
+			Features:    dFeat,
+			Engine: model.RecipeV2Engine{
+				Type:           engineType,
+				Version:        engineVer,
+				Entrypoint:     defaultEngineEntrypoint(engineType),
+				ConfigFiles:    roleConfigFiles("decode", recipe.Sections),
+				ScriptOverride: dOverride,
+			},
+			Healthcheck: &model.RecipeV2Healthcheck{
+				Port:        "${SERVICE_PORT}",
+				Path:        "/health",
+				TimeoutSec:  600,
+				IntervalSec: 5,
+			},
+		}
+
+		// Proxy role (when bundled)
+		if proxyMode == "bundled" {
+			pxImgRef := primaryImgKey
+			if _, ok := images["proxy"]; ok {
+				pxImgRef = "proxy"
+			}
+			roles["proxy"] = model.RecipeV2Role{
+				Kind:     "proxy",
+				Replicas: 1,
+				Placement: model.RecipeV2Placement{
+					NodesPerReplica: 1,
+					NPUsPerNode:     0,
+					DistributedInit: "none",
+				},
+				Container: model.RecipeV2Container{
+					ImageRef: pxImgRef,
+					NetMode:  "host",
+				},
+				Engine: model.RecipeV2Engine{
+					Type:           "custom",
+					Entrypoint:     "python3 proxy_router.py",
+					Args:           []string{"--prefill-hosts", "${PREFILL_HOST_IP}", "--decode-hosts", "${DECODE_HOST_IP}", "--port", "${PROXY_PORT}"},
+					ScriptOverride: findRoleScript(recipe.Sections, "proxy"),
+				},
+				Healthcheck: &model.RecipeV2Healthcheck{
+					Port:        "${PROXY_PORT}",
+					Path:        "/healthcheck",
+					TimeoutSec:  120,
+					IntervalSec: 5,
+				},
+			}
+		}
+	} else {
+		// Colocated role
+		cNodes := totalNodes
+		if cNodes <= 0 {
+			cNodes = 1
+		}
+		cInit := "none"
+		cMaster := ""
+		cRankEnv := ""
+		if cNodes > 1 {
+			cInit = "hccl"
+			cMaster = "${PREFILL_HOST_IP}"
+			cRankEnv = "NODE_RANK"
+		}
+		cPar, cSched, cFeat := buildRoleParallelAndFeatures(pc.Colocated, recipe.Quantization, recipe.KVCacheDtype, pc.EnablePrefixCache)
+		roles["colocated"] = model.RecipeV2Role{
+			Kind:     "colocated",
+			Replicas: 1,
+			Placement: model.RecipeV2Placement{
+				NodesPerReplica: cNodes,
+				NPUsPerNode:     npusPerNode,
+				DistributedInit: cInit,
+				MasterHost:      cMaster,
+				RPCPort:         "${DP_RPC_PORT}",
+				NodeRankEnv:     cRankEnv,
+			},
+			Container: model.RecipeV2Container{
+				ImageRef:       primaryImgKey,
+				WeightRef:      "default",
+				ShmSize:        "${SHM_SIZE}",
+				NetMode:        "host",
+				Ulimits:        []string{"memlock=-1:-1"},
+				VisibleDevices: "${VISIBLE_DEVICES}",
+				Mounts:         defaultMounts,
+			},
+			Parallelism: cPar,
+			Scheduler:   cSched,
+			Features:    cFeat,
+			Engine: model.RecipeV2Engine{
+				Type:           engineType,
+				Version:        engineVer,
+				Entrypoint:     defaultEngineEntrypoint(engineType),
+				ConfigFiles:    roleConfigFiles("colocated", recipe.Sections),
+				ScriptOverride: findRoleScript(recipe.Sections, "colocated"),
+			},
+			Healthcheck: &model.RecipeV2Healthcheck{
+				Port:        "${SERVICE_PORT}",
+				Path:        "/health",
+				TimeoutSec:  600,
+				IntervalSec: 5,
+			},
+		}
+	}
+
+	// Simulation provenance
+	var simV2 *model.RecipeV2Simulation
+	if sim := recipe.Simulation; sim != nil {
+		simV2 = &model.RecipeV2Simulation{
+			Engine:                  sim.Engine,
+			Mode:                    sim.Mode,
+			BackendMode:             sim.BackendMode,
+			RemoteJobID:             sim.RemoteJobID,
+			ModelID:                 sim.ModelID,
+			Device:                  sim.Device,
+			PDRatio:                 sim.PDRatio,
+			BalancedQPS:             sim.BalancedQPS,
+			RecommendedTotalDevices: sim.RecommendedTotalDevices,
+		}
+		if sim.BalancedQPS > 0 {
+			sla.BalancedQPS = sim.BalancedQPS
+		}
+	}
+
+	// Verification
+	ver := model.RecipeV2Verification{
+		ReportPath: "verify_report.json",
+	}
+	for _, sec := range recipe.Sections {
+		rel := bundleSectionRelPath(sec)
+		low := strings.ToLower(rel)
+		if ver.SmokeScript == "" && strings.Contains(low, "smoke") {
+			ver.SmokeScript = rel
+		} else if strings.Contains(low, "verify_target_sla") || strings.Contains(low, "sla_benchmark") {
+			ver.PerfScripts = append(ver.PerfScripts, rel)
+		} else if strings.Contains(low, "accuracy") {
+			ver.AccuracyScripts = append(ver.AccuracyScripts, rel)
+		}
+	}
+	for _, att := range recipe.VerifyAttachments {
+		safe := filepath.Base(strings.TrimSpace(att.Filename))
+		if safe == "" || safe == "." {
+			continue
+		}
+		cat := strings.ToLower(att.Category)
+		if strings.Contains(cat, "精度") || strings.Contains(cat, "accuracy") {
+			ver.AccuracyScripts = append(ver.AccuracyScripts, "tests/"+safe)
+		} else {
+			ver.PerfScripts = append(ver.PerfScripts, "tests/"+safe)
+		}
+	}
+	if gates.MaxTTFTMS > 0 || gates.MaxTPOTMS > 0 || gates.MaxRTF > 0 || gates.MinQPS > 0 {
+		ver.Gates = gates
+	}
+
+	reuseScope := recipe.ReuseScope
+	if reuseScope == "" {
+		reuseScope = "general"
+	}
+
+	return &model.RecipeV2{
+		APIVersion: "ascendrecipe.io/v2",
+		Metadata: model.RecipeV2Metadata{
+			RecipeID:           recipe.RecipeID,
+			GeneratedAt:        recipe.GeneratedAt,
+			SourceBaselineCode: recipe.SourceBaselineCode,
+			Maturity:           maturity,
+			BusinessType:       bt,
+			ReuseScope:         reuseScope,
+			CustomerName:       recipe.CustomerName,
+			FromSimulation:     recipe.FromSimulation,
+		},
+		Target: model.RecipeV2Target{
+			Model: model.RecipeV2Model{
+				Name:       recipe.ModelName,
+				Variant:    recipe.ModelVariant,
+				ServedName: servedName,
+			},
+			Hardware: model.RecipeV2Hardware{
+				Profile:     hwProfile,
+				ChipModel:   chipModel,
+				TotalNodes:  totalNodes,
+				NPUsPerNode: npusPerNode,
+				TotalNPUs:   totalNPUs,
+			},
+			Workload:    wl,
+			SLAExpected: sla,
+		},
+		Artifacts: model.RecipeV2Artifacts{
+			HostHDK: hostHDK,
+			Images:  images,
+			Weights: weights,
+		},
+		Topology:     topo,
+		Env:          globalEnv,
+		Roles:        roles,
+		Simulation:   simV2,
+		Verification: ver,
+	}
+}
+
+// MarshalRecipeV2YAML serializes a RecipeV2 struct into deterministic YAML v2 output.
+func MarshalRecipeV2YAML(r *model.RecipeV2) string {
+	if r == nil {
+		return ""
+	}
+	b, err := yaml.Marshal(r)
+	if err != nil {
+		return fmt.Sprintf("# yaml marshal error: %v\n", err)
+	}
+	header := "# AscendRecipe Declarative Deployment Recipe (ascendrecipe.io/v2)\n" +
+		"# Host-independent single source of truth; customize runtime IPs/NIC/ports/paths in config/cluster.env only.\n"
+	return header + string(b)
+}

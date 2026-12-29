@@ -108,6 +108,126 @@ func ApplySimulationToRecipe(recipe *model.DeploymentRecipe, req model.Recommend
 	}
 
 	prefixCacheEnabled := req.PrefixCacheHitRatio > 0 || baseline.PrefixCacheHitRatio > 0
+	if recipe.RecipeV2 != nil {
+		v2 := recipe.RecipeV2
+		v2.Metadata.FromSimulation = true
+		if sim.TTFTMS > 0 {
+			v2.Target.SLAExpected.TTFTMS = sim.TTFTMS
+		}
+		if sim.TPOTMS > 0 {
+			v2.Target.SLAExpected.TPOTMS = sim.TPOTMS
+		}
+		if sim.ThroughputTPS > 0 {
+			v2.Target.SLAExpected.ThroughputTPS = sim.ThroughputTPS
+		}
+		if sim.BalancedQPS > 0 {
+			v2.Target.SLAExpected.BalancedQPS = sim.BalancedQPS
+		}
+		v2.Simulation = &model.RecipeV2Simulation{
+			Engine:                  sim.Engine,
+			Mode:                    sim.Mode,
+			BackendMode:             sim.BackendMode,
+			RemoteJobID:             sim.RemoteJobID,
+			ModelID:                 sim.ModelID,
+			Device:                  sim.Device,
+			PDRatio:                 sim.PDRatio,
+			BalancedQPS:             sim.BalancedQPS,
+			RecommendedTotalDevices: sim.RecommendedTotalDevices,
+		}
+		if r, ok := v2.Roles["prefill"]; ok && sim.Mode != "disagg_decode" {
+			if sim.PInstances > 0 {
+				r.Replicas = sim.PInstances
+			}
+			if r.Parallelism == nil {
+				r.Parallelism = &model.RecipeV2Parallelism{}
+			}
+			if sim.PrefillTP > 0 {
+				r.Parallelism.TP = sim.PrefillTP
+			}
+			if sim.PrefillPP > 0 {
+				r.Parallelism.PP = sim.PrefillPP
+			}
+			if sim.PrefillDP > 0 {
+				r.Parallelism.DP = sim.PrefillDP
+			}
+			if sim.PrefillConcurrency > 0 {
+				if r.Scheduler == nil {
+					r.Scheduler = &model.RecipeV2Scheduler{}
+				}
+				r.Scheduler.MaxNumSeqs = sim.PrefillConcurrency
+			}
+			if req.MaxBatchedTokens > 0 {
+				if r.Scheduler == nil {
+					r.Scheduler = &model.RecipeV2Scheduler{}
+				}
+				r.Scheduler.MaxNumBatchedTokens = req.MaxBatchedTokens
+			}
+			if prefixCacheEnabled && r.Features != nil {
+				r.Features.EnablePrefixCache = true
+			}
+			v2.Roles["prefill"] = r
+		}
+		if r, ok := v2.Roles["decode"]; ok && sim.Mode != "disagg_prefill" {
+			if sim.DInstances > 0 {
+				r.Replicas = sim.DInstances
+			}
+			if r.Parallelism == nil {
+				r.Parallelism = &model.RecipeV2Parallelism{}
+			}
+			if sim.DecodeTP > 0 {
+				r.Parallelism.TP = sim.DecodeTP
+			}
+			if sim.DecodePP > 0 {
+				r.Parallelism.PP = sim.DecodePP
+			}
+			if sim.DecodeDP > 0 {
+				r.Parallelism.DP = sim.DecodeDP
+			}
+			if sim.DecodeConcurrency > 0 {
+				if r.Scheduler == nil {
+					r.Scheduler = &model.RecipeV2Scheduler{}
+				}
+				r.Scheduler.MaxNumSeqs = sim.DecodeConcurrency
+			}
+			if req.MaxBatchedTokens > 0 {
+				if r.Scheduler == nil {
+					r.Scheduler = &model.RecipeV2Scheduler{}
+				}
+				r.Scheduler.MaxNumBatchedTokens = req.MaxBatchedTokens
+			}
+			v2.Roles["decode"] = r
+		}
+		if r, ok := v2.Roles["colocated"]; ok && sim.Mode != "pd_ratio" {
+			if r.Parallelism == nil {
+				r.Parallelism = &model.RecipeV2Parallelism{}
+			}
+			if sim.TP > 0 {
+				r.Parallelism.TP = sim.TP
+			}
+			if sim.PP > 0 {
+				r.Parallelism.PP = sim.PP
+			}
+			if sim.DP > 0 {
+				r.Parallelism.DP = sim.DP
+			}
+			if sim.Concurrency > 0 {
+				if r.Scheduler == nil {
+					r.Scheduler = &model.RecipeV2Scheduler{}
+				}
+				r.Scheduler.MaxNumSeqs = sim.Concurrency
+			}
+			if req.MaxBatchedTokens > 0 {
+				if r.Scheduler == nil {
+					r.Scheduler = &model.RecipeV2Scheduler{}
+				}
+				r.Scheduler.MaxNumBatchedTokens = req.MaxBatchedTokens
+			}
+			if prefixCacheEnabled && r.Features != nil {
+				r.Features.EnablePrefixCache = true
+			}
+			v2.Roles["colocated"] = r
+		}
+	}
 	for i := range recipe.Sections {
 		sec := &recipe.Sections[i]
 		role := recipeSectionRole(sec)

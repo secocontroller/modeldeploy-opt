@@ -578,6 +578,7 @@ type DeploymentRecipe struct {
 	SimNote            string                    `json:"sim_note,omitempty"`
 	SimDiffs           []SimConfigDiff           `json:"sim_diffs,omitempty"`
 	Simulation         *SimulationOptimizeResult `json:"simulation,omitempty"`
+	RecipeV2           *RecipeV2                 `json:"recipe_v2,omitempty"`
 }
 
 // L1CheckItem represents one mandatory L1 pre-check gate verdict.
