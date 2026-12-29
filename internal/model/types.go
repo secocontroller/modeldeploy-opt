@@ -553,6 +553,7 @@ type DeploymentRecipe struct {
 	VerifyAttachments  []AttachmentFile          `json:"verify_attachments,omitempty"`
 	ManualAttachments  []AttachmentFile          `json:"manual_attachments,omitempty"`
 	ManualDocURL       string                    `json:"manual_doc_url,omitempty"`
+	PreflightScriptURL string                    `json:"preflight_script_url,omitempty"`
 	VerifyScriptURL    string                    `json:"verify_script_url,omitempty"`
 	WeightDistribution string                    `json:"weight_distribution,omitempty"`
 	KVTransferBackend  string                    `json:"kv_transfer_backend,omitempty"`

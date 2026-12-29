@@ -1753,7 +1753,11 @@
 
           <div class="bl-section">
             <h4>2. 宿主机环境预检脚本</h4>
-            <div v-if="!detailPreflightDeliverables.length" class="muted" style="font-size:12px;">暂无环境预检脚本</div>
+            <div v-if="detailPractice.preflight_script_url" class="bl-ro-field" style="margin-bottom:8px;">
+              <div class="bl-ro-label">外部脚本链接</div>
+              <div class="bl-ro-val mono"><a :href="detailPractice.preflight_script_url" target="_blank" style="color:#2563eb; word-break:break-all;">{{ detailPractice.preflight_script_url }}</a></div>
+            </div>
+            <div v-if="!detailPreflightDeliverables.length && !detailPractice.preflight_script_url" class="muted" style="font-size:12px;">暂无自定义预检脚本（导出部署包默认使用内置昇腾标准预检脚本）</div>
             <div v-for="d in detailPreflightDeliverables" :key="d.id" style="margin-bottom:10px;">
               <div class="code-wrap">
                 <div class="code-header">
@@ -3093,17 +3097,38 @@
 
           <!-- Card 2: 宿主机环境预检脚本 -->
           <div class="bl-section">
-            <div style="display:flex; justify-content:space-between; align-items:center; gap:12px; margin-bottom:10px; flex-wrap:wrap;">
-              <h4 style="margin:0;">2. 宿主机环境预检脚本</h4>
-              <div class="deliv-toolbar-actions">
-                <button type="button" class="btn btn-xs btn-outline" @click="triggerLocalFileImport('preflight_script')">上传脚本文件</button>
-                <button type="button" class="btn btn-xs btn-outline" @click="fillPracticeTemplate('preflight_script')">填充标准模板</button>
+            <h4>2. 宿主机环境预检脚本</h4>
+            <div class="deliv-layer-external">
+              <div class="deliv-layer-head">
+                <div class="deliv-layer-title" style="display:inline-flex; align-items:center; gap:6px;">
+                  <span>环境预检脚本</span>
+                  <span class="help-tip-icon" data-tip="留空时导出部署包自动使用内置昇腾标准预检脚本；支持填写外部脚本链接或上传 .sh 脚本，上传的脚本将直接打入部署包 scripts/00_preflight.sh 以支持离线一键执行。">?</span>
+                </div>
+                <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                  <button type="button" class="btn btn-xs btn-outline" @click="fillPracticeTemplate('preflight_script')">标准模板</button>
+                  <button type="button" class="btn btn-xs btn-primary" @click="triggerLocalFileImport('preflight_script')">+ 上传预检脚本</button>
+                </div>
+              </div>
+              <input class="form-control mono" v-model="newBlForm.practice.preflight_script_url" placeholder="预检脚本外部链接（https://... 或 obs://...）" />
+              <div v-if="newBlForm.practice.preflight_script" style="display:flex; justify-content:space-between; align-items:center; padding:6px 10px; border:1px solid #e2e8f0; border-radius:6px; margin-top:8px; font-size:12px; background:#f8fafc;">
+                <span>
+                  <span class="badge badge-blue" style="margin-right:6px;">00_preflight.sh</span>
+                  <span class="mono">{{ newBlForm.practice.preflight_script_name || '00_preflight.sh' }}</span>
+                  <span class="muted" style="margin-left:6px;">({{ formatBytes(getTextByteLength(newBlForm.practice.preflight_script)) }})</span>
+                </span>
+                <div style="display:flex; gap:6px;">
+                  <button type="button" class="btn btn-xs btn-outline" @click="showPreflightEditor = !showPreflightEditor">{{ showPreflightEditor ? '收起' : '预览/编辑' }}</button>
+                  <button type="button" class="btn btn-xs btn-outline" @click="downloadPreflightScript">下载</button>
+                  <button type="button" class="btn btn-xs btn-danger" @click="clearPreflightScript">删除</button>
+                </div>
+              </div>
+              <div v-if="showPreflightEditor" style="margin-top:8px;">
+                <div v-if="isNewBlMultiNode" style="margin-bottom:8px; padding:6px 10px; border-radius:6px; background:#eff6ff; border:1px solid #bfdbfe; color:#1e40af; font-size:11.5px;">
+                  多节点集群建议在预检脚本中包含 SSH 免密连通、节点间网卡 MTU 一致性及时间同步检查（点击「标准模板」可自动生成）。
+                </div>
+                <textarea class="form-control mono deliv-code-area" style="min-height:160px !important;" v-model="newBlForm.practice.preflight_script" placeholder="检查 MIN_HDK_VERSION（npu-smi info）、Host OS/内核、DDR 与 ulimit -l 锁页内存、网卡 MTU、权重盘/独立 NVMe 等宿主机环境约束"></textarea>
               </div>
             </div>
-            <div v-if="isNewBlMultiNode" style="margin-bottom:8px; padding:6px 10px; border-radius:6px; background:#eff6ff; border:1px solid #bfdbfe; color:#1e40af; font-size:11.5px;">
-              多节点集群建议在预检脚本中包含 SSH 免密连通、节点间网卡 MTU 一致性及时间同步检查（点击「填充标准模板」可自动生成）。
-            </div>
-            <textarea class="form-control mono deliv-code-area" style="min-height:130px !important;" v-model="newBlForm.practice.preflight_script" placeholder="检查 MIN_HDK_VERSION（npu-smi info）、Host OS/内核、DDR 与 ulimit -l 锁页内存、网卡 MTU、权重盘/独立 NVMe 等宿主机环境约束"></textarea>
           </div>
 
           <!-- Card 3: 验收测试脚本与部署手册 -->
@@ -3357,6 +3382,6 @@
 <script src="/assets/model-registry-store.js?v=20261229-01"></script>
 <script src="/assets/model-registry.js?v=20261229-06"></script>
 <script src="/assets/hardware-registry.js?v=20261229-07"></script>
-<script src="/assets/app.js?v=20261229-24"></script>
+<script src="/assets/app.js?v=20261229-25"></script>
 </body>
 </html>

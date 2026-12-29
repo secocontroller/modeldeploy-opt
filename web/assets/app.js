@@ -158,6 +158,7 @@ const app = createApp({
       newSlaReqDraft: { name: '', unit: '' },
       showAddSlaRes: false,
       newSlaResDraft: { name: '', unit: '' },
+      showPreflightEditor: false,
       npuPrecisionOptions: ['BF16', 'FP16', 'FP8', 'MXFP8', 'MXFP4', 'W8A8', 'W8A8C8', 'W4A8', 'W4A8C8', 'W4A16', 'W8A16'],
       registrySnapshot: { families: [], models: [], artifacts: [] },
       newBlForm: {
@@ -268,6 +269,8 @@ const app = createApp({
             }
           },
           preflight_script: '',
+          preflight_script_url: '',
+          preflight_script_name: '',
           risk_notes: '',
           host_requirements: {
             npu_driver_hdk: '',
@@ -2108,6 +2111,8 @@ const app = createApp({
             ...this.emptyNewBlForm().practice.host_requirements,
             ...((profile.practice && profile.practice.host_requirements) || {})
           },
+          preflight_script_url: (profile.practice && profile.practice.preflight_script_url) || '',
+          preflight_script_name: (profile.practice && profile.practice.preflight_script_name) || '',
           verify_attachments: Array.isArray(profile.practice && profile.practice.verify_attachments) ? [...profile.practice.verify_attachments] : [],
           verify_script_url: (profile.practice && profile.practice.verify_script_url) || '',
           manual_attachments: Array.isArray(profile.practice && profile.practice.manual_attachments) ? [...profile.practice.manual_attachments] : [],
@@ -2156,6 +2161,7 @@ const app = createApp({
       this.newBlDeliverableTab = this.isNewBlPDDisagg ? 'prefill' : 'colocated';
       this.showAddSlaReq = false;
       this.showAddSlaRes = false;
+      this.showPreflightEditor = false;
       this.showNewBaselineModal = true;
     },
 
@@ -3380,6 +3386,8 @@ const app = createApp({
             }
           },
           preflight_script: '',
+          preflight_script_url: '',
+          preflight_script_name: '',
           risk_notes: '',
           host_requirements: {
             npu_driver_hdk: '',
@@ -3413,6 +3421,7 @@ const app = createApp({
       this.newBlDeliverableTab = this.isNewBlPDDisagg ? 'prefill' : 'colocated';
       this.showAddSlaReq = false;
       this.showAddSlaRes = false;
+      this.showPreflightEditor = false;
       this.showNewBaselineModal = true;
     },
     selectNewBlDeployMode(mode) {
@@ -3567,12 +3576,39 @@ const app = createApp({
         this.roleSpec(r).launch_cmd = '';
       }
       this.newBlForm.practice[field] = templates[field] || '';
-      if (field === 'prefill_node_config' || field === 'decode_node_config' || field === 'colocated_node_config') {
+      if (field === 'preflight_script') {
+        this.newBlForm.practice.preflight_script_name = '00_preflight.sh';
+        this.showPreflightEditor = true;
+      } else if (field === 'prefill_node_config' || field === 'decode_node_config' || field === 'colocated_node_config') {
         this.scriptToConfigItems(field.replace('_node_config', ''));
       } else if (field === 'deploy_config') {
         this.clusterEnvScriptToItems();
       }
       this.showToast('已填充标准模板，可按需修改或导入本地文件');
+    },
+    getTextByteLength(text) {
+      if (!text) return 0;
+      if (typeof TextEncoder !== 'undefined') return new TextEncoder().encode(String(text)).length;
+      return String(text).length;
+    },
+    clearPreflightScript() {
+      this.newBlForm.practice.preflight_script = '';
+      this.newBlForm.practice.preflight_script_name = '';
+      this.showPreflightEditor = false;
+    },
+    downloadPreflightScript() {
+      const content = String((this.newBlForm.practice && this.newBlForm.practice.preflight_script) || '');
+      if (!content) return;
+      const filename = (this.newBlForm.practice && this.newBlForm.practice.preflight_script_name) || '00_preflight.sh';
+      const blob = new Blob([content], { type: 'text/x-shellscript;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
     },
     triggerLocalFileImport(field) {
       this.pendingFileImportField = field;
@@ -3593,7 +3629,9 @@ const app = createApp({
       const reader = new FileReader();
       reader.onload = () => {
         this.newBlForm.practice[field] = String(reader.result || '');
-        if (field === 'prefill_node_config' || field === 'decode_node_config' || field === 'colocated_node_config') {
+        if (field === 'preflight_script') {
+          this.newBlForm.practice.preflight_script_name = file.name;
+        } else if (field === 'prefill_node_config' || field === 'decode_node_config' || field === 'colocated_node_config') {
           const r = field.replace('_node_config', '');
           this.syncParallelFromScript(r);
           this.scriptToConfigItems(r);

@@ -574,6 +574,7 @@ func GenerateRecipe(req model.RecommendRequest, cand model.MatchCandidate, deliv
 	var verifyAtts []model.AttachmentFile
 	var manualAtts []model.AttachmentFile
 	manualDocURL := ""
+	preflightScriptURL := ""
 	verifyScriptURL := ""
 	weightDist := ""
 	kvBackend := ""
@@ -595,6 +596,7 @@ func GenerateRecipe(req model.RecommendRequest, cand model.MatchCandidate, deliv
 				HostRequirements     *model.HostEnvRequirements `json:"host_requirements"`
 				VerifyAttachments    []model.AttachmentFile     `json:"verify_attachments"`
 				VerifyScriptURL      string                     `json:"verify_script_url"`
+				PreflightScriptURL   string                     `json:"preflight_script_url"`
 				WeightDistribution   string                     `json:"weight_distribution"`
 				KVTransferBackend    string                     `json:"kv_transfer_backend"`
 				MultiNodeLauncher    string                     `json:"multi_node_launcher"`
@@ -614,6 +616,7 @@ func GenerateRecipe(req model.RecommendRequest, cand model.MatchCandidate, deliv
 			hostReqs = profExtra.Practice.HostRequirements
 			verifyAtts = profExtra.Practice.VerifyAttachments
 			verifyScriptURL = strings.TrimSpace(profExtra.Practice.VerifyScriptURL)
+			preflightScriptURL = strings.TrimSpace(profExtra.Practice.PreflightScriptURL)
 			weightDist = strings.TrimSpace(profExtra.Practice.WeightDistribution)
 			kvBackend = strings.TrimSpace(profExtra.Practice.KVTransferBackend)
 			multiNodeLauncher = strings.TrimSpace(profExtra.Practice.MultiNodeLauncher)
@@ -733,6 +736,7 @@ func GenerateRecipe(req model.RecommendRequest, cand model.MatchCandidate, deliv
 		VerifyAttachments:  verifyAtts,
 		ManualAttachments:  manualAtts,
 		ManualDocURL:       manualDocURL,
+		PreflightScriptURL: preflightScriptURL,
 		VerifyScriptURL:    verifyScriptURL,
 		WeightDistribution: weightDist,
 		KVTransferBackend:  kvBackend,
@@ -1281,6 +1285,9 @@ func BuildBundleTarGz(recipe *model.DeploymentRecipe) ([]byte, error) {
 				readme += fmt.Sprintf("- `docs/proxy/%s`\n", safe)
 			}
 		}
+	}
+	if recipe.PreflightScriptURL != "" {
+		readme += "\n## Host Preflight Script URL\n- " + recipe.PreflightScriptURL + "\n"
 	}
 	if recipe.VerifyScriptURL != "" {
 		readme += "\n## Verification Scripts URL\n- " + recipe.VerifyScriptURL + "\n"
