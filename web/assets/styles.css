@@ -1915,10 +1915,8 @@ tr:hover td { background: #fafcff; }
 
 .rec-workbench-head {
   display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 12px;
-  flex-wrap: wrap;
+  flex-direction: column;
+  gap: 10px;
   padding: 14px 16px;
   border-left: 4px solid var(--primary);
   background: #f8fafc;
@@ -1927,6 +1925,42 @@ tr:hover td { background: #fafcff; }
   border-right: 1px solid #e2e8f0;
   border-bottom: 1px solid #e2e8f0;
   margin-bottom: 14px;
+}
+.rec-wb-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.rec-kpi-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px 16px;
+  padding-top: 10px;
+  border-top: 1px dashed #cbd5e1;
+}
+.rec-kpi-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.rec-kpi-label {
+  font-size: 11px;
+  color: #64748b;
+  font-weight: 500;
+}
+.rec-kpi-val {
+  font-size: 12.5px;
+  color: #0f172a;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+@media (max-width: 960px) {
+  .rec-kpi-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 .rec-main-tabs {
   display: flex;

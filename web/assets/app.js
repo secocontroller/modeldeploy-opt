@@ -20,6 +20,7 @@ const app = createApp({
       showRecAdvanced: false,
       l1Expanded: false,
       simDiffExpanded: false,
+      showClusterParams: false,
       recipeViewTab: 'scripts',
       recipeRoleTab: 'prefill',
       recProgress: { visible: false, running: false, hasError: false, steps: [] },
@@ -898,8 +899,20 @@ const app = createApp({
       }
     },
 
+    clusterParamsSummary() {
+      const f = this.recForm || {};
+      const parts = [];
+      if (f.prefill_host_ip) parts.push((this.activeRecipe && this.activeRecipe.pd_artifacts ? 'P=' : 'IP=') + f.prefill_host_ip);
+      if (this.activeRecipe && this.activeRecipe.pd_artifacts && f.decode_host_ip) parts.push('D=' + f.decode_host_ip);
+      if (f.nic_name) parts.push('网卡 ' + f.nic_name);
+      if (f.visible_devices) parts.push('卡 ' + f.visible_devices);
+      if (f.service_port) parts.push('端口 ' + f.service_port);
+      return parts.join(' · ');
+    },
+
     applyCompletedRecipe(cand, recipe, useSim) {
       this.applySceneParamsToRecipe(recipe);
+      this.showClusterParams = !!(recipe && recipe.reuse_scope === 'customer_specific');
       this.activeRecipe = {
         ...recipe,
         from_simulation: !!recipe.from_simulation,

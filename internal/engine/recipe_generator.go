@@ -561,9 +561,9 @@ func GenerateRecipe(req model.RecommendRequest, cand model.MatchCandidate, deliv
 		risks = append([]string{headerWarn}, risks...)
 	}
 
-	targetHwSummary := fmt.Sprintf("%s · %s · %d节点 · %d卡", targetChip, deployFormLabel(deployForm), targetNodes, targetNPUs)
+	targetHwSummary := fmt.Sprintf("%s · %s · %d节点/%d卡", targetChip, deployFormLabel(deployForm), targetNodes, targetNPUs)
 	if targetCard != nil {
-		targetHwSummary = fmt.Sprintf("%s (%s) · %s · %d节点/%d卡 (总HBM %.0fGB)", targetCard.CardName, targetCard.FormFactor, deployFormLabel(deployForm), targetNodes, targetNPUs, targetCard.HBMCapacityGB*float64(targetNPUs))
+		targetHwSummary = fmt.Sprintf("%s · %d节点/%d卡 (总HBM %.0fGB)", targetCard.CardName, targetNodes, targetNPUs, targetCard.HBMCapacityGB*float64(targetNPUs))
 	}
 
 	var hostReqs *model.HostEnvRequirements
