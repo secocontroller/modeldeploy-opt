@@ -1,0 +1,294 @@
+package engine
+
+import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+
+	"modbaselib/internal/model"
+)
+
+func extractBundleToDir(t *testing.T, tarGz []byte, dest string) string {
+	t.Helper()
+	gr, err := gzip.NewReader(bytes.NewReader(tarGz))
+	if err != nil {
+		t.Fatalf("gzip open: %v", err)
+	}
+	defer gr.Close()
+	tr := tar.NewReader(gr)
+	var rootName string
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatalf("tar next: %v", err)
+		}
+		parts := strings.SplitN(hdr.Name, "/", 2)
+		if rootName == "" && len(parts) > 0 {
+			rootName = parts[0]
+		}
+		target := filepath.Join(dest, hdr.Name)
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", target, err)
+		}
+		data, err := io.ReadAll(tr)
+		if err != nil {
+			t.Fatalf("read %s: %v", hdr.Name, err)
+		}
+		mode := os.FileMode(hdr.Mode)
+		if mode == 0 {
+			mode = 0o644
+		}
+		if err := os.WriteFile(target, data, mode); err != nil {
+			t.Fatalf("write %s: %v", target, err)
+		}
+	}
+	return filepath.Join(dest, rootName)
+}
+
+func runBashCmd(t *testing.T, dir string, args ...string) (string, error) {
+	t.Helper()
+	cmd := exec.Command("bash", args...)
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+func TestBundleContractAndLifecycle(t *testing.T) {
+	cards := []model.AICardProfile{{
+		ID:                  1,
+		CardName:            "Ascend 950PR · Atlas 950 (32C/128G)",
+		ChipModel:           "Ascend 950PR",
+		ArchGeneration:      "A5",
+		HBMCapacityGB:       128,
+		HBMBandwidthGBs:     1600,
+		FP8TFLOPS:           f64p(865),
+		SupportedPrecisions: []string{"BF16", "FP8"},
+		HasOperatorProfile:  true,
+	}}
+	b := model.ScenarioBaseline{
+		ID:                 1,
+		Code:               "BL-CONTRACT-950PR-PD",
+		Title:              "Contract Test PD Baseline",
+		ModelID:            1,
+		ModelName:          "DeepSeek-V4.1-Flash",
+		ModelVariant:       "DeepSeek-V4.1-Flash-FP8",
+		CardID:             func() *int64 { id := int64(1); return &id }(),
+		ChipModel:          "Ascend 950PR",
+		NodeCount:          2,
+		NPUsPerNode:        8,
+		TotalNPUs:          16,
+		EngineName:         "vLLM",
+		EngineVersion:      "v0.35.0",
+		DeployMode:         "PD-Disaggregated",
+		Quantization:       "FP8",
+		TopologySummary:    "1P+1D",
+		InputLenAvg:        16384,
+		OutputLenAvg:       1024,
+		TTFTP90MS:          128,
+		TPOTP90MS:          8.6,
+		TotalThroughputTPS: 4200,
+		ImageURI:           "quay.io/ascend/vllm-ascend:v0.35.0-a5",
+		WeightURI:          "/data/models/dsv41",
+		ReuseScope:         "general",
+		Maturity:           "Verified-Prod",
+		PublishStatus:      "published",
+	}
+	req := model.RecommendRequest{
+		BaselineID:     b.ID,
+		CardID:         1,
+		ChipModel:      "Ascend 950PR",
+		NodeCount:      2,
+		TotalNPUs:      16,
+		InputLen:       16384,
+		OutputLen:      1024,
+		TargetTTFTMS:   150,
+		TargetTPOTMS:   10,
+		PrefillHostIP:  "10.10.1.11",
+		DecodeHostIP:   "10.10.1.12",
+		WeightDir:      "/data/models/dsv41",
+		VisibleDevices: "0-7",
+		ShmSize:        "512g",
+	}
+	cand := model.MatchCandidate{Baseline: b, TotalScore: 100, MatchTier: "T0", MatchGrade: "Exact", SLAFeasibility: "LIKELY_PASS"}
+	recipe := GenerateRecipe(req, cand, nil, cards)
+
+	tarGz, err := BuildBundleTarGz(recipe)
+	if err != nil {
+		t.Fatalf("BuildBundleTarGz: %v", err)
+	}
+	root := extractBundleToDir(t, tarGz, t.TempDir())
+
+	// 1. Required standardized bundle files
+	required := []string{
+		"manifest.json",
+		"recipe.yaml",
+		"README_DEPLOY.md",
+		"config/cluster.env",
+		"deploy_all.sh",
+		"scripts/00_preflight.sh",
+		"scripts/01_pull_artifacts.sh",
+		"scripts/02_run_containers.sh",
+		"scripts/03_start_services.sh",
+		"scripts/04_health_check.sh",
+	}
+	for _, rel := range required {
+		if _, err := os.Stat(filepath.Join(root, rel)); err != nil {
+			t.Fatalf("missing required bundle file %s: %v", rel, err)
+		}
+	}
+
+	// 2. Zero unreplaced {{KEY}} placeholders across all extracted files
+	phRe := regexp.MustCompile(`\{\{[A-Z0-9_]+\}\}`)
+	err = filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
+		if err != nil || info.IsDir() {
+			return err
+		}
+		raw, rErr := os.ReadFile(path)
+		if rErr != nil {
+			return rErr
+		}
+		if m := phRe.FindAllString(string(raw), -1); len(m) > 0 {
+			rel, _ := filepath.Rel(root, path)
+			t.Fatalf("unreplaced placeholder %v in %s", m, rel)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk failed: %v", err)
+	}
+
+	// 3. Validate manifest.json SHA256 and byte sizes
+	mBytes, err := os.ReadFile(filepath.Join(root, "manifest.json"))
+	if err != nil {
+		t.Fatalf("read manifest.json: %v", err)
+	}
+	var mf bundleManifest
+	if err := json.Unmarshal(mBytes, &mf); err != nil {
+		t.Fatalf("parse manifest.json: %v", err)
+	}
+	if mf.BundleSchemaVersion != "1.0" || mf.HasUnreplacedPlaceholders || len(mf.Files) < 8 {
+		t.Fatalf("unexpected manifest header: %+v", mf)
+	}
+	for _, f := range mf.Files {
+		data, err := os.ReadFile(filepath.Join(root, f.Path))
+		if err != nil {
+			t.Fatalf("missing manifest file %s: %v", f.Path, err)
+		}
+		sum := sha256.Sum256(data)
+		got := hex.EncodeToString(sum[:])
+		if got != f.SHA256 || len(data) != f.SizeBytes {
+			t.Fatalf("integrity mismatch for %s: got %s (%d), want %s (%d)", f.Path, got, len(data), f.SHA256, f.SizeBytes)
+		}
+	}
+
+	// 4. Verify recipe.yaml contains key immutable metadata
+	ryBytes, _ := os.ReadFile(filepath.Join(root, "recipe.yaml"))
+	ry := string(ryBytes)
+	for _, want := range []string{`schema_version: "1.0"`, "BL-CONTRACT-950PR-PD", "DeepSeek-V4.1-Flash", "PD-Disaggregated"} {
+		if !strings.Contains(ry, want) {
+			t.Fatalf("recipe.yaml missing %q:\n%s", want, ry)
+		}
+	}
+
+	// 5. bash -n syntax check on every .sh script
+	err = filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
+		if err != nil || info.IsDir() || !strings.HasSuffix(path, ".sh") {
+			return err
+		}
+		out, bErr := runBashCmd(t, root, "-n", path)
+		if bErr != nil {
+			t.Fatalf("bash -n failed for %s: %v\n%s", path, bErr, out)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk scripts failed: %v", err)
+	}
+
+	// 6. Full dry-run pipeline succeeds and generates verify_report.json
+	out, err := runBashCmd(t, root, "./deploy_all.sh", "--dry-run")
+	if err != nil {
+		t.Fatalf("deploy_all.sh --dry-run failed: %v\n%s", err, out)
+	}
+	reportPath := filepath.Join(root, "verify_report.json")
+	rb, err := os.ReadFile(reportPath)
+	if err != nil {
+		t.Fatalf("missing verify_report.json: %v\n%s", err, out)
+	}
+	var rep map[string]any
+	if err := json.Unmarshal(rb, &rep); err != nil {
+		t.Fatalf("invalid verify_report.json: %v\n%s", err, string(rb))
+	}
+	if rep["overall_status"] != "DRY_RUN" {
+		t.Fatalf("expected DRY_RUN report status, got %+v", rep)
+	}
+
+	// 7. Lifecycle actions: status, down, and offline prepare dry-run
+	if out, err := runBashCmd(t, root, "./deploy_all.sh", "status", "--dry-run"); err != nil {
+		t.Fatalf("status --dry-run failed: %v\n%s", err, out)
+	}
+	if out, err := runBashCmd(t, root, "./deploy_all.sh", "down", "--dry-run"); err != nil {
+		t.Fatalf("down --dry-run failed: %v\n%s", err, out)
+	}
+	offlineDir := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(offlineDir, "images"), 0o755)
+	_ = os.MkdirAll(filepath.Join(offlineDir, "weights"), 0o755)
+	_ = os.WriteFile(filepath.Join(offlineDir, "images", "vllm.tar"), []byte("dummy"), 0o644)
+	if out, err := runBashCmd(t, root, "./deploy_all.sh", "prepare", "--offline-dir", offlineDir, "--dry-run"); err != nil || !strings.Contains(out, "docker load -i") {
+		t.Fatalf("prepare --offline-dir --dry-run failed: err=%v\n%s", err, out)
+	}
+
+	// 8. Editing ONLY config/cluster.env passes integrity check AND propagates into docker run
+	envPath := filepath.Join(root, "config/cluster.env")
+	origEnv, _ := os.ReadFile(envPath)
+	editedEnv := strings.ReplaceAll(string(origEnv), "PREFILL_IMAGE='quay.io/ascend/vllm-ascend:v0.35.0-a5'", "PREFILL_IMAGE='registry.internal/custom/vllm:prod-v2'")
+	editedEnv = strings.ReplaceAll(editedEnv, "WEIGHT_DIR='/data/models/dsv41'", "WEIGHT_DIR='/mnt/nvme/weights-v2'")
+	editedEnv = strings.ReplaceAll(editedEnv, "VISIBLE_DEVICES='0-7'", "VISIBLE_DEVICES='4-7'")
+	editedEnv = strings.ReplaceAll(editedEnv, "SHM_SIZE='512g'", "SHM_SIZE='128g'")
+	if err := os.WriteFile(envPath, []byte(editedEnv), 0o644); err != nil {
+		t.Fatalf("write edited cluster.env: %v", err)
+	}
+	if out, err := runBashCmd(t, root, "./deploy_all.sh", "preflight", "--dry-run"); err != nil {
+		t.Fatalf("preflight should allow editing cluster.env, err=%v\n%s", err, out)
+	}
+	step2Out, err := runBashCmd(t, root, "./deploy_all.sh", "--only-step", "2", "--dry-run")
+	if err != nil {
+		t.Fatalf("step 2 dry-run failed: %v\n%s", err, step2Out)
+	}
+	for _, want := range []string{"registry.internal/custom/vllm:prod-v2", "/mnt/nvme/weights-v2", "ASCEND_VISIBLE_DEVICES=4-7", "--shm-size=128g"} {
+		if !strings.Contains(step2Out, want) {
+			t.Fatalf("expected runtime override %q in step 2 output:\n%s", want, step2Out)
+		}
+	}
+
+	// 9. Placeholder fail-fast gate in config/cluster.env must exit non-zero
+	badEnv := editedEnv + "\nEXTRA_TOKEN='{{REPLACE_ME}}'\n"
+	if err := os.WriteFile(envPath, []byte(badEnv), 0o644); err != nil {
+		t.Fatalf("write bad cluster.env: %v", err)
+	}
+	if out, err := runBashCmd(t, root, "./deploy_all.sh", "preflight", "--dry-run"); err == nil || !strings.Contains(out, "Unreplaced placeholders") {
+		t.Fatalf("expected placeholder gate failure, err=%v\n%s", err, out)
+	}
+	_ = os.WriteFile(envPath, []byte(editedEnv), 0o644)
+
+	// 10. Tampering with an immutable script must fail manifest SHA256 gate
+	s03Path := filepath.Join(root, "scripts/03_start_services.sh")
+	origS03, _ := os.ReadFile(s03Path)
+	_ = os.WriteFile(s03Path, append(origS03, []byte("\n# tampered\n")...), 0o755)
+	if out, err := runBashCmd(t, root, "./deploy_all.sh", "preflight", "--dry-run"); err == nil || !strings.Contains(out, "SHA256_MISMATCH") {
+		t.Fatalf("expected SHA256 integrity failure on tampered script, err=%v\n%s", err, out)
+	}
+}

@@ -4,11 +4,14 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 
@@ -27,8 +30,9 @@ var (
 	reMetaServiceURL     = regexp.MustCompile(`(ock\.mmc\.meta_service_url\s*=\s*tcp://)([^:\s]+)(:\d+)`)
 	reMetaCfgStoreURL    = regexp.MustCompile(`(ock\.mmc\.(?:meta_service|local_service)\.config_store_url\s*=\s*tcp://)([^:\s]+)(:\d+)`)
 	reNVMePathLine       = regexp.MustCompile(`(ubsio\.disk\.path\s*=\s*)([^\s]+)`)
-	reServedModelName    = regexp.MustCompile(`--served-model-name\s+["']?([^\s"'\\]+)`)
-	reEnvAssign          = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	reServedModelName       = regexp.MustCompile(`--served-model-name\s+["']?([^\s"'\\]+)`)
+	reEnvAssign             = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	reUnresolvedPlaceholder = regexp.MustCompile(`\{\{[A-Z0-9_]+\}\}`)
 )
 
 func applySceneParamOverrides(content, key string, req model.RecommendRequest) string {
@@ -1029,6 +1033,173 @@ PYEOF
 	return sections
 }
 
+type bundleEntry struct {
+	rel  string
+	data []byte
+	mode int64
+}
+
+type bundleManifestFile struct {
+	Path       string `json:"path"`
+	SHA256     string `json:"sha256"`
+	SizeBytes  int    `json:"size_bytes"`
+	Executable bool   `json:"executable"`
+}
+
+type bundleManifest struct {
+	BundleSchemaVersion     string                  `json:"bundle_schema_version"`
+	RecipeID                string                  `json:"recipe_id"`
+	SourceBaselineCode      string                  `json:"source_baseline_code"`
+	GeneratedAt             string                  `json:"generated_at"`
+	ModelName               string                  `json:"model_name"`
+	ModelVariant            string                  `json:"model_variant,omitempty"`
+	TargetHardware          string                  `json:"target_hardware"`
+	DeployMode              string                  `json:"deploy_mode"`
+	ProxyMode               string                  `json:"proxy_mode"`
+	ReuseScope              string                  `json:"reuse_scope,omitempty"`
+	CustomerName            string                  `json:"customer_name,omitempty"`
+	RestrictedItems         []string                `json:"restricted_items,omitempty"`
+	FromSimulation          bool                       `json:"from_simulation"`
+	HostRequirements        *model.HostEnvRequirements `json:"host_requirements,omitempty"`
+	EditableFiles           []string                   `json:"editable_files"`
+	HasUnreplacedPlaceholders bool                  `json:"has_unreplaced_placeholders"`
+	UnresolvedPlaceholders  []string                `json:"unresolved_placeholders"`
+	Files                   []bundleManifestFile    `json:"files"`
+}
+
+func yamlQuote(s string) string {
+	b, _ := json.Marshal(s)
+	return string(b)
+}
+
+func buildRecipeYAML(recipe *model.DeploymentRecipe) string {
+	proxyMode := strings.ToLower(strings.TrimSpace(recipe.ProxyMode))
+	if proxyMode != "custom" {
+		proxyMode = "bundled"
+	}
+	var sb strings.Builder
+	sb.WriteString("# AscendRecipe Immutable Deployment Recipe (host-independent)\n")
+	sb.WriteString("# Customize runtime IPs/NIC/ports/paths in config/cluster.env only.\n")
+	sb.WriteString("schema_version: \"1.0\"\n")
+	sb.WriteString("recipe_id: " + yamlQuote(recipe.RecipeID) + "\n")
+	sb.WriteString("generated_at: " + yamlQuote(recipe.GeneratedAt) + "\n")
+	sb.WriteString("source_baseline_code: " + yamlQuote(recipe.SourceBaselineCode) + "\n")
+	fmt.Fprintf(&sb, "from_simulation: %t\n", recipe.FromSimulation)
+	if recipe.ReuseScope != "" {
+		sb.WriteString("reuse_scope: " + yamlQuote(recipe.ReuseScope) + "\n")
+	}
+	if recipe.CustomerName != "" {
+		sb.WriteString("customer_name: " + yamlQuote(recipe.CustomerName) + "\n")
+	}
+	sb.WriteString("model:\n")
+	sb.WriteString("  name: " + yamlQuote(recipe.ModelName) + "\n")
+	sb.WriteString("  variant: " + yamlQuote(recipe.ModelVariant) + "\n")
+	sb.WriteString("hardware:\n")
+	sb.WriteString("  target: " + yamlQuote(recipe.TargetHardware) + "\n")
+	sb.WriteString("deployment:\n")
+	sb.WriteString("  mode: " + yamlQuote(recipe.DeployMode) + "\n")
+	sb.WriteString("  proxy_mode: " + yamlQuote(proxyMode) + "\n")
+	sb.WriteString("  topology_summary: " + yamlQuote(recipe.TopologySummary) + "\n")
+	sb.WriteString("  engine_summary: " + yamlQuote(recipe.EngineSummary) + "\n")
+	sb.WriteString("sla_expected:\n")
+	fmt.Fprintf(&sb, "  ttft_ms: %.2f\n", recipe.ExpectedTTFTMS)
+	fmt.Fprintf(&sb, "  tpot_ms: %.2f\n", recipe.ExpectedTPOTMS)
+	fmt.Fprintf(&sb, "  throughput_tps: %.2f\n", recipe.ExpectedThroughput)
+	sb.WriteString("artifacts:\n")
+	sb.WriteString("  image_uri: " + yamlQuote(recipe.ImageURI) + "\n")
+	sb.WriteString("  weight_uri: " + yamlQuote(recipe.WeightURI) + "\n")
+	if recipe.PDArtifacts != nil {
+		sb.WriteString("  pd:\n")
+		sb.WriteString("    prefill_image: " + yamlQuote(recipe.PDArtifacts.PrefillImage) + "\n")
+		sb.WriteString("    decode_image: " + yamlQuote(recipe.PDArtifacts.DecodeImage) + "\n")
+		if proxyMode == "bundled" {
+			sb.WriteString("    proxy_image: " + yamlQuote(recipe.PDArtifacts.ProxyImage) + "\n")
+		}
+		sb.WriteString("    prefill_weight: " + yamlQuote(recipe.PDArtifacts.PrefillWeight) + "\n")
+		sb.WriteString("    decode_weight: " + yamlQuote(recipe.PDArtifacts.DecodeWeight) + "\n")
+	}
+	if hr := recipe.HostRequirements; hr != nil && (strings.TrimSpace(hr.NPUDriverHDK) != "" || strings.TrimSpace(hr.NPUDriverHDKURI) != "") {
+		sb.WriteString("host_requirements:\n")
+		sb.WriteString("  npu_driver_hdk: " + yamlQuote(strings.TrimSpace(hr.NPUDriverHDK)) + "\n")
+		sb.WriteString("  npu_driver_hdk_uri: " + yamlQuote(strings.TrimSpace(hr.NPUDriverHDKURI)) + "\n")
+	}
+	if sim := recipe.Simulation; sim != nil {
+		sb.WriteString("simulation:\n")
+		sb.WriteString("  engine: " + yamlQuote(sim.Engine) + "\n")
+		sb.WriteString("  mode: " + yamlQuote(sim.Mode) + "\n")
+		sb.WriteString("  model_id: " + yamlQuote(sim.ModelID) + "\n")
+		sb.WriteString("  device: " + yamlQuote(sim.Device) + "\n")
+		if sim.Parallel != "" {
+			sb.WriteString("  parallel: " + yamlQuote(sim.Parallel) + "\n")
+		}
+		if sim.PDRatio > 0 {
+			fmt.Fprintf(&sb, "  pd_ratio: %.2f\n", sim.PDRatio)
+		}
+		if sim.PrefillParallel != "" {
+			sb.WriteString("  prefill_parallel: " + yamlQuote(sim.PrefillParallel) + "\n")
+		}
+		if sim.DecodeParallel != "" {
+			sb.WriteString("  decode_parallel: " + yamlQuote(sim.DecodeParallel) + "\n")
+		}
+		if sim.BalancedQPS > 0 {
+			fmt.Fprintf(&sb, "  balanced_qps: %.2f\n", sim.BalancedQPS)
+		}
+		if sim.RecommendedTotalDevices > 0 {
+			fmt.Fprintf(&sb, "  recommended_total_devices: %d\n", sim.RecommendedTotalDevices)
+		}
+	}
+	return sb.String()
+}
+
+func buildBundleManifest(recipe *model.DeploymentRecipe, entries []bundleEntry) ([]byte, error) {
+	proxyMode := strings.ToLower(strings.TrimSpace(recipe.ProxyMode))
+	if proxyMode != "custom" {
+		proxyMode = "bundled"
+	}
+	unresolvedSet := map[string]bool{}
+	files := make([]bundleManifestFile, 0, len(entries))
+	for _, e := range entries {
+		sum := sha256.Sum256(e.data)
+		files = append(files, bundleManifestFile{
+			Path:       e.rel,
+			SHA256:     hex.EncodeToString(sum[:]),
+			SizeBytes:  len(e.data),
+			Executable: (e.mode & 0o111) != 0,
+		})
+		for _, m := range reUnresolvedPlaceholder.FindAllString(string(e.data), -1) {
+			unresolvedSet[m] = true
+		}
+	}
+	sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })
+	unresolved := make([]string, 0, len(unresolvedSet))
+	for k := range unresolvedSet {
+		unresolved = append(unresolved, k)
+	}
+	sort.Strings(unresolved)
+
+	m := bundleManifest{
+		BundleSchemaVersion:       "1.0",
+		RecipeID:                  recipe.RecipeID,
+		SourceBaselineCode:        recipe.SourceBaselineCode,
+		GeneratedAt:               recipe.GeneratedAt,
+		ModelName:                 recipe.ModelName,
+		ModelVariant:              recipe.ModelVariant,
+		TargetHardware:            recipe.TargetHardware,
+		DeployMode:                recipe.DeployMode,
+		ProxyMode:                 proxyMode,
+		ReuseScope:                recipe.ReuseScope,
+		CustomerName:              recipe.CustomerName,
+		RestrictedItems:           recipe.RestrictedItems,
+		FromSimulation:            recipe.FromSimulation,
+		HostRequirements:          recipe.HostRequirements,
+		EditableFiles:             []string{"config/cluster.env"},
+		HasUnreplacedPlaceholders: len(unresolved) > 0,
+		UnresolvedPlaceholders:    unresolved,
+		Files:                     files,
+	}
+	return json.MarshalIndent(m, "", "  ")
+}
+
 // BuildBundleTarGz packages a DeploymentRecipe into an executable .tar.gz archive in memory.
 func BuildBundleTarGz(recipe *model.DeploymentRecipe) ([]byte, error) {
 	var buf bytes.Buffer
@@ -1059,32 +1230,42 @@ func BuildBundleTarGz(recipe *model.DeploymentRecipe) ([]byte, error) {
 - Image URI    : %s
 - Weight Path  : %s
 
-## Quick Start (One-Click Deployment)
+## Quick Start (One-Click Deployment & Lifecycle)
 ` + "```bash" + `
-# Dry-run the entire pipeline without pulling images or starting containers
+# Dry-run the entire pipeline (contract checks + runtime overrides + verify_report.json)
 ./deploy_all.sh --dry-run
 
 # Full 1-click deployment (00 preflight -> 01 pull -> 02 containers -> 03 services -> 04 health check)
-./deploy_all.sh
+./deploy_all.sh up
 
-# Resume from a specific step (e.g. after updating config/cluster.env)
-./deploy_all.sh --from-step 3
+# Individual lifecycle actions
+./deploy_all.sh preflight                 # Contract gates (placeholders + SHA256) + host checks
+./deploy_all.sh prepare                   # Pull images & weights (or --offline-dir /path/to/offline)
+./deploy_all.sh verify                    # Run L1->L3 health & smoke check -> verify_report.json
+./deploy_all.sh status                    # Show container status
+./deploy_all.sh logs --role prefill       # Tail service logs
+./deploy_all.sh down                      # Stop & remove managed containers
 
-# Deploy a single role on multi-node clusters
-./deploy_all.sh --role prefill
+# Resume from a specific step (after updating ONLY config/cluster.env)
+./deploy_all.sh up --from-step 2
+
+# Offline / air-gapped deployment (expects images/*.tar and weights/ under offline dir)
+./deploy_all.sh up --offline-dir /mnt/offline-bundle
 ` + "```" + `
 
 ## Directory Structure
 ` + "```text" + `
 .
-├── deploy_all.sh                 # Master 1-click orchestration (00 -> 04, --from-step / --dry-run / --role)
-├── config/cluster.env            # Global config (topology vars + Ascend HCCL / vLLM ENVs)
+├── manifest.json                 # Strong contract: schema, SHA256 integrity, placeholder & host metadata
+├── recipe.yaml                   # Immutable recipe spec (host-independent model/topology/SLA/artifacts)
+├── deploy_all.sh                 # Unified lifecycle entry (up/preflight/prepare/verify/status/logs/down)
+├── config/cluster.env            # ONLY file operators need to edit for target environment overrides
 ├── scripts/
-│   ├── 00_preflight.sh           # Step 1: Host preflight (custom script if present, else default checks)
-│   ├── 01_pull_artifacts.sh      # Step 2: Pull P/D/Proxy images & download weights into WEIGHT_DIR
-│   ├── 02_run_containers.sh      # Step 3: Launch P/D/Proxy containers via docker run
-│   ├── 03_start_services.sh      # Step 4: Execute service startup scripts inside containers
-│   └── 04_health_check.sh        # Step 5: L1->L3 health & smoke verification (prefers tests/*smoke*.sh)
+│   ├── 00_preflight.sh           # Step 0: Placeholder + SHA256 gates + host preflight checks
+│   ├── 01_pull_artifacts.sh      # Step 1: Online pull or --offline-dir image load & weight sync
+│   ├── 02_run_containers.sh      # Step 2: Launch P/D/Proxy containers (reads overrides from cluster.env)
+│   ├── 03_start_services.sh      # Step 3: Execute service startup scripts inside containers
+│   └── 04_health_check.sh        # Step 4: L1->L3 checks & structured verify_report.json output
 ├── weights/                      # Default local model weights directory
 ├── tests/                        # Performance / accuracy test scripts & smoke attachments
 └── docs/                         # Deployment manuals & docs/proxy/ interface docs
@@ -1147,18 +1328,16 @@ func BuildBundleTarGz(recipe *model.DeploymentRecipe) ([]byte, error) {
 		}
 	}
 
-	if err := addTarFile(tw, rootDir+"/README_DEPLOY.md", []byte(readme), 0o644); err != nil {
-		return nil, err
-	}
+	var entries []bundleEntry
+	entries = append(entries, bundleEntry{rel: "README_DEPLOY.md", data: []byte(readme), mode: 0o644})
+	entries = append(entries, bundleEntry{rel: "recipe.yaml", data: []byte(buildRecipeYAML(recipe)), mode: 0o644})
 
 	for _, sec := range recipe.Sections {
 		mode := int64(0o644)
 		if sec.Executable || strings.HasSuffix(sec.Filename, ".sh") {
 			mode = 0o755
 		}
-		if err := addTarFile(tw, rootDir+"/"+sec.Filename, []byte(sec.Content), mode); err != nil {
-			return nil, err
-		}
+		entries = append(entries, bundleEntry{rel: sec.Filename, data: []byte(sec.Content), mode: mode})
 	}
 	for _, att := range recipe.VerifyAttachments {
 		safe := filepath.Base(strings.TrimSpace(att.Filename))
@@ -1175,9 +1354,7 @@ func BuildBundleTarGz(recipe *model.DeploymentRecipe) ([]byte, error) {
 		if strings.HasSuffix(strings.ToLower(safe), ".sh") {
 			mode = 0o755
 		}
-		if err := addTarFile(tw, rootDir+"/tests/"+safe, raw, mode); err != nil {
-			return nil, err
-		}
+		entries = append(entries, bundleEntry{rel: "tests/" + safe, data: raw, mode: mode})
 	}
 	for _, att := range recipe.ManualAttachments {
 		safe := filepath.Base(strings.TrimSpace(att.Filename))
@@ -1190,9 +1367,7 @@ func BuildBundleTarGz(recipe *model.DeploymentRecipe) ([]byte, error) {
 				raw = decoded
 			}
 		}
-		if err := addTarFile(tw, rootDir+"/docs/"+safe, raw, 0o644); err != nil {
-			return nil, err
-		}
+		entries = append(entries, bundleEntry{rel: "docs/" + safe, data: raw, mode: 0o644})
 	}
 
 	if recipe.PDArtifacts != nil {
@@ -1207,32 +1382,34 @@ func BuildBundleTarGz(recipe *model.DeploymentRecipe) ([]byte, error) {
 					raw = decoded
 				}
 			}
-			if err := addTarFile(tw, rootDir+"/docs/proxy/"+safe, raw, 0o644); err != nil {
-				return nil, err
-			}
+			entries = append(entries, bundleEntry{rel: "docs/proxy/" + safe, data: raw, mode: 0o644})
 		}
 	}
 
 	// Generate standardized 1-click deployment layout
 	clusterEnv, deployAll, s00, s01, s02, s03, s04 := buildOneClickScripts(recipe)
-	generatedFiles := []struct {
-		rel  string
-		data string
-		mode int64
-	}{
-		{"config/cluster.env", clusterEnv, 0o644},
-		{"deploy_all.sh", deployAll, 0o755},
-		{"scripts/00_preflight.sh", s00, 0o755},
-		{"scripts/01_pull_artifacts.sh", s01, 0o755},
-		{"scripts/02_run_containers.sh", s02, 0o755},
-		{"scripts/03_start_services.sh", s03, 0o755},
-		{"scripts/04_health_check.sh", s04, 0o755},
-		{"weights/.gitkeep", "", 0o644},
-		{"tests/.gitkeep", "", 0o644},
-		{"docs/.gitkeep", "", 0o644},
+	generatedFiles := []bundleEntry{
+		{rel: "config/cluster.env", data: []byte(clusterEnv), mode: 0o644},
+		{rel: "deploy_all.sh", data: []byte(deployAll), mode: 0o755},
+		{rel: "scripts/00_preflight.sh", data: []byte(s00), mode: 0o755},
+		{rel: "scripts/01_pull_artifacts.sh", data: []byte(s01), mode: 0o755},
+		{rel: "scripts/02_run_containers.sh", data: []byte(s02), mode: 0o755},
+		{rel: "scripts/03_start_services.sh", data: []byte(s03), mode: 0o755},
+		{rel: "scripts/04_health_check.sh", data: []byte(s04), mode: 0o755},
+		{rel: "weights/.gitkeep", data: nil, mode: 0o644},
+		{rel: "tests/.gitkeep", data: nil, mode: 0o644},
+		{rel: "docs/.gitkeep", data: nil, mode: 0o644},
 	}
-	for _, gf := range generatedFiles {
-		if err := addTarFile(tw, rootDir+"/"+gf.rel, []byte(gf.data), gf.mode); err != nil {
+	entries = append(entries, generatedFiles...)
+
+	manifestBytes, err := buildBundleManifest(recipe, entries)
+	if err != nil {
+		return nil, err
+	}
+	entries = append(entries, bundleEntry{rel: "manifest.json", data: manifestBytes, mode: 0o644})
+
+	for _, e := range entries {
+		if err := addTarFile(tw, rootDir+"/"+e.rel, e.data, e.mode); err != nil {
 			return nil, err
 		}
 	}
@@ -1485,38 +1662,62 @@ COLOCATED_START_SCRIPT=%s
 
 	deployAll = `#!/usr/bin/env bash
 # ==============================================================================
-# AscendRecipe One-Click Deployment Orchestrator (deploy_all.sh)
+# AscendRecipe One-Click Deployment & Lifecycle Orchestrator (deploy_all.sh)
 # Pipeline: 00_preflight -> 01_pull_artifacts -> 02_run_containers -> 03_start_services -> 04_health_check
 # ==============================================================================
 set -euo pipefail
 
 BUNDLE_ROOT="$(cd "$(dirname "$0")" && pwd)"
 export BUNDLE_ROOT
+ACTION="up"
 FROM_STEP=0
 ONLY_STEP=""
 export DEPLOY_ROLE="all"
 export DRY_RUN=0
 export SKIP_PULL=0
+export SKIP_INTEGRITY=0
+export OFFLINE_DIR=""
 
 usage() {
   cat <<'EOF'
-Usage: ./deploy_all.sh [options]
+Usage: ./deploy_all.sh [action] [options]
+
+Actions:
+  up (default)         Run full pipeline (00 -> 04)
+  preflight            Run Step 00 (placeholder + SHA256 gates + host checks)
+  prepare              Run Step 01 (image pull/load & weight preparation)
+  verify               Run Step 04 (L1->L3 health & smoke -> verify_report.json)
+  status               Show managed container runtime status
+  logs                 Tail service logs inside managed containers
+  down                 Stop & remove managed containers
+
+Options:
   --from-step <0..4>   Resume pipeline starting from the specified step
   --only-step <0..4>   Execute only a single step
   --role <role>        all | prefill | decode | proxy | colocated (default: all)
-  --dry-run            Print commands without pulling images or starting containers
+  --offline-dir <dir>  Use local offline images/ & weights/ instead of online pull
+  --dry-run            Print commands without modifying containers or pulling artifacts
   --skip-pull          Skip docker pull & weight downloads in Step 1
+  --skip-integrity     Skip manifest.json SHA256 verification in Step 0
   -h, --help           Show this help message
 EOF
 }
+
+if [ $# -gt 0 ]; then
+  case "$1" in
+    up|preflight|prepare|verify|status|logs|down) ACTION="$1"; shift ;;
+  esac
+fi
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --from-step) FROM_STEP="$2"; shift 2 ;;
     --only-step) ONLY_STEP="$2"; shift 2 ;;
     --role) DEPLOY_ROLE="$2"; shift 2 ;;
+    --offline-dir) OFFLINE_DIR="$2"; shift 2 ;;
     --dry-run) DRY_RUN=1; shift ;;
     --skip-pull) SKIP_PULL=1; shift ;;
+    --skip-integrity) SKIP_INTEGRITY=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "[ERROR] Unknown option: $1"; usage; exit 1 ;;
   esac
@@ -1530,6 +1731,65 @@ if [ -f "${ENV_FILE}" ]; then
   set +a
 fi
 
+managed_containers() {
+  if [[ "${DEPLOY_MODE:-}" == *PD* || "${DEPLOY_MODE:-}" == *pd* ]] && [[ "${DEPLOY_MODE:-}" != *Colocated* && "${DEPLOY_MODE:-}" != *colocated* && "${DEPLOY_MODE:-}" != *混合* ]]; then
+    if [ "${DEPLOY_ROLE}" = "all" ] || [ "${DEPLOY_ROLE}" = "prefill" ]; then echo "prefill:ascend_prefill"; fi
+    if [ "${DEPLOY_ROLE}" = "all" ] || [ "${DEPLOY_ROLE}" = "decode" ]; then echo "decode:ascend_decode"; fi
+    if [ "${PROXY_MODE:-bundled}" != "custom" ] && { [ "${DEPLOY_ROLE}" = "all" ] || [ "${DEPLOY_ROLE}" = "proxy" ]; }; then echo "proxy:ascend_proxy"; fi
+  else
+    echo "colocated:ascend_colocated"
+  fi
+}
+
+case "${ACTION}" in
+  preflight) ONLY_STEP="0" ;;
+  prepare) ONLY_STEP="1" ;;
+  verify) ONLY_STEP="4" ;;
+  status)
+    echo "[STATUS] Baseline=${BASELINE_CODE:-unknown} Mode=${DEPLOY_MODE:-unknown} Role=${DEPLOY_ROLE} DryRun=${DRY_RUN}"
+    for item in $(managed_containers); do
+      role="${item%%:*}"
+      cname="${item#*:}"
+      if [ "${DRY_RUN}" = "1" ]; then
+        echo "[DRY-RUN] Would inspect container ${cname} (role=${role})"
+      elif command -v docker >/dev/null 2>&1; then
+        state="$(docker inspect -f '{{.State.Status}}' "${cname}" 2>/dev/null || echo missing)"
+        echo "  - role=${role} container=${cname} state=${state}"
+      else
+        echo "  - role=${role} container=${cname} state=docker-unavailable"
+      fi
+    done
+    exit 0
+    ;;
+  logs)
+    for item in $(managed_containers); do
+      role="${item%%:*}"
+      cname="${item#*:}"
+      log_file="/tmp/${role}_service.log"
+      echo "=== [LOGS] role=${role} container=${cname} file=${log_file} ==="
+      if [ "${DRY_RUN}" = "1" ]; then
+        echo "[DRY-RUN] Would run: docker exec ${cname} tail -n 80 ${log_file}"
+      else
+        docker exec "${cname}" tail -n 80 "${log_file}" || echo "[WARN] Unable to read ${log_file} in ${cname}"
+      fi
+    done
+    exit 0
+    ;;
+  down)
+    echo "[DOWN] Stopping managed containers (role=${DEPLOY_ROLE}, DryRun=${DRY_RUN})..."
+    for item in $(managed_containers); do
+      cname="${item#*:}"
+      if [ "${DRY_RUN}" = "1" ]; then
+        echo "[DRY-RUN] Would run: docker rm -f ${cname}"
+      else
+        docker rm -f "${cname}" >/dev/null 2>&1 && echo "  - removed ${cname}" || echo "  - ${cname} not present"
+      fi
+    done
+    echo "[DONE] Down action completed."
+    exit 0
+    ;;
+esac
+
 STEPS=(
   "0:scripts/00_preflight.sh:Host Preflight Check"
   "1:scripts/01_pull_artifacts.sh:Pull Images & Download Weights"
@@ -1539,7 +1799,7 @@ STEPS=(
 )
 
 echo "================================================================"
-echo "[DEPLOY] Baseline=${BASELINE_CODE:-unknown} Mode=${DEPLOY_MODE:-unknown} Role=${DEPLOY_ROLE} DryRun=${DRY_RUN}"
+echo "[DEPLOY] Action=${ACTION} Baseline=${BASELINE_CODE:-unknown} Mode=${DEPLOY_MODE:-unknown} Role=${DEPLOY_ROLE} DryRun=${DRY_RUN}"
 echo "================================================================"
 
 for entry in "${STEPS[@]}"; do
@@ -1562,27 +1822,83 @@ echo ""
 echo "[DONE] One-click deployment pipeline completed successfully."
 `
 
-	// Step 0: Preflight
+	// Step 0: Preflight (always run Fail-Fast contract gates first)
+	contractGates := `BUNDLE_ROOT="${BUNDLE_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"
+DRY_RUN="${DRY_RUN:-0}"
+SKIP_INTEGRITY="${SKIP_INTEGRITY:-0}"
+ENV_FILE="${BUNDLE_ROOT}/config/cluster.env"
+if [ -f "${ENV_FILE}" ]; then
+  set -a; source "${ENV_FILE}"; set +a
+fi
+
+# Gate 1: Fail-Fast unreplaced placeholder check on config/cluster.env
+if [ -f "${ENV_FILE}" ]; then
+  if grep -nE '[{][{][A-Z0-9_]+[}][}]' "${ENV_FILE}" >/dev/null 2>&1; then
+    echo "[FAIL] Unreplaced placeholders detected in config/cluster.env:"
+    grep -nE '[{][{][A-Z0-9_]+[}][}]' "${ENV_FILE}" || true
+    echo "[REMEDIATION] Fill in all placeholder values in config/cluster.env before deploying."
+    exit 1
+  fi
+  echo "[GATE OK] No unreplaced placeholders in config/cluster.env."
+fi
+
+# Gate 2: Fail-Fast manifest.json SHA256 integrity verification (skips operator-editable config/cluster.env)
+MANIFEST_FILE="${BUNDLE_ROOT}/manifest.json"
+if [ "${SKIP_INTEGRITY}" != "1" ] && [ -f "${MANIFEST_FILE}" ]; then
+  if command -v python3 >/dev/null 2>&1; then
+    python3 - "${BUNDLE_ROOT}" "${MANIFEST_FILE}" <<'PYEOF'
+import hashlib, json, os, sys
+root, mpath = sys.argv[1], sys.argv[2]
+with open(mpath, "r", encoding="utf-8") as f:
+    m = json.load(f)
+editable = set(m.get("editable_files") or ["config/cluster.env"])
+bad = []
+checked = 0
+for item in m.get("files") or []:
+    rel = item["path"]
+    if rel in editable:
+        continue
+    fpath = os.path.join(root, rel)
+    if not os.path.exists(fpath):
+        bad.append(f"MISSING {rel}")
+        continue
+    h = hashlib.sha256()
+    with open(fpath, "rb") as rf:
+        h.update(rf.read())
+    digest = h.hexdigest()
+    if digest != item["sha256"]:
+        bad.append(f"SHA256_MISMATCH {rel} (expected {item['sha256'][:12]}..., got {digest[:12]}...)")
+    checked += 1
+if bad:
+    print("[FAIL] Bundle integrity verification failed:")
+    for line in bad:
+        print("  - " + line)
+    print("[REMEDIATION] Re-export the bundle or pass --skip-integrity only if you intentionally modified scripts.")
+    sys.exit(1)
+print(f"[GATE OK] Manifest SHA256 integrity verified ({checked} immutable files).")
+PYEOF
+  else
+    echo "[WARN] python3 not found; skipping manifest.json SHA256 verification."
+  fi
+fi
+
+if [ "${DRY_RUN}" = "1" ]; then
+  echo "[DRY-RUN] Contract gates passed; skipping live host hardware checks."
+  exit 0
+fi
+`
+
 	if strings.TrimSpace(ctx.PreflightScript) != "" {
 		s00 = fmt.Sprintf(`#!/usr/bin/env bash
 set -euo pipefail
-BUNDLE_ROOT="${BUNDLE_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"
-if [ -f "${BUNDLE_ROOT}/config/cluster.env" ]; then
-  set -a; source "${BUNDLE_ROOT}/config/cluster.env"; set +a
-fi
+%s
 echo "[00_PREFLIGHT] Running baseline-provided host preflight script..."
 # --- Begin baseline preflight script ---
 %s
 # --- End baseline preflight script ---
-`, ctx.PreflightScript)
+`, contractGates, ctx.PreflightScript)
 	} else {
-		s00 = `#!/usr/bin/env bash
-set -euo pipefail
-BUNDLE_ROOT="${BUNDLE_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"
-if [ -f "${BUNDLE_ROOT}/config/cluster.env" ]; then
-  set -a; source "${BUNDLE_ROOT}/config/cluster.env"; set +a
-fi
-
+		s00 = "#!/usr/bin/env bash\nset -euo pipefail\n" + contractGates + `
 FAIL=0
 echo "[00_PREFLIGHT] Running default Ascend NPU host preflight checks..."
 if ! command -v npu-smi >/dev/null 2>&1; then
@@ -1639,13 +1955,14 @@ echo "[PASS] Default host preflight passed."
 `
 	}
 
-	// Step 1: Pull artifacts
+	// Step 1: Pull artifacts (supports --offline-dir for air-gapped sites)
 	s01 = `#!/usr/bin/env bash
 set -euo pipefail
 BUNDLE_ROOT="${BUNDLE_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"
 DRY_RUN="${DRY_RUN:-0}"
 SKIP_PULL="${SKIP_PULL:-0}"
 DEPLOY_ROLE="${DEPLOY_ROLE:-all}"
+OFFLINE_DIR="${OFFLINE_DIR:-}"
 if [ -f "${BUNDLE_ROOT}/config/cluster.env" ]; then
   set -a; source "${BUNDLE_ROOT}/config/cluster.env"; set +a
 fi
@@ -1661,6 +1978,28 @@ run_cmd() {
     "$@"
   fi
 }
+
+if [ -n "${OFFLINE_DIR}" ]; then
+  echo "[01_PULL] Offline mode enabled: OFFLINE_DIR=${OFFLINE_DIR}"
+  IMG_SEARCH="${OFFLINE_DIR}/images"
+  [ -d "${IMG_SEARCH}" ] || IMG_SEARCH="${OFFLINE_DIR}"
+  for tarf in "${IMG_SEARCH}"/*.tar "${IMG_SEARCH}"/*.tar.gz; do
+    [ -f "${tarf}" ] || continue
+    echo "[01_PULL] Loading offline image archive: ${tarf}"
+    run_cmd docker load -i "${tarf}"
+  done
+  if [ -d "${OFFLINE_DIR}/weights" ]; then
+    echo "[01_PULL] Offline weights directory detected: ${OFFLINE_DIR}/weights -> ${WEIGHT_DIR:-${BUNDLE_ROOT}/weights}"
+    if [ "${DRY_RUN}" = "1" ]; then
+      echo "[DRY-RUN] Would sync ${OFFLINE_DIR}/weights into ${WEIGHT_DIR:-${BUNDLE_ROOT}/weights}"
+    else
+      mkdir -p "${WEIGHT_DIR:-${BUNDLE_ROOT}/weights}"
+      cp -rn "${OFFLINE_DIR}/weights/." "${WEIGHT_DIR:-${BUNDLE_ROOT}/weights}/"
+    fi
+  fi
+  echo "[PASS] Offline artifact preparation complete."
+  exit 0
+fi
 
 pull_image() {
   local img="$1"
@@ -1801,10 +2140,23 @@ launch_container() {
   local cmd_str="$3"
   local img="$4"
   local orig_img="${5:-}"
+  local orig_weight_dir="${6:-}"
+  local orig_vis="${7:-}"
+  local orig_shm="${8:-}"
 
-  # If operator overrode *_IMAGE in config/cluster.env, replace the baked image tag in-place
+  # Apply runtime overrides from config/cluster.env without re-exporting the bundle
   if [ -n "${orig_img}" ] && [ -n "${img}" ] && [ "${orig_img}" != "${img}" ]; then
     cmd_str="${cmd_str//${orig_img}/${img}}"
+  fi
+  if [ -n "${orig_weight_dir}" ] && [ -n "${WEIGHT_DIR:-}" ] && [ "${orig_weight_dir}" != "${WEIGHT_DIR}" ]; then
+    cmd_str="${cmd_str//${orig_weight_dir}/${WEIGHT_DIR}}"
+  fi
+  if [ -n "${orig_vis}" ] && [ -n "${VISIBLE_DEVICES:-}" ] && [ "${orig_vis}" != "${VISIBLE_DEVICES}" ]; then
+    cmd_str="${cmd_str//ASCEND_VISIBLE_DEVICES=${orig_vis}/ASCEND_VISIBLE_DEVICES=${VISIBLE_DEVICES}}"
+    cmd_str="${cmd_str//ASCEND_RT_VISIBLE_DEVICES=${orig_vis}/ASCEND_RT_VISIBLE_DEVICES=${VISIBLE_DEVICES}}"
+  fi
+  if [ -n "${orig_shm}" ] && [ -n "${SHM_SIZE:-}" ] && [ "${orig_shm}" != "${SHM_SIZE}" ]; then
+    cmd_str="${cmd_str//--shm-size=${orig_shm}/--shm-size=${SHM_SIZE}}"
   fi
 
   # Normalize --name, and ensure --env-file, --ulimit memlock and bundle mount are attached cleanly
@@ -1872,23 +2224,23 @@ launch_container() {
 
 if %t; then
   if [ "${DEPLOY_ROLE}" = "all" ] || [ "${DEPLOY_ROLE}" = "prefill" ]; then
-    launch_container "prefill" "ascend_prefill" %s "${PREFILL_IMAGE:-}" %s
+    launch_container "prefill" "ascend_prefill" %s "${PREFILL_IMAGE:-}" %s %s %s %s
   fi
   if [ "${DEPLOY_ROLE}" = "all" ] || [ "${DEPLOY_ROLE}" = "decode" ]; then
-    launch_container "decode" "ascend_decode" %s "${DECODE_IMAGE:-}" %s
+    launch_container "decode" "ascend_decode" %s "${DECODE_IMAGE:-}" %s %s %s %s
   fi
   if [ "${PROXY_MODE:-bundled}" != "custom" ] && { [ "${DEPLOY_ROLE}" = "all" ] || [ "${DEPLOY_ROLE}" = "proxy" ]; }; then
-    launch_container "proxy" "ascend_proxy" %s "${PROXY_IMAGE:-}" %s
+    launch_container "proxy" "ascend_proxy" %s "${PROXY_IMAGE:-}" %s %s %s %s
   fi
 else
-  launch_container "colocated" "ascend_colocated" %s "${IMAGE_URI:-}" %s
+  launch_container "colocated" "ascend_colocated" %s "${IMAGE_URI:-}" %s %s %s %s
 fi
 echo "[PASS] Container launch step complete."
 `, pdMode,
-		shellSingleQuote(prefillDocker), shellSingleQuote(prefillImg),
-		shellSingleQuote(decodeDocker), shellSingleQuote(decodeImg),
-		shellSingleQuote(proxyDocker), shellSingleQuote(proxyImg),
-		shellSingleQuote(colocatedDocker), shellSingleQuote(recipe.ImageURI),
+		shellSingleQuote(prefillDocker), shellSingleQuote(prefillImg), shellSingleQuote(localWeightDir), shellSingleQuote(ctx.VisibleDevices), shellSingleQuote(ctx.ShmSize),
+		shellSingleQuote(decodeDocker), shellSingleQuote(decodeImg), shellSingleQuote(localWeightDir), shellSingleQuote(ctx.VisibleDevices), shellSingleQuote(ctx.ShmSize),
+		shellSingleQuote(proxyDocker), shellSingleQuote(proxyImg), shellSingleQuote(localWeightDir), shellSingleQuote(ctx.VisibleDevices), shellSingleQuote(ctx.ShmSize),
+		shellSingleQuote(colocatedDocker), shellSingleQuote(recipe.ImageURI), shellSingleQuote(localWeightDir), shellSingleQuote(ctx.VisibleDevices), shellSingleQuote(ctx.ShmSize),
 	)
 
 	// Step 3: Start services
@@ -1934,7 +2286,7 @@ fi
 echo "[PASS] Service start commands dispatched."
 `, pdMode)
 
-	// Step 4: Health & Smoke check
+	// Step 4: Health & Smoke check + structured verify_report.json
 	s04 = fmt.Sprintf(`#!/usr/bin/env bash
 set -euo pipefail
 BUNDLE_ROOT="${BUNDLE_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"
@@ -1942,20 +2294,85 @@ DRY_RUN="${DRY_RUN:-0}"
 DEPLOY_ROLE="${DEPLOY_ROLE:-all}"
 HEALTH_TIMEOUT_SEC="${HEALTH_TIMEOUT_SEC:-600}"
 HEALTH_INTERVAL_SEC="${HEALTH_INTERVAL_SEC:-5}"
+VERIFY_REPORT_PATH="${VERIFY_REPORT_PATH:-${BUNDLE_ROOT}/verify_report.json}"
 if [ -f "${BUNDLE_ROOT}/config/cluster.env" ]; then
   set -a; source "${BUNDLE_ROOT}/config/cluster.env"; set +a
 fi
 
+REPORT_STATUS="FAIL"
+REPORT_ENDPOINT=""
+REPORT_CHECKS=""
+
+append_check() {
+  local line="$1"
+  if [ -z "${REPORT_CHECKS}" ]; then
+    REPORT_CHECKS="${line}"
+  else
+    REPORT_CHECKS="${REPORT_CHECKS}"$'\n'"${line}"
+  fi
+}
+
+write_report() {
+  local status="$1"
+  local ts
+  ts="$(date -u +"%%Y-%%m-%%dT%%H:%%M:%%SZ")"
+  if command -v python3 >/dev/null 2>&1; then
+    python3 - "${VERIFY_REPORT_PATH}" "${status}" "${ts}" "${REPORT_ENDPOINT}" "${REPORT_CHECKS}" <<'PYEOF'
+import json, os, sys
+out_path, status, ts, endpoint, checks_raw = sys.argv[1:6]
+checks = []
+for line in checks_raw.splitlines():
+    if not line.strip():
+        continue
+    parts = line.split("|", 2)
+    checks.append({
+        "name": parts[0],
+        "status": parts[1] if len(parts) > 1 else status,
+        "detail": parts[2] if len(parts) > 2 else "",
+    })
+report = {
+    "schema_version": "1.0",
+    "timestamp": ts,
+    "baseline_code": os.environ.get("BASELINE_CODE", ""),
+    "model_name": os.environ.get("MODEL_NAME", ""),
+    "deploy_mode": os.environ.get("DEPLOY_MODE", ""),
+    "role": os.environ.get("DEPLOY_ROLE", "all"),
+    "dry_run": os.environ.get("DRY_RUN", "0") == "1",
+    "overall_status": status,
+    "endpoint": endpoint,
+    "checks": checks,
+}
+with open(out_path, "w", encoding="utf-8") as f:
+    json.dump(report, f, ensure_ascii=False, indent=2)
+PYEOF
+  else
+    printf '{"schema_version":"1.0","timestamp":"%%s","baseline_code":"%%s","deploy_mode":"%%s","role":"%%s","dry_run":%%s,"overall_status":"%%s","endpoint":"%%s"}\n' \
+      "${ts}" "${BASELINE_CODE:-}" "${DEPLOY_MODE:-}" "${DEPLOY_ROLE}" "$( [ "${DRY_RUN}" = "1" ] && echo true || echo false )" "${status}" "${REPORT_ENDPOINT}" > "${VERIFY_REPORT_PATH}"
+  fi
+  echo "[REPORT] Wrote verification report to ${VERIFY_REPORT_PATH} (overall_status=${status})"
+}
+
+trap 'rc=$?; if [ "${rc}" -ne 0 ]; then write_report "FAIL"; fi' EXIT
+
 if [ "${DRY_RUN}" = "1" ]; then
   echo "[DRY-RUN] Would run L1 container checks, L2 /health polling, and L3 smoke inference (or custom tests/*smoke*.sh)."
+  append_check "L1_containers|DRY_RUN|Skipped in dry-run"
+  append_check "L2_health|DRY_RUN|Skipped in dry-run"
+  append_check "L3_smoke|DRY_RUN|Skipped in dry-run"
+  REPORT_STATUS="DRY_RUN"
+  write_report "${REPORT_STATUS}"
   exit 0
 fi
 
 # Prefer baseline-provided functional smoke script in tests/
 CUSTOM_SMOKE="$(find "${BUNDLE_ROOT}/tests" -maxdepth 1 -type f -name '*smoke*.sh' 2>/dev/null | head -n 1 || true)"
 if [ -n "${CUSTOM_SMOKE}" ]; then
+  REPORT_ENDPOINT="http://${PROXY_HOST_IP:-127.0.0.1}:${PROXY_PORT:-1999}"
   echo "[04_HEALTH] Detected custom smoke script: ${CUSTOM_SMOKE}"
-  SERVICE_URL="http://${PROXY_HOST_IP:-127.0.0.1}:${PROXY_PORT:-1999}" bash "${CUSTOM_SMOKE}"
+  SERVICE_URL="${REPORT_ENDPOINT}" bash "${CUSTOM_SMOKE}"
+  append_check "custom_smoke|PASS|${CUSTOM_SMOKE}"
+  REPORT_STATUS="PASS"
+  write_report "${REPORT_STATUS}"
   echo "[PASS] Custom smoke verification passed."
   exit 0
 fi
@@ -1965,9 +2382,11 @@ check_container() {
   local running
   running="$(docker inspect -f '{{.State.Running}}' "${cname}" 2>/dev/null || echo false)"
   if [ "${running}" != "true" ]; then
+    append_check "container:${cname}|FAIL|state=${running}"
     echo "[FAIL] Container ${cname} is not running (state=${running})."
     exit 1
   fi
+  append_check "container:${cname}|PASS|running"
   echo "[L1 OK] Container ${cname} is running."
 }
 
@@ -1979,11 +2398,13 @@ poll_url() {
     local code
     code="$(curl -sS -o /dev/null -w '%%{http_code}' "${url}" 2>/dev/null || echo 000)"
     if [ "${code}" = "200" ]; then
+      append_check "health:${url}|PASS|HTTP 200"
       echo "[L2 OK] ${url} -> HTTP 200"
       return 0
     fi
     sleep "${HEALTH_INTERVAL_SEC}"
   done
+  append_check "health:${url}|FAIL|timeout"
   echo "[FAIL] Timed out waiting for HTTP 200 from ${url}"
   exit 1
 }
@@ -1998,26 +2419,33 @@ if %t; then
     poll_url "http://${DECODE_HOST_IP:-127.0.0.1}:${SERVICE_PORT:-8000}/health"
   fi
   if [ "${PROXY_MODE:-bundled}" = "custom" ]; then
+    append_check "proxy_smoke|SKIP|PROXY_MODE=custom"
     echo "[INFO] PROXY_MODE=custom: skipping Proxy E2E smoke check. Refer to docs/proxy/ to wire your customer Proxy."
+    REPORT_STATUS="PASS"
+    write_report "${REPORT_STATUS}"
     exit 0
   fi
   if [ "${DEPLOY_ROLE}" = "all" ] || [ "${DEPLOY_ROLE}" = "proxy" ]; then
     check_container "ascend_proxy"
-    ENDPOINT="http://${PROXY_HOST_IP:-127.0.0.1}:${PROXY_PORT:-1999}"
-    poll_url "${ENDPOINT}/healthcheck"
-    echo "[L3] Sending minimal chat completion smoke request to ${ENDPOINT} ..."
-    RESP="$(curl -sfS "${ENDPOINT}/v1/chat/completions" -H 'Content-Type: application/json' -d "{\"model\":\"${SERVED_MODEL_NAME:-dsv41}\",\"messages\":[{\"role\":\"user\",\"content\":\"What is 1+1?\"}],\"max_tokens\":16,\"temperature\":0}")"
+    REPORT_ENDPOINT="http://${PROXY_HOST_IP:-127.0.0.1}:${PROXY_PORT:-1999}"
+    poll_url "${REPORT_ENDPOINT}/healthcheck"
+    echo "[L3] Sending minimal chat completion smoke request to ${REPORT_ENDPOINT} ..."
+    RESP="$(curl -sfS "${REPORT_ENDPOINT}/v1/chat/completions" -H 'Content-Type: application/json' -d "{\"model\":\"${SERVED_MODEL_NAME:-dsv41}\",\"messages\":[{\"role\":\"user\",\"content\":\"What is 1+1?\"}],\"max_tokens\":16,\"temperature\":0}")"
+    append_check "smoke:${REPORT_ENDPOINT}|PASS|chat completion succeeded"
     echo "[L3 OK] Smoke response: ${RESP}"
   fi
 else
   check_container "ascend_colocated"
-  ENDPOINT="http://${PREFILL_HOST_IP:-127.0.0.1}:${SERVICE_PORT:-8000}"
-  poll_url "${ENDPOINT}/health"
-  curl -sfS "${ENDPOINT}/v1/models" >/dev/null
-  echo "[L3] Sending minimal chat completion smoke request to ${ENDPOINT} ..."
-  RESP="$(curl -sfS "${ENDPOINT}/v1/chat/completions" -H 'Content-Type: application/json' -d "{\"model\":\"${SERVED_MODEL_NAME:-dsv41}\",\"messages\":[{\"role\":\"user\",\"content\":\"What is 1+1?\"}],\"max_tokens\":16,\"temperature\":0}")"
+  REPORT_ENDPOINT="http://${PREFILL_HOST_IP:-127.0.0.1}:${SERVICE_PORT:-8000}"
+  poll_url "${REPORT_ENDPOINT}/health"
+  curl -sfS "${REPORT_ENDPOINT}/v1/models" >/dev/null
+  echo "[L3] Sending minimal chat completion smoke request to ${REPORT_ENDPOINT} ..."
+  RESP="$(curl -sfS "${REPORT_ENDPOINT}/v1/chat/completions" -H 'Content-Type: application/json' -d "{\"model\":\"${SERVED_MODEL_NAME:-dsv41}\",\"messages\":[{\"role\":\"user\",\"content\":\"What is 1+1?\"}],\"max_tokens\":16,\"temperature\":0}")"
+  append_check "smoke:${REPORT_ENDPOINT}|PASS|chat completion succeeded"
   echo "[L3 OK] Smoke response: ${RESP}"
 fi
+REPORT_STATUS="PASS"
+write_report "${REPORT_STATUS}"
 echo "[PASS] Health & smoke verification completed."
 `, pdMode)
 
