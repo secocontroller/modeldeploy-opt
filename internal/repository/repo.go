@@ -497,8 +497,10 @@ func (r *Repository) BackfillBaselineCardLinks() error {
 	if err != nil || len(cards) == 0 {
 		return err
 	}
+	byID := map[int64]model.AICardProfile{}
 	byChip := map[string]model.AICardProfile{}
 	for _, c := range cards {
+		byID[c.ID] = c
 		if _, exists := byChip[c.ChipModel]; !exists {
 			byChip[c.ChipModel] = c
 		}
@@ -508,22 +510,45 @@ func (r *Repository) BackfillBaselineCardLinks() error {
 		return err
 	}
 	for _, b := range baselines {
-		needsCard := b.CardID == nil
-		needsCfg := b.DeployHardwareConfig == nil || b.DeployHardwareConfig.DeployForm == ""
-		if !needsCard && !needsCfg {
-			continue
-		}
-		var cardID *int64 = b.CardID
-		if needsCard {
-			if c, ok := byChip[b.ChipModel]; ok {
-				id := c.ID
-				cardID = &id
+		var linked model.AICardProfile
+		hasValidCard := false
+		if b.CardID != nil {
+			if c, ok := byID[*b.CardID]; ok {
+				linked = c
+				hasValidCard = true
 			}
 		}
+		needsRelink := !hasValidCard
+		if needsRelink {
+			if c, ok := byChip[b.ChipModel]; ok {
+				linked = c
+				hasValidCard = true
+			} else if len(cards) > 0 {
+				linked = cards[0]
+				hasValidCard = true
+			}
+		}
+		if !hasValidCard {
+			continue
+		}
+
+		cardID := linked.ID
+		expectedIC := linked.InterconnectProtocol
+		if linked.InterconnectBandwidthGBs > 0 {
+			expectedIC = fmt.Sprintf("%s %.0fGB/s", linked.InterconnectProtocol, linked.InterconnectBandwidthGBs)
+		}
+		needsMetaSync := b.NodeFormFactor != linked.FormFactor ||
+			b.ChipModel != linked.ChipModel ||
+			b.Interconnect != expectedIC
+
 		cfg := b.DeployHardwareConfig
-		if needsCfg {
+		needsCfg := cfg == nil || cfg.DeployForm == "" || cfg.InterconnectType != expectedIC
+		if !needsRelink && !needsMetaSync && !needsCfg {
+			continue
+		}
+		if cfg == nil {
 			form := "node"
-			if strings.Contains(strings.ToLower(b.NodeFormFactor), "superpod") || strings.Contains(strings.ToLower(b.Interconnect), "superpod") {
+			if strings.Contains(strings.ToLower(linked.FormFactor), "超节点") || strings.Contains(strings.ToLower(linked.FormFactor), "superpod") {
 				form = "superpod"
 			} else if b.NodeCount <= 1 && b.TotalNPUs <= 4 {
 				form = "card"
@@ -533,12 +558,28 @@ func (r *Repository) BackfillBaselineCardLinks() error {
 				Nodes:            b.NodeCount,
 				CardsPerNode:     b.NPUsPerNode,
 				TotalCards:       b.TotalNPUs,
-				InterconnectType: b.Interconnect,
+				InterconnectType: expectedIC,
 				HostDDRGB:        b.HostDRAMGB,
 			}
+		} else {
+			if cfg.DeployForm == "" {
+				if strings.Contains(strings.ToLower(linked.FormFactor), "超节点") || strings.Contains(strings.ToLower(linked.FormFactor), "superpod") {
+					cfg.DeployForm = "superpod"
+				} else if b.NodeCount <= 1 && b.TotalNPUs <= 4 {
+					cfg.DeployForm = "card"
+				} else {
+					cfg.DeployForm = "node"
+				}
+			}
+			cfg.InterconnectType = expectedIC
 		}
 		cfgBytes, _ := json.Marshal(cfg)
-		_, _ = r.db.Exec(`UPDATE scenario_baselines SET card_id = ?, deploy_hardware_config_json = ? WHERE id = ?`, cardID, string(cfgBytes), b.ID)
+		if _, err := r.db.Exec(
+			`UPDATE scenario_baselines SET card_id = ?, chip_model = ?, node_form_factor = ?, interconnect = ?, deploy_hardware_config_json = ? WHERE id = ?`,
+			cardID, linked.ChipModel, linked.FormFactor, expectedIC, string(cfgBytes), b.ID,
+		); err != nil {
+			return err
+		}
 	}
 	return nil
 }

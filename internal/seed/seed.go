@@ -611,7 +611,7 @@ func EnsureSeedData(repo *repository.Repository) error {
 						"risk_notes": "28 Cube Core 卡型需改用 openEuler 预览镜像；36 Cube Core 需安装 patched FlashMLA/deep-jit-cache；Prefill/Decode 容器必须包含 fastokens>=0.3.6。",
 					},
 				}),
-			}, c950PR, "node", "UB 800GB/s", "RoCE v2 400G", 1024),
+			}, c950PR, "node", "UB 840GB/s", "RoCE v2 400G", 1024),
 			delivFn: seedDSV41PDDeliverables,
 			valRuns: []model.ValidationRun{
 				{ProjectName: "某银行智能研发助手POC", Tester: "李明", TargetChip: "Ascend 950PR", TargetNodes: 2, TargetNPUs: 16, WorkloadDesc: "16K/1K @ C=64", TargetTTFTMS: 150, TargetTPOTMS: 10, MeasuredTTFTP90MS: 126.2, MeasuredTPOTP90MS: 8.5, MeasuredThroughputTPS: 5210, AccuracyPass: true, SLAVerdict: "PASS", Notes: "72小时长稳通过"},
@@ -697,7 +697,7 @@ func EnsureSeedData(repo *repository.Repository) error {
 						"risk_notes": "ubsio.standalone.force_new_disk=true 每次启动会格式化清空 NVMe 盘！复用已有池务必改为 false。\nAtlas 850/850E 请保持 moe_backend=deep_gemm_mega_moe。",
 					},
 				}),
-			}, c950DT, "superpod", "UB 800GB/s", "UB SuperPoD", 2048),
+			}, c950DT, "superpod", "UB 840GB/s", "UB SuperPoD", 2048),
 			delivFn: seedDSV41MemcacheDeliverables,
 		},
 
@@ -772,7 +772,7 @@ func EnsureSeedData(repo *repository.Repository) error {
 						}, "\n"),
 					},
 				}),
-			}, c950PR, "node", "UB 800GB/s", "无", 1024),
+			}, c950PR, "node", "UB 840GB/s", "无", 1024),
 			delivFn: seedColocatedDeliverables,
 		},
 
@@ -838,7 +838,7 @@ func EnsureSeedData(repo *repository.Repository) error {
 						"risk_notes":              "若宿主机 Glibc 高于容器内版本导致 UB 挂载报错，请在 docker run 增加 -e ASCEND_UB_DRV_MOUNT=False。",
 					},
 				}),
-			}, c950DT, "superpod", "UB 800GB/s", "UB SuperPoD", 2048),
+			}, c950DT, "superpod", "UB 840GB/s", "UB SuperPoD", 2048),
 			delivFn: seedDSV4ProPDDeliverables,
 		},
 
@@ -889,7 +889,7 @@ func EnsureSeedData(repo *repository.Repository) error {
 				WeightURI:          "obs://ascend-model-hub/deepseek/DeepSeek-V4-Pro-0813-w4a4c8/",
 				OwnerFDE:           "王强",
 				Summary:            "使用 msModelSlim 本地量化的 W4A4C8 权重在单机 8 卡 950DT（1TB 总显存）运行，实验室已完成功能和时延验证。",
-			}, c950DT, "superpod", "UB 800GB/s", "无", 1024),
+			}, c950DT, "superpod", "UB 840GB/s", "无", 1024),
 			delivFn: seedColocatedDeliverables,
 		},
 
@@ -956,7 +956,7 @@ func EnsureSeedData(repo *repository.Repository) error {
 						"risk_notes":          "KDA 注意力头数必须能被 TP*PCP 整除；注意保持权重目录名大小写与仓库一致。",
 					},
 				}),
-			}, c950PR, "node", "UB 800GB/s", "RoCE v2 400G", 1024),
+			}, c950PR, "node", "UB 840GB/s", "RoCE v2 400G", 1024),
 			delivFn: seedGLM53PDDeliverables,
 		},
 
@@ -1008,7 +1008,7 @@ func EnsureSeedData(repo *repository.Repository) error {
 				WeightURI:          "obs://ascend-model-hub/glm/GLM-5.3-Flash-w8a8-mxfp8/",
 				OwnerFDE:           "赵敏",
 				Summary:            "未发布内部 POC 基线，用于验证“包含未发布基线”筛选与寻优开关。",
-			}, c950DT, "superpod", "UB 800GB/s", "无", 1024),
+			}, c950DT, "superpod", "UB 840GB/s", "无", 1024),
 			delivFn: seedColocatedDeliverables,
 		},
 
@@ -1080,7 +1080,7 @@ func EnsureSeedData(repo *repository.Repository) error {
 						"replacement_guide":       "该基线使用腾讯内部定制 DFly5 镜像与异构权重，跨客户交付请替换为官方 vllm-ascend 通用镜像及模型档案库标准 W4A8 权重",
 					},
 				}),
-			}, c950DT, "superpod", "UB 800GB/s", "UB SuperPoD", 2048),
+			}, c950DT, "superpod", "UB 840GB/s", "UB SuperPoD", 2048),
 			delivFn: seedHY41PDDeliverables,
 		},
 
@@ -1131,7 +1131,7 @@ func EnsureSeedData(repo *repository.Repository) error {
 				WeightURI:          "obs://ascend-model-hub/hunyuan/Hy4.1-Flash-w4a8-int8-engram/",
 				OwnerFDE:           "林涛",
 				Summary:            "调优中草稿（不可发布），用于验证成熟度=调优中禁止发布约束及统计面板细分。",
-			}, c950PR, "node", "UB 800GB/s", "无", 1024),
+			}, c950PR, "node", "UB 840GB/s", "无", 1024),
 			delivFn: seedColocatedDeliverables,
 		},
 	}
