@@ -347,7 +347,7 @@ def main():
         "AscendRecipe", "模型场景基线库", "模型场景配方寻优", "目标场景配置",
         "导出部署包", "查看差异", "查看仿真配置差异", "实际部署场景参数自定义",
         "activeRecipeRoleTabs", "dedicated_nvme_device", "meta_service_ip", "dp_rpc_port",
-        "preflight_script", "risk_notes", "配置项视图", "脚本视图", "engine-cfg-catalog-args",
+        "preflight_script", "risk_notes", "配置项视图", "脚本视图", "engine-cfg-catalog",
     ):
         assert marker in html, f"Missing UI marker: {marker}"
     _, _, app_js_bytes = api_bytes("/assets/app.js")

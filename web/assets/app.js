@@ -2776,9 +2776,13 @@ const app = createApp({
         rs.view_mode = 'items';
       }
     },
-    addRoleConfigItem(role, kind = 'arg') {
+    isEnvConfigKey(key) {
+      const k = String(key || '').trim();
+      return !!k && !k.startsWith('-');
+    },
+    addRoleConfigItem(role) {
       const rs = this.roleSpec(role);
-      rs.config_items.push({ kind, key: '', value: '', is_flag: false });
+      rs.config_items.push({ key: '', value: '' });
     },
     removeRoleConfigItem(role, idx) {
       const rs = this.roleSpec(role);
@@ -2788,12 +2792,11 @@ const app = createApp({
     onRoleConfigKeyChange(role, item) {
       const opt = this.lookupCatalogOption(item.key);
       if (opt) {
-        item.kind = opt.kind;
-        item.is_flag = !!opt.is_flag;
-        if (!opt.is_flag && (item.value === '' || item.value === undefined)) {
+        if (opt.is_flag) {
+          item.value = '';
+        } else if (item.value === '' || item.value === undefined) {
           item.value = opt.defaultVal || '';
         }
-        if (opt.is_flag) item.value = '';
       }
       this.syncTopologyFromConfigItems(role);
     },
@@ -2946,8 +2949,8 @@ const app = createApp({
       const eng = String((this.newBlForm && this.newBlForm.engine_name) || 'vLLM').toLowerCase();
       const served = (this.newBlForm.model_name || 'model').toLowerCase().replace(/[^a-z0-9.-]+/g, '-');
       const items = (Array.isArray(rs.config_items) ? rs.config_items : []).filter(it => it && String(it.key || '').trim());
-      const envItems = items.filter(it => it.kind === 'env');
-      const argItems = items.filter(it => it.kind !== 'env');
+      const envItems = items.filter(it => this.isEnvConfigKey(it.key));
+      const argItems = items.filter(it => !this.isEnvConfigKey(it.key));
       const lines = ['#!/usr/bin/env bash', 'set -euo pipefail'];
       if (String(rs.raw_preamble || '').trim()) {
         lines.push('', String(rs.raw_preamble).trim());
@@ -3008,7 +3011,8 @@ const app = createApp({
         ...autoFlags,
         ...argItems.map(it => {
           const k = String(it.key).trim();
-          if (it.is_flag) return k;
+          const valStr = String(it.value === undefined || it.value === null ? '' : it.value).trim();
+          if (!valStr) return k;
           return `${k} ${quoteArg(it.value)}`;
         })
       ];
