@@ -2573,7 +2573,7 @@
                           </select>
                           <input class="form-control mono" v-model="item.key" :list="item.kind === 'env' ? 'engine-cfg-catalog-envs' : 'engine-cfg-catalog-args'" :placeholder="item.kind === 'env' ? '选择或输入环境变量名' : '选择或输入参数名'" @change="onRoleConfigKeyChange('prefill', item)" @input="syncTopologyFromConfigItems('prefill')" />
                           <input class="form-control mono" v-model="item.value" :disabled="item.kind === 'arg' && item.is_flag" :placeholder="(item.kind === 'arg' && item.is_flag) ? '布尔开关（已启用）' : '参数值'" @input="syncTopologyFromConfigItems('prefill')" />
-                          <label v-if="item.kind === 'arg'" class="cfg-flag-toggle"><input type="checkbox" v-model="item.is_flag" @change="if (item.is_flag) item.value = ''" /><span>开关</span></label>
+                          <label v-if="item.kind === 'arg'" class="cfg-flag-toggle"><input type="checkbox" v-model="item.is_flag" @change="item.is_flag && (item.value = '')" /><span>开关</span></label>
                           <span v-else></span>
                           <button type="button" class="cfg-del-btn" @click="removeRoleConfigItem('prefill', idx)">×</button>
                         </div>
@@ -2622,7 +2622,7 @@
                           </select>
                           <input class="form-control mono" v-model="item.key" :list="item.kind === 'env' ? 'engine-cfg-catalog-envs' : 'engine-cfg-catalog-args'" :placeholder="item.kind === 'env' ? '选择或输入环境变量名' : '选择或输入参数名'" @change="onRoleConfigKeyChange('decode', item)" @input="syncTopologyFromConfigItems('decode')" />
                           <input class="form-control mono" v-model="item.value" :disabled="item.kind === 'arg' && item.is_flag" :placeholder="(item.kind === 'arg' && item.is_flag) ? '布尔开关（已启用）' : '参数值'" @input="syncTopologyFromConfigItems('decode')" />
-                          <label v-if="item.kind === 'arg'" class="cfg-flag-toggle"><input type="checkbox" v-model="item.is_flag" @change="if (item.is_flag) item.value = ''" /><span>开关</span></label>
+                          <label v-if="item.kind === 'arg'" class="cfg-flag-toggle"><input type="checkbox" v-model="item.is_flag" @change="item.is_flag && (item.value = '')" /><span>开关</span></label>
                           <span v-else></span>
                           <button type="button" class="cfg-del-btn" @click="removeRoleConfigItem('decode', idx)">×</button>
                         </div>
@@ -2712,7 +2712,7 @@
                           </select>
                           <input class="form-control mono" v-model="item.key" :list="item.kind === 'env' ? 'engine-cfg-catalog-envs' : 'engine-cfg-catalog-args'" :placeholder="item.kind === 'env' ? '选择或输入环境变量名' : '选择或输入参数名'" @change="onRoleConfigKeyChange('colocated', item)" @input="syncTopologyFromConfigItems('colocated')" />
                           <input class="form-control mono" v-model="item.value" :disabled="item.kind === 'arg' && item.is_flag" :placeholder="(item.kind === 'arg' && item.is_flag) ? '布尔开关（已启用）' : '参数值'" @input="syncTopologyFromConfigItems('colocated')" />
-                          <label v-if="item.kind === 'arg'" class="cfg-flag-toggle"><input type="checkbox" v-model="item.is_flag" @change="if (item.is_flag) item.value = ''" /><span>开关</span></label>
+                          <label v-if="item.kind === 'arg'" class="cfg-flag-toggle"><input type="checkbox" v-model="item.is_flag" @change="item.is_flag && (item.value = '')" /><span>开关</span></label>
                           <span v-else></span>
                           <button type="button" class="cfg-del-btn" @click="removeRoleConfigItem('colocated', idx)">×</button>
                         </div>
