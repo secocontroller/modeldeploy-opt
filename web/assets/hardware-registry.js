@@ -6,7 +6,7 @@ window.HardwareRegistryComponent = {
     baselines: { type: Array, default: () => [] },
     openCreateToken: { type: Number, default: 0 }
   },
-  emits: ['notify', 'reload', 'recommend-chip'],
+  emits: ['notify', 'reload', 'recommend-chip', 'open-baseline'],
   data() {
     return {
       filter: {
@@ -754,7 +754,7 @@ window.HardwareRegistryComponent = {
           <table>
             <thead>
               <tr>
-                <th>基线编号 / 标题</th>
+                <th>基线标题</th>
                 <th>模型</th>
                 <th>交付形态 / 规模</th>
                 <th>实测 SLA (P90)</th>
@@ -763,8 +763,10 @@ window.HardwareRegistryComponent = {
             <tbody>
               <tr v-for="b in inspectLinkedBaselines" :key="b.id">
                 <td>
-                  <div class="mono" style="font-size:11.5px; color:var(--primary);">{{ b.code }}</div>
-                  <div style="font-size:12px; font-weight:600;">{{ b.title }}</div>
+                  <a href="javascript:void(0)" class="mr-link mono" style="font-size:12px;" title="点击查看基线详情" @click="$emit('open-baseline', b.id)">{{ b.code }}</a>
+                  <div style="font-size:12px; font-weight:600; margin-top:2px;">
+                    <a href="javascript:void(0)" class="mr-link" style="color:#0f172a;" title="点击查看基线详情" @click="$emit('open-baseline', b.id)">{{ b.title }}</a>
+                  </div>
                 </td>
                 <td style="font-size:12px;">{{ b.model_name }}<div class="muted">{{ b.quantization }}</div></td>
                 <td style="font-size:12px;">

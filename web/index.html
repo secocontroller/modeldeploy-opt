@@ -1119,6 +1119,7 @@
           @notify="showToast"
           @page-change="modelRegistryPage = $event"
           @recommend-model="jumpRecommendByName"
+          @open-baseline="openBaselineDetail"
         ></model-registry-module>
       </section>
 
@@ -1131,6 +1132,7 @@
           @notify="showToast"
           @reload="refreshAll"
           @recommend-chip="jumpRecommendByChip"
+          @open-baseline="openBaselineDetail"
         ></hardware-registry-module>
       </section>
     </div>
@@ -3090,8 +3092,8 @@
   <div v-if="toastMsg" class="toast">{{ toastMsg }}</div>
 </div>
 <script src="/assets/model-registry-store.js?v=20261229-01"></script>
-<script src="/assets/model-registry.js?v=20261229-04"></script>
-<script src="/assets/hardware-registry.js?v=20261229-05"></script>
+<script src="/assets/model-registry.js?v=20261229-05"></script>
+<script src="/assets/hardware-registry.js?v=20261229-06"></script>
 <script src="/assets/app.js?v=20261229-08"></script>
 </body>
 </html>

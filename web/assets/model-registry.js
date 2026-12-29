@@ -9,7 +9,7 @@ window.ModelRegistryComponent = {
     baselines: { type: Array, default: () => [] },
     hardwareList: { type: Array, default: () => [] }
   },
-  emits: ['notify', 'recommend-model', 'page-change'],
+  emits: ['notify', 'recommend-model', 'page-change', 'open-baseline'],
   data() {
     const store = window.ModelRegistryStore;
     const db = store.load();
@@ -1483,7 +1483,7 @@ window.ModelRegistryComponent = {
           <table>
             <thead>
               <tr>
-                <th>基线编号 / 标题</th>
+                <th>基线标题</th>
                 <th>设备与规模</th>
                 <th>部署模式 / 精度</th>
                 <th>实测 SLA (P90)</th>
@@ -1493,8 +1493,10 @@ window.ModelRegistryComponent = {
             <tbody>
               <tr v-for="b in currentModelBaselines" :key="b.id">
                 <td>
-                  <div class="mono" style="font-size:11.5px; color:var(--primary);">{{ b.code }}</div>
-                  <div style="font-size:12px; font-weight:600;">{{ b.title }}</div>
+                  <a href="javascript:void(0)" class="mr-link mono" style="font-size:12px;" title="点击查看基线详情" @click="$emit('open-baseline', b.id)">{{ b.code }}</a>
+                  <div style="font-size:12px; font-weight:600; margin-top:2px;">
+                    <a href="javascript:void(0)" class="mr-link" style="color:#0f172a;" title="点击查看基线详情" @click="$emit('open-baseline', b.id)">{{ b.title }}</a>
+                  </div>
                 </td>
                 <td style="font-size:12px;">
                   <div><b>{{ b.card_name || b.chip_model }}</b></div>
