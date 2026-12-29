@@ -447,7 +447,7 @@
           <!-- Customer-specific Redaction Warning -->
           <div v-if="activeRecipe.reuse_scope === 'customer_specific'" class="alert alert-amber" style="margin-bottom:12px;">
             <b>⚠️ 客户定制基线（{{ activeRecipe.customer_name || '客户私有' }}）：</b>
-            受限交付件默认已脱敏为待填占位符，请在下方替换为目标项目的通用镜像与公共权重制品后再生成部署包。
+            受限交付件默认已脱敏为待填占位符，请在下方替换为目标项目的通用镜像与公共权重制品后再导出部署包。
             <div v-if="activeRecipe.replacement_guide" style="margin-top:4px;"><b>通用化替代指引：</b>{{ activeRecipe.replacement_guide }}</div>
           </div>
 
@@ -529,7 +529,7 @@
           <div class="rec-script-head">
             <h3 style="margin:0; font-size:14.5px; font-weight:700;">📜 部署配方与脚本</h3>
             <button type="button" class="btn btn-success btn-sm" @click="downloadRecipeBundle">
-              📦 生成部署包
+              📦 导出部署包 (.tar.gz)
             </button>
           </div>
 
@@ -1532,7 +1532,7 @@
         <div style="display:flex; gap:8px; flex-wrap:wrap;">
           <button v-if="detailStep > 1" type="button" class="btn btn-outline" @click="detailStep--">← 上一步</button>
           <button v-if="detailStep < 3" type="button" class="btn btn-primary" @click="detailStep++">下一步 →</button>
-          <a class="btn btn-success" :href="'/api/v1/baselines/' + detailBaseline.id + '/bundle'">生成交付包</a>
+          <a class="btn btn-success" :href="'/api/v1/baselines/' + detailBaseline.id + '/bundle'">📦 导出部署包 (.tar.gz)</a>
           <button type="button" class="btn btn-outline" @click="openEditBaselineModal(detailBaseline.id); detailBaseline=null;">✏️ 编辑</button>
           <button type="button" class="btn btn-outline" @click="detailBaseline = null">关闭</button>
         </div>
@@ -2743,6 +2743,6 @@
 <script src="/assets/model-registry-store.js?v=20261228-02"></script>
 <script src="/assets/model-registry.js?v=20261229-01"></script>
 <script src="/assets/hardware-registry.js?v=20261229-02"></script>
-<script src="/assets/app.js?v=20261229-02"></script>
+<script src="/assets/app.js?v=20261229-03"></script>
 </body>
 </html>

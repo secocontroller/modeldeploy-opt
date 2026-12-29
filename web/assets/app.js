@@ -1358,7 +1358,7 @@ const app = createApp({
         if (rItems.includes('image') && !(this.recForm.target_image_uri || '').trim()) missing.push('客户定制镜像');
         if (rItems.includes('weight') && !(this.recForm.target_weight_uri || '').trim()) missing.push('客户特制权重');
         const ok = confirm(
-          `当前基线为客户定制（${this.activeRecipe.customer_name || '客户私有'}），以下受限项尚未替换为通用制品：\n- ${missing.join('\n- ')}\n\n导出的脚本中将保留待填占位符（{{TARGET_IMAGE_URI}} / {{TARGET_WEIGHT_DIR}}）。是否继续生成部署包？`
+          `当前基线为客户定制（${this.activeRecipe.customer_name || '客户私有'}），以下受限项尚未替换为通用制品：\n- ${missing.join('\n- ')}\n\n导出的脚本中将保留待填占位符（{{TARGET_IMAGE_URI}} / {{TARGET_WEIGHT_DIR}}）。是否继续导出部署包？`
         );
         if (!ok) return;
       }
@@ -1381,7 +1381,7 @@ const app = createApp({
         a.click();
         a.remove();
         URL.revokeObjectURL(url);
-        this.showToast('完整部署交付包 (.tar.gz) 已开始下载');
+        this.showToast('部署包 (.tar.gz) 已开始下载');
       } catch (e) {
         this.showToast('下载失败: ' + e.message);
       }

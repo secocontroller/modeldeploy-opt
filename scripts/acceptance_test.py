@@ -341,7 +341,7 @@ def main():
     html = html_bytes.decode("utf-8")
     for marker in (
         "AscendRecipe", "模型场景基线库", "模型场景配方寻优", "目标场景配置",
-        "生成部署包", "查看差异", "查看仿真配置差异", "实际部署场景参数自定义",
+        "导出部署包", "查看差异", "查看仿真配置差异", "实际部署场景参数自定义",
         "activeRecipeRoleTabs", "dedicated_nvme_device", "meta_service_ip", "dp_rpc_port",
         "preflight_script", "risk_notes", "p_pcp",
     ):
