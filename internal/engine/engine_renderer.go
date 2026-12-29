@@ -61,10 +61,7 @@ func recipeServedModelName(recipe *model.RecipeV2) string {
 }
 
 func recipeWeightDir(role model.RecipeV2Role) string {
-	if role.Container.WeightRef != "" {
-		return "${WEIGHT_DIR}"
-	}
-	return "${WEIGHT_DIR}"
+	return "/models"
 }
 
 func recipeHealthPort(role model.RecipeV2Role) string {

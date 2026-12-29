@@ -2130,6 +2130,19 @@ launch_container() {
   if ! printf '%%s' "${cmd_str}" | grep -q '/opt/ascend-bundle'; then
     cmd_str="${cmd_str/docker run /docker run -v ${BUNDLE_ROOT}:/opt/ascend-bundle:ro }"
   fi
+  # Guard host WEIGHT_DIR points directly to the model weight directory containing config.json
+  if [ "${DRY_RUN}" != "1" ] && [ "${role}" != "proxy" ] && [ "${role}" != "kv_pool" ] && [ -n "${WEIGHT_DIR:-}" ]; then
+    if [ ! -f "${WEIGHT_DIR}/config.json" ]; then
+      echo "[ERROR] Host WEIGHT_DIR (${WEIGHT_DIR}) does not contain config.json. Please point WEIGHT_DIR in config/cluster.env directly to the model weight directory." >&2
+      exit 1
+    fi
+  fi
+  # Ensure standardized read-only /models mount inside inference containers
+  if [ "${role}" != "proxy" ] && [ "${role}" != "kv_pool" ] && [ -n "${WEIGHT_DIR:-}" ]; then
+    if ! printf '%%s' "${cmd_str}" | grep -q ':/models'; then
+      cmd_str="${cmd_str/docker run /docker run -v ${WEIGHT_DIR}:/models:ro }"
+    fi
+  fi
   # Guard /lib/route.conf mount (may be absent or a directory on some hosts such as openEuler 24.03)
   if printf '%%s' "${cmd_str}" | grep -q '/lib/route.conf' && [ ! -f /lib/route.conf ]; then
     echo "[WARN] /lib/route.conf is missing or not a regular file on host; skipping /lib/route.conf mount."

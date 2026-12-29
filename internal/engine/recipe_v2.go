@@ -357,7 +357,7 @@ func BuildRecipeV2(recipe *model.DeploymentRecipe, baseline *model.ScenarioBasel
 	roles := map[string]model.RecipeV2Role{}
 	defaultMounts := []string{
 		"/usr/local/Ascend/driver:/usr/local/Ascend/driver",
-		"${WEIGHT_DIR}:/models",
+		"${WEIGHT_DIR}:/models:ro",
 	}
 	if mode != "colocated" {
 		// Prefill role

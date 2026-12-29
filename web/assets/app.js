@@ -205,11 +205,11 @@ const app = createApp({
           colocated_custom_quant: '',
           prefill_image: '', decode_image: '', proxy_image: '', colocated_image: '', memcache_image: '',
           prefill_weight_uri: '', decode_weight_uri: '', colocated_weight_uri: '',
-          prefill_docker_args: 'docker run -itd --net=host --shm-size={{SHM_SIZE}} -v /usr/local/Ascend/driver:/usr/local/Ascend/driver -v {{WEIGHT_DIR}}:/models {{IMAGE_URI}} bash',
-          decode_docker_args: 'docker run -itd --net=host --shm-size={{SHM_SIZE}} -v /usr/local/Ascend/driver:/usr/local/Ascend/driver -v {{WEIGHT_DIR}}:/models {{IMAGE_URI}} bash',
+          prefill_docker_args: 'docker run -itd --net=host --shm-size={{SHM_SIZE}} -v /usr/local/Ascend/driver:/usr/local/Ascend/driver -v {{WEIGHT_DIR}}:/models:ro {{IMAGE_URI}} bash',
+          decode_docker_args: 'docker run -itd --net=host --shm-size={{SHM_SIZE}} -v /usr/local/Ascend/driver:/usr/local/Ascend/driver -v {{WEIGHT_DIR}}:/models:ro {{IMAGE_URI}} bash',
           proxy_docker_args: 'docker run -itd --net=host {{IMAGE_URI}} bash',
           memcache_docker_args: 'docker run -itd --net=host --shm-size={{SHM_SIZE}} -v /usr/local/Ascend/driver:/usr/local/Ascend/driver {{IMAGE_URI}} bash',
-          colocated_docker_args: 'docker run -itd --net=host --shm-size={{SHM_SIZE}} -v /usr/local/Ascend/driver:/usr/local/Ascend/driver -v {{WEIGHT_DIR}}:/models {{IMAGE_URI}} bash',
+          colocated_docker_args: 'docker run -itd --net=host --shm-size={{SHM_SIZE}} -v /usr/local/Ascend/driver:/usr/local/Ascend/driver -v {{WEIGHT_DIR}}:/models:ro {{IMAGE_URI}} bash',
           deploy_config: '', prefill_node_config: '', decode_node_config: '', proxy_node_config: '', colocated_node_config: '', memcache_node_config: '',
           deploy_env_view: 'items', deploy_env_items: [], deploy_env_preamble: '',
           role_specs: {
@@ -217,7 +217,7 @@ const app = createApp({
               start_mode: 'structured',
               shm_size: '${SHM_SIZE}',
               net_mode: 'host',
-              mounts_text: '/usr/local/Ascend/driver:/usr/local/Ascend/driver\n${WEIGHT_DIR}:/models',
+              mounts_text: '/usr/local/Ascend/driver:/usr/local/Ascend/driver\n${WEIGHT_DIR}:/models:ro',
               max_model_len: 32768,
               max_num_seqs: 64,
               gpu_memory_utilization: 0.90,
@@ -233,7 +233,7 @@ const app = createApp({
               start_mode: 'structured',
               shm_size: '${SHM_SIZE}',
               net_mode: 'host',
-              mounts_text: '/usr/local/Ascend/driver:/usr/local/Ascend/driver\n${WEIGHT_DIR}:/models',
+              mounts_text: '/usr/local/Ascend/driver:/usr/local/Ascend/driver\n${WEIGHT_DIR}:/models:ro',
               max_model_len: 32768,
               max_num_seqs: 64,
               gpu_memory_utilization: 0.92,
@@ -249,7 +249,7 @@ const app = createApp({
               start_mode: 'structured',
               shm_size: '${SHM_SIZE}',
               net_mode: 'host',
-              mounts_text: '/usr/local/Ascend/driver:/usr/local/Ascend/driver\n${WEIGHT_DIR}:/models',
+              mounts_text: '/usr/local/Ascend/driver:/usr/local/Ascend/driver\n${WEIGHT_DIR}:/models:ro',
               max_model_len: 32768,
               max_num_seqs: 64,
               gpu_memory_utilization: 0.90,
@@ -2324,7 +2324,7 @@ const app = createApp({
         launch_cmd: '',
         shm_size: '${SHM_SIZE}',
         net_mode: 'host',
-        mounts_text: '/usr/local/Ascend/driver:/usr/local/Ascend/driver\n${WEIGHT_DIR}:/models',
+        mounts_text: '/usr/local/Ascend/driver:/usr/local/Ascend/driver\n${WEIGHT_DIR}:/models:ro',
         max_model_len: 32768,
         max_num_seqs: 64,
         gpu_memory_utilization: role === 'decode' ? 0.92 : 0.90,
@@ -2414,9 +2414,9 @@ const app = createApp({
       const extraArgs = String(rs.engine_args_text || '').split('\n').map(s => s.trim()).filter(Boolean);
       if (eng.includes('sglang')) {
         const flags = [
-          '--model-path "${WEIGHT_DIR}"',
+          '--model-path /models',
           `--served-model-name "${served}"`,
-          '--host 0.0.0.0 --port ${SERVICE_PORT}',
+          '--host 0.0.0.0 --port "${SERVICE_PORT}"',
           `--tp-size ${tp}`
         ];
         if (dp > 1) flags.push(`--dp-size ${dp}`);
@@ -2429,16 +2429,16 @@ const app = createApp({
         extraArgs.forEach(a => flags.push(a));
         lines.push('python3 -m sglang.launch_server \\\n  ' + flags.join(' \\\n  '));
       } else if (eng.includes('mindie')) {
-        lines.push('export MINDIE_MODEL_PATH="${WEIGHT_DIR}"');
+        lines.push('export MINDIE_MODEL_PATH="/models"');
         lines.push(`export MINDIE_MODEL_NAME="${served}"`);
         lines.push(`export MINDIE_TP_SIZE=${tp}`);
         lines.push(`export MINDIE_DP_SIZE=${dp}`);
         lines.push('mindieservice_daemon' + (extraArgs.length ? ' \\\n  ' + extraArgs.join(' \\\n  ') : ''));
       } else {
         const flags = [
-          '"${WEIGHT_DIR}"',
+          '/models',
           `--served-model-name "${served}"`,
-          '--host 0.0.0.0 --port ${SERVICE_PORT}',
+          '--host 0.0.0.0 --port "${SERVICE_PORT}"',
           `--tensor-parallel-size ${tp}`
         ];
         if (dp > 1) flags.push(`--data-parallel-size ${dp} --data-parallel-size-local ${dp}`);
@@ -2967,7 +2967,16 @@ const app = createApp({
         }
         preamble.push(t);
       });
-      rs.config_items = items;
+      const defaultServed = (this.newBlForm.model_name || 'model').toLowerCase().replace(/[^a-z0-9.-]+/g, '-');
+      rs.config_items = items.filter(it => {
+        const k = String(it.key || '').trim();
+        const v = String(it.value === undefined || it.value === null ? '' : it.value).trim();
+        if (k === '--model-path' && (v === '/models' || v === '${WEIGHT_DIR}')) return false;
+        if (k === '--host' && v === '0.0.0.0') return false;
+        if (k === '--port' && v === '${SERVICE_PORT}') return false;
+        if (k === '--served-model-name' && (v === defaultServed || v === 'model')) return false;
+        return true;
+      });
       rs.raw_preamble = preamble.join('\n');
       rs.launch_cmd = launchCmd;
       this.syncTopologyFromConfigItems(role);
@@ -3022,18 +3031,21 @@ const app = createApp({
       if (!cmd) {
         if (eng.includes('sglang')) {
           cmd = 'python3 -m sglang.launch_server';
-          if (!argKeySet.has('--model-path')) autoFlags.push('--model-path "${WEIGHT_DIR}"');
-          if (!argKeySet.has('--served-model-name')) autoFlags.push(`--served-model-name "${served}"`);
-          if (!argKeySet.has('--host')) autoFlags.push('--host 0.0.0.0');
-          if (!argKeySet.has('--port')) autoFlags.push('--port "${SERVICE_PORT}"');
         } else if (eng.includes('mindie')) {
           cmd = 'mindieservice_daemon';
         } else {
-          cmd = 'vllm serve "${WEIGHT_DIR}"';
-          if (!argKeySet.has('--served-model-name')) autoFlags.push(`--served-model-name "${served}"`);
-          if (!argKeySet.has('--host')) autoFlags.push('--host 0.0.0.0');
-          if (!argKeySet.has('--port')) autoFlags.push('--port "${SERVICE_PORT}"');
+          cmd = 'vllm serve /models';
         }
+      }
+      if (eng.includes('sglang')) {
+        if (!argKeySet.has('--model-path') && !cmd.includes('--model-path')) autoFlags.push('--model-path /models');
+        if (!argKeySet.has('--served-model-name') && !cmd.includes('--served-model-name')) autoFlags.push(`--served-model-name "${served}"`);
+        if (!argKeySet.has('--host') && !cmd.includes('--host')) autoFlags.push('--host 0.0.0.0');
+        if (!argKeySet.has('--port') && !cmd.includes('--port')) autoFlags.push('--port "${SERVICE_PORT}"');
+      } else if (!eng.includes('mindie')) {
+        if (!argKeySet.has('--served-model-name') && !cmd.includes('--served-model-name')) autoFlags.push(`--served-model-name "${served}"`);
+        if (!argKeySet.has('--host') && !cmd.includes('--host')) autoFlags.push('--host 0.0.0.0');
+        if (!argKeySet.has('--port') && !cmd.includes('--port')) autoFlags.push('--port "${SERVICE_PORT}"');
       }
       const renderedArgs = [
         ...autoFlags,
@@ -3258,11 +3270,11 @@ const app = createApp({
           colocated_custom_quant: '',
           prefill_image: '', decode_image: '', proxy_image: '', colocated_image: '', memcache_image: '',
           prefill_weight_uri: '', decode_weight_uri: '', colocated_weight_uri: '',
-          prefill_docker_args: 'docker run -itd --net=host --shm-size={{SHM_SIZE}} -v /usr/local/Ascend/driver:/usr/local/Ascend/driver -v {{WEIGHT_DIR}}:/models {{IMAGE_URI}} bash',
-          decode_docker_args: 'docker run -itd --net=host --shm-size={{SHM_SIZE}} -v /usr/local/Ascend/driver:/usr/local/Ascend/driver -v {{WEIGHT_DIR}}:/models {{IMAGE_URI}} bash',
+          prefill_docker_args: 'docker run -itd --net=host --shm-size={{SHM_SIZE}} -v /usr/local/Ascend/driver:/usr/local/Ascend/driver -v {{WEIGHT_DIR}}:/models:ro {{IMAGE_URI}} bash',
+          decode_docker_args: 'docker run -itd --net=host --shm-size={{SHM_SIZE}} -v /usr/local/Ascend/driver:/usr/local/Ascend/driver -v {{WEIGHT_DIR}}:/models:ro {{IMAGE_URI}} bash',
           proxy_docker_args: 'docker run -itd --net=host {{IMAGE_URI}} bash',
           memcache_docker_args: 'docker run -itd --net=host --shm-size={{SHM_SIZE}} -v /usr/local/Ascend/driver:/usr/local/Ascend/driver {{IMAGE_URI}} bash',
-          colocated_docker_args: 'docker run -itd --net=host --shm-size={{SHM_SIZE}} -v /usr/local/Ascend/driver:/usr/local/Ascend/driver -v {{WEIGHT_DIR}}:/models {{IMAGE_URI}} bash',
+          colocated_docker_args: 'docker run -itd --net=host --shm-size={{SHM_SIZE}} -v /usr/local/Ascend/driver:/usr/local/Ascend/driver -v {{WEIGHT_DIR}}:/models:ro {{IMAGE_URI}} bash',
           deploy_config: '', prefill_node_config: '', decode_node_config: '', proxy_node_config: '', colocated_node_config: '', memcache_node_config: '',
           deploy_env_view: 'items', deploy_env_items: [], deploy_env_preamble: '',
           role_specs: {
@@ -3270,7 +3282,7 @@ const app = createApp({
               start_mode: 'structured',
               shm_size: '${SHM_SIZE}',
               net_mode: 'host',
-              mounts_text: '/usr/local/Ascend/driver:/usr/local/Ascend/driver\n${WEIGHT_DIR}:/models',
+              mounts_text: '/usr/local/Ascend/driver:/usr/local/Ascend/driver\n${WEIGHT_DIR}:/models:ro',
               max_model_len: 32768,
               max_num_seqs: 64,
               gpu_memory_utilization: 0.90,
@@ -3286,7 +3298,7 @@ const app = createApp({
               start_mode: 'structured',
               shm_size: '${SHM_SIZE}',
               net_mode: 'host',
-              mounts_text: '/usr/local/Ascend/driver:/usr/local/Ascend/driver\n${WEIGHT_DIR}:/models',
+              mounts_text: '/usr/local/Ascend/driver:/usr/local/Ascend/driver\n${WEIGHT_DIR}:/models:ro',
               max_model_len: 32768,
               max_num_seqs: 64,
               gpu_memory_utilization: 0.92,
@@ -3302,7 +3314,7 @@ const app = createApp({
               start_mode: 'structured',
               shm_size: '${SHM_SIZE}',
               net_mode: 'host',
-              mounts_text: '/usr/local/Ascend/driver:/usr/local/Ascend/driver\n${WEIGHT_DIR}:/models',
+              mounts_text: '/usr/local/Ascend/driver:/usr/local/Ascend/driver\n${WEIGHT_DIR}:/models:ro',
               max_model_len: 32768,
               max_num_seqs: 64,
               gpu_memory_utilization: 0.90,

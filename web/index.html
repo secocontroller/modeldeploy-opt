@@ -2960,11 +2960,11 @@
                   <div class="grid-2" style="gap:10px;">
                     <div class="form-group" style="margin-bottom:0;">
                       <label>Prefill 容器 docker run</label>
-                      <textarea class="form-control mono" rows="2" v-model="newBlForm.practice.prefill_docker_args" placeholder="docker run -itd --net=host --shm-size={{SHM_SIZE}} -v /usr/local/Ascend/driver:/usr/local/Ascend/driver -v {{WEIGHT_DIR}}:/models {{IMAGE_URI}} bash"></textarea>
+                      <textarea class="form-control mono" rows="2" v-model="newBlForm.practice.prefill_docker_args" placeholder="docker run -itd --net=host --shm-size={{SHM_SIZE}} -v /usr/local/Ascend/driver:/usr/local/Ascend/driver -v {{WEIGHT_DIR}}:/models:ro {{IMAGE_URI}} bash"></textarea>
                     </div>
                     <div class="form-group" style="margin-bottom:0;">
                       <label>Decode 容器 docker run</label>
-                      <textarea class="form-control mono" rows="2" v-model="newBlForm.practice.decode_docker_args" placeholder="docker run -itd --net=host --shm-size={{SHM_SIZE}} -v /usr/local/Ascend/driver:/usr/local/Ascend/driver -v {{WEIGHT_DIR}}:/models {{IMAGE_URI}} bash"></textarea>
+                      <textarea class="form-control mono" rows="2" v-model="newBlForm.practice.decode_docker_args" placeholder="docker run -itd --net=host --shm-size={{SHM_SIZE}} -v /usr/local/Ascend/driver:/usr/local/Ascend/driver -v {{WEIGHT_DIR}}:/models:ro {{IMAGE_URI}} bash"></textarea>
                     </div>
                   </div>
                   <div v-if="newBlForm.practice.proxy_mode !== 'custom' || isNewBlMemcache" class="grid-2" style="gap:10px; margin-top:10px;">
@@ -2981,7 +2981,7 @@
                 <template v-else>
                   <div class="form-group" style="margin-bottom:0;">
                     <label>推理容器 docker run</label>
-                    <textarea class="form-control mono" rows="2" v-model="newBlForm.practice.colocated_docker_args" placeholder="docker run -itd --net=host --shm-size={{SHM_SIZE}} -v /usr/local/Ascend/driver:/usr/local/Ascend/driver -v {{WEIGHT_DIR}}:/models {{IMAGE_URI}} bash"></textarea>
+                    <textarea class="form-control mono" rows="2" v-model="newBlForm.practice.colocated_docker_args" placeholder="docker run -itd --net=host --shm-size={{SHM_SIZE}} -v /usr/local/Ascend/driver:/usr/local/Ascend/driver -v {{WEIGHT_DIR}}:/models:ro {{IMAGE_URI}} bash"></textarea>
                   </div>
                   <div v-if="isNewBlMemcache" class="form-group" style="margin-top:10px; margin-bottom:0;">
                     <label>KV 池化容器 docker run</label>
@@ -3291,6 +3291,6 @@
 <script src="/assets/model-registry-store.js?v=20261229-01"></script>
 <script src="/assets/model-registry.js?v=20261229-06"></script>
 <script src="/assets/hardware-registry.js?v=20261229-07"></script>
-<script src="/assets/app.js?v=20261229-19"></script>
+<script src="/assets/app.js?v=20261229-20"></script>
 </body>
 </html>
