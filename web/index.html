@@ -809,7 +809,7 @@
                   <div class="deliv-layer-hosted">
                     <div class="deliv-layer-head">
                       <div class="deliv-layer-title">接口说明文档</div>
-                      <span class="badge badge-amber">客户提供 Proxy</span>
+                      <span class="badge badge-amber">外部 Proxy</span>
                     </div>
                     <div v-if="activeRecipe.pd_artifacts.proxy_interface_doc_url" style="font-size:12.5px; margin-bottom:8px;">
                       <span class="muted">远程归档路径 / 文档链接：</span>
@@ -1429,7 +1429,13 @@
           </div>
 
           <div class="bl-section">
-            <h4>各节点服务配置</h4>
+            <div style="display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:10px; flex-wrap:wrap;">
+              <h4 style="margin:0;">各节点服务配置</h4>
+              <label v-if="isNewBlPDDisagg" style="display:inline-flex; align-items:center; gap:6px; font-size:12.5px; cursor:pointer; margin:0; font-weight:500; color:#334155;">
+                <input type="checkbox" :checked="newBlForm.practice.proxy_mode === 'custom'" @change="onNewBlProxyModeToggle($event.target.checked)" />
+                <span>使用外部 Proxy</span>
+              </label>
+            </div>
             <div class="deliv-role-tabs">
               <button
                 v-for="tab in detailRoleTabs"
@@ -1512,11 +1518,11 @@
                 <div class="deliv-layer-head">
                   <div class="deliv-layer-title">Proxy 交付方式</div>
                   <span class="badge" :class="detailPractice.proxy_mode === 'custom' ? 'badge-amber' : 'badge-green'">
-                    {{ detailPractice.proxy_mode === 'custom' ? '客户提供 Proxy' : '交付件自带 Proxy' }}
+                    {{ detailPractice.proxy_mode === 'custom' ? '使用外部 Proxy' : '内置 Proxy' }}
                   </span>
                 </div>
                 <div v-if="detailPractice.proxy_mode === 'custom'" class="muted" style="font-size:12px;">
-                  该场景由客户提供 Proxy，无需配置独立 Proxy 启动脚本；P/D 对外编排接口说明文档请在第 3 步「交付件」中查看。
+                  该场景使用外部 Proxy，无需配置独立 Proxy 启动脚本；P/D 对外编排接口说明文档请在第 3 步「交付件」中查看。
                 </div>
               </div>
               <div v-if="detailPractice.proxy_mode !== 'custom' && detailPractice.proxy_docker_args" class="deliv-layer-hosted" style="margin-bottom:12px;">
@@ -1768,8 +1774,8 @@
 
             <div v-if="isDetailPDDisagg && detailPractice.proxy_mode === 'custom'" class="deliv-layer-external">
               <div class="deliv-layer-head">
-                <div class="deliv-layer-title">P/D 对外编排接口说明文档（客户提供 Proxy）</div>
-                <span class="badge badge-amber">客户提供 Proxy</span>
+                <div class="deliv-layer-title">P/D 对外编排接口说明文档（使用外部 Proxy）</div>
+                <span class="badge badge-amber">外部 Proxy</span>
               </div>
               <div v-if="detailPractice.proxy_orchestration_api" class="bl-ro-field" style="margin-bottom:8px;">
                 <div class="bl-ro-label">P/D 编排服务接口</div>
@@ -2507,26 +2513,29 @@
               </div>
             </div>
 
-            <div v-if="isNewBlPDDisagg" style="display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; margin-top:12px; padding:8px 12px; background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px;">
-              <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
-                <span style="font-size:12.5px; font-weight:700; color:#1e293b;">PD 实例配比</span>
-                <div class="topo-ratio-item">
-                  <span>P 实例数</span>
-                  <input type="number" class="form-control" v-model.number="newBlForm.topology_spec.p_instances" min="1" />
-                </div>
-                <span class="muted">×</span>
-                <div class="topo-ratio-item">
-                  <span>D 实例数</span>
-                  <input type="number" class="form-control" v-model.number="newBlForm.topology_spec.d_instances" min="1" />
-                </div>
+            <div v-if="isNewBlPDDisagg" style="display:flex; align-items:center; justify-content:flex-start; gap:10px; flex-wrap:wrap; margin-top:12px; padding:8px 12px; background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px;">
+              <span style="font-size:12.5px; font-weight:700; color:#1e293b;">PD 实例配比</span>
+              <div class="topo-ratio-item">
+                <span>P 实例数</span>
+                <input type="number" class="form-control" v-model.number="newBlForm.topology_spec.p_instances" min="1" />
               </div>
-              <span class="topo-preview-pill">{{ computedTopologySummary }}</span>
+              <span class="muted">×</span>
+              <div class="topo-ratio-item">
+                <span>D 实例数</span>
+                <input type="number" class="form-control" v-model.number="newBlForm.topology_spec.d_instances" min="1" />
+              </div>
             </div>
           </div>
 
 
           <div class="bl-section" :style="!(isNewBlPDDisagg || isNewBlMemcache) ? 'margin-bottom:0;' : ''">
-            <h4>各节点服务配置</h4>
+            <div style="display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:10px; flex-wrap:wrap;">
+              <h4 style="margin:0;">各节点服务配置</h4>
+              <label v-if="isNewBlPDDisagg" style="display:inline-flex; align-items:center; gap:6px; font-size:12.5px; cursor:pointer; margin:0; font-weight:500; color:#334155;">
+                <input type="checkbox" :checked="newBlForm.practice.proxy_mode === 'custom'" @change="onNewBlProxyModeToggle($event.target.checked)" />
+                <span>使用外部 Proxy</span>
+              </label>
+            </div>
             <datalist id="engine-cfg-catalog">
               <option v-for="opt in getEngineConfigCatalog()" :key="'cfg-opt-'+opt.key" :value="opt.key">{{ opt.desc }}</option>
             </datalist>
@@ -2616,29 +2625,16 @@
               </div>
 
               <!-- Proxy Tab -->
-              <div v-if="isNewBlPDDisagg && newBlDeliverableTab === 'proxy'">
-                <label class="kv-pool-toggle-bar" :class="{ active: newBlForm.practice.proxy_mode === 'custom' }">
-                  <input type="checkbox" :checked="newBlForm.practice.proxy_mode === 'custom'" @change="newBlForm.practice.proxy_mode = $event.target.checked ? 'custom' : 'bundled'" />
-                  <div class="kv-pool-toggle-text">
-                    <span>客户提供 Proxy</span>
-                    <small>勾选后隐藏 Proxy 启动配置与 Proxy 镜像，请在第 3 步「交付件」中提供 P/D 对外编排接口说明文档。</small>
-                  </div>
-                </label>
-
-                <template v-if="newBlForm.practice.proxy_mode !== 'custom'">
-                  <div class="deliv-layer-hosted">
-                    <div class="deliv-layer-head">
-                      <div class="deliv-layer-title">Proxy 服务启动与路由脚本</div>
-                      <div class="deliv-toolbar-actions">
-                        <button type="button" class="btn btn-xs btn-outline" @click="triggerLocalFileImport('proxy_node_config')">导入本地文件</button>
-                        <button type="button" class="btn btn-xs btn-outline" @click="fillPracticeTemplate('proxy_node_config')">填充标准模板</button>
-                      </div>
+              <div v-if="isNewBlPDDisagg && newBlForm.practice.proxy_mode !== 'custom' && newBlDeliverableTab === 'proxy'">
+                <div class="deliv-layer-hosted">
+                  <div class="deliv-layer-head">
+                    <div class="deliv-layer-title">Proxy 服务启动与路由脚本</div>
+                    <div class="deliv-toolbar-actions">
+                      <button type="button" class="btn btn-xs btn-outline" @click="triggerLocalFileImport('proxy_node_config')">导入本地文件</button>
+                      <button type="button" class="btn btn-xs btn-outline" @click="fillPracticeTemplate('proxy_node_config')">填充标准模板</button>
                     </div>
-                    <textarea class="form-control mono deliv-code-area" v-model="newBlForm.practice.proxy_node_config" placeholder="粘贴 Proxy 启动脚本（支持 ${PROXY_HOST_IP}、${PREFILL_HOST_IP}、${DECODE_HOST_IP} 变量）"></textarea>
                   </div>
-                </template>
-                <div v-else style="padding:10px 12px; border-radius:6px; background:#fffbeb; border:1px solid #fde68a; color:#92400e; font-size:12px;">
-                  已启用「客户提供 Proxy」：无需填写 Proxy 启动配置与镜像，请前往第 3 步「交付件」上传 P/D 对外编排接口说明文档。
+                  <textarea class="form-control mono deliv-code-area" v-model="newBlForm.practice.proxy_node_config" placeholder="粘贴 Proxy 启动脚本（支持 ${PROXY_HOST_IP}、${PREFILL_HOST_IP}、${DECODE_HOST_IP} 变量）"></textarea>
                 </div>
               </div>
 
@@ -3070,7 +3066,7 @@
 
             <div v-if="isNewBlPDDisagg && newBlForm.practice.proxy_mode === 'custom'" class="deliv-layer-external" style="margin-top:12px; border-color:#fde68a; background:#fffbeb;">
               <div class="deliv-layer-head">
-                <div class="deliv-layer-title">P/D 对外编排接口说明文档（客户提供 Proxy）</div>
+                <div class="deliv-layer-title">P/D 对外编排接口说明文档（使用外部 Proxy）</div>
                 <button type="button" class="btn btn-xs btn-primary" @click="triggerProxyDocUpload">+ 上传说明文档</button>
               </div>
               <div class="form-group" style="margin-bottom:8px;">
@@ -3295,6 +3291,6 @@
 <script src="/assets/model-registry-store.js?v=20261229-01"></script>
 <script src="/assets/model-registry.js?v=20261229-06"></script>
 <script src="/assets/hardware-registry.js?v=20261229-07"></script>
-<script src="/assets/app.js?v=20261229-17"></script>
+<script src="/assets/app.js?v=20261229-18"></script>
 </body>
 </html>

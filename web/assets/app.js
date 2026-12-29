@@ -188,7 +188,7 @@ const app = createApp({
         sla_req_custom: [], sla_res_custom: [],
         practice: {
           pd_same_artifacts: true,
-          proxy_mode: 'bundled',
+          proxy_mode: 'custom',
           proxy_orchestration_api: '',
           proxy_interface_doc_url: '',
           proxy_interface_docs: [],
@@ -360,9 +360,11 @@ const app = createApp({
         };
         const tabs = [
           { key: 'prefill', label: 'Prefill (P)', filled: roleFilled('prefill') },
-          { key: 'decode', label: 'Decode (D)', filled: roleFilled('decode') },
-          { key: 'proxy', label: 'Proxy', filled: proxyFilled }
+          { key: 'decode', label: 'Decode (D)', filled: roleFilled('decode') }
         ];
+        if (p.proxy_mode !== 'custom') {
+          tabs.push({ key: 'proxy', label: 'Proxy', filled: proxyFilled });
+        }
         if (this.isNewBlMemcache) {
           tabs.push({ key: 'kv_pool', label: 'KV池化 (Memcache)', filled: hasText(p.memcache_node_config) });
         }
@@ -2693,6 +2695,13 @@ const app = createApp({
       this.clusterEnvItemsToScript();
       this.showToast('已填充常用集群环境变量');
     },
+    onNewBlProxyModeToggle(checked) {
+      if (!this.newBlForm || !this.newBlForm.practice) return;
+      this.newBlForm.practice.proxy_mode = checked ? 'custom' : 'bundled';
+      if (checked && this.newBlDeliverableTab === 'proxy') {
+        this.newBlDeliverableTab = 'prefill';
+      }
+    },
     onNewBlEngineChange() {
       const eng = String((this.newBlForm && this.newBlForm.engine_name) || 'vLLM').toLowerCase();
       const targetEngine = eng.includes('sglang') ? 'sglang' : (eng.includes('mindie') ? 'mindie' : 'vllm');
@@ -3213,7 +3222,7 @@ const app = createApp({
         sla_req_custom: [], sla_res_custom: [],
         practice: {
           pd_same_artifacts: true,
-          proxy_mode: 'bundled',
+          proxy_mode: 'custom',
           proxy_orchestration_api: '',
           proxy_interface_doc_url: '',
           proxy_interface_docs: [],
