@@ -2525,13 +2525,16 @@
           </div>
 
 
-          <div class="bl-section">
+          <div class="bl-section" :style="!(isNewBlPDDisagg || isNewBlMemcache) ? 'margin-bottom:0;' : ''">
             <h4>各节点服务配置</h4>
             <datalist id="engine-cfg-catalog-args">
               <option v-for="opt in getEngineConfigCatalog('arg')" :key="'arg-opt-'+opt.key" :value="opt.key">{{ opt.desc }}</option>
             </datalist>
             <datalist id="engine-cfg-catalog-envs">
               <option v-for="opt in getEngineConfigCatalog('env')" :key="'env-opt-'+opt.key" :value="opt.key">{{ opt.desc }}</option>
+            </datalist>
+            <datalist id="cluster-env-catalog">
+              <option v-for="opt in getClusterEnvCatalog()" :key="'cenv-opt-'+opt.key" :value="opt.key">{{ opt.desc }}</option>
             </datalist>
             <div class="deliv-role-tabs">
               <button type="button" v-for="tab in newBlDeliverableTabs" :key="tab.key"
@@ -2733,15 +2736,44 @@
             </div>
           </div>
 
-          <div class="bl-section" style="margin-bottom:0;">
+          <div v-if="isNewBlPDDisagg || isNewBlMemcache" class="bl-section" style="margin-bottom:0;">
             <details>
               <summary style="cursor:pointer; font-size:13px; font-weight:700; color:#1e293b; list-style:none;">▸ 高级：集群公共环境变量 <span class="muted" style="font-weight:400; font-size:12px; margin-left:6px;">跨角色共享的 ENV / HCCL / KV 传输变量（写入 recipe.yaml 顶层 env），按需展开</span></summary>
               <div style="margin-top:12px;">
-                <div style="display:flex; justify-content:flex-end; gap:6px; margin-bottom:8px;">
-                  <button type="button" class="btn btn-xs btn-outline" @click="triggerLocalFileImport('deploy_config')">导入本地文件</button>
-                  <button type="button" class="btn btn-xs btn-outline" @click="fillPracticeTemplate('deploy_config')">填充标准模板</button>
+                <div class="deliv-layer-head" style="margin-bottom:8px;">
+                  <div style="font-size:12px; color:#64748b;">多角色场景下统一注入各服务容器，支持环境变量项与脚本双向互转</div>
+                  <div class="deliv-toolbar-actions" style="flex-wrap:wrap;">
+                    <div class="cfg-view-seg">
+                      <button type="button" class="cfg-view-seg-btn" :class="{ active: newBlForm.practice.deploy_env_view !== 'script' }" @click="switchClusterEnvView('items')">配置项视图</button>
+                      <button type="button" class="cfg-view-seg-btn" :class="{ active: newBlForm.practice.deploy_env_view === 'script' }" @click="switchClusterEnvView('script')">脚本视图</button>
+                    </div>
+                    <button v-if="newBlForm.practice.deploy_env_view !== 'script'" type="button" class="btn btn-xs btn-outline" @click="fillClusterEnvPresets">填充常用项</button>
+                    <template v-else>
+                      <button type="button" class="btn btn-xs btn-outline" @click="triggerLocalFileImport('deploy_config')">导入本地文件</button>
+                      <button type="button" class="btn btn-xs btn-outline" @click="fillPracticeTemplate('deploy_config')">填充标准模板</button>
+                    </template>
+                  </div>
                 </div>
-                <textarea class="form-control mono deliv-code-area" style="min-height:100px !important;" v-model="newBlForm.practice.deploy_config" placeholder="填写 export HCCL_SOCKET_IFNAME=... 等跨角色共用环境变量"></textarea>
+                <div v-if="newBlForm.practice.deploy_env_view !== 'script'">
+                  <div v-if="!(newBlForm.practice.deploy_env_items || []).length" class="cfg-items-empty">
+                    暂无集群公共环境变量，可点击下方「+ 添加环境变量」从内置常用项选择或自定义，也可点击「填充常用项」或切至「脚本视图」直接粘贴。
+                  </div>
+                  <div v-else class="cfg-items-list">
+                    <div v-for="(item, idx) in newBlForm.practice.deploy_env_items" :key="'cenv-'+idx" class="cfg-item-wrap">
+                      <div class="cfg-item-row" style="grid-template-columns: minmax(180px, 1.05fr) minmax(180px, 1.35fr) 30px;">
+                        <input class="form-control mono" v-model="item.key" list="cluster-env-catalog" placeholder="选择或输入环境变量名" @change="onClusterEnvKeyChange(item)" />
+                        <input class="form-control mono" v-model="item.value" placeholder="环境变量值" />
+                        <button type="button" class="cfg-del-btn" @click="removeClusterEnvItem(idx)">×</button>
+                      </div>
+                      <div v-if="lookupClusterEnvOption(item.key)" class="cfg-item-desc" style="padding-left:0;">{{ lookupClusterEnvOption(item.key).desc }}</div>
+                    </div>
+                  </div>
+                  <div class="cfg-items-footer">
+                    <button type="button" class="btn btn-xs btn-outline" @click="addClusterEnvItem">+ 添加环境变量</button>
+                    <span v-if="newBlForm.practice.deploy_env_preamble" class="muted" style="font-size:11.5px;">已保留脚本注释/前置语句（切换至「脚本视图」可查看）</span>
+                  </div>
+                </div>
+                <textarea v-else class="form-control mono deliv-code-area" style="min-height:100px !important;" v-model="newBlForm.practice.deploy_config" placeholder="填写 export HCCL_SOCKET_IFNAME=... 等跨角色共用环境变量（切回「配置项视图」自动拆解）"></textarea>
               </div>
             </details>
           </div>
@@ -3309,6 +3341,6 @@
 <script src="/assets/model-registry-store.js?v=20261229-01"></script>
 <script src="/assets/model-registry.js?v=20261229-06"></script>
 <script src="/assets/hardware-registry.js?v=20261229-07"></script>
-<script src="/assets/app.js?v=20261229-15"></script>
+<script src="/assets/app.js?v=20261229-16"></script>
 </body>
 </html>

@@ -211,6 +211,7 @@ const app = createApp({
           memcache_docker_args: 'docker run -itd --net=host --shm-size={{SHM_SIZE}} -v /usr/local/Ascend/driver:/usr/local/Ascend/driver {{IMAGE_URI}} bash',
           colocated_docker_args: 'docker run -itd --net=host --shm-size={{SHM_SIZE}} -v /usr/local/Ascend/driver:/usr/local/Ascend/driver -v {{WEIGHT_DIR}}:/models {{IMAGE_URI}} bash',
           deploy_config: '', prefill_node_config: '', decode_node_config: '', proxy_node_config: '', colocated_node_config: '', memcache_node_config: '',
+          deploy_env_view: 'items', deploy_env_items: [], deploy_env_preamble: '',
           role_specs: {
             prefill: {
               start_mode: 'structured',
@@ -2095,6 +2096,9 @@ const app = createApp({
           }
         }
       });
+      if ((!Array.isArray(this.newBlForm.practice.deploy_env_items) || !this.newBlForm.practice.deploy_env_items.length) && String(this.newBlForm.practice.deploy_config || '').trim()) {
+        this.clusterEnvScriptToItems();
+      }
       ['prefill_docker_args', 'decode_docker_args', 'proxy_docker_args', 'memcache_docker_args', 'colocated_docker_args'].forEach(k => {
         const val = String(this.newBlForm.practice[k] || '').trim();
         if (val && !/^docker\s+run\b/i.test(val)) {
@@ -2564,6 +2568,130 @@ const app = createApp({
       const k = String(key || '').trim();
       if (!k) return null;
       return this.getEngineConfigCatalog().find(x => x.key === k) || null;
+    },
+    getClusterEnvCatalog() {
+      return [
+        { key: 'HCCL_IF_IP', defaultVal: '${PREFILL_HOST_IP}', desc: 'HCCL 通信本机 IP' },
+        { key: 'HCCL_SOCKET_IFNAME', defaultVal: '${NIC_NAME}', desc: 'HCCL 通信网卡名' },
+        { key: 'GLOO_SOCKET_IFNAME', defaultVal: '${NIC_NAME}', desc: 'Gloo 控制面网卡名' },
+        { key: 'HCCL_BUFFSIZE', defaultVal: '1600', desc: 'HCCL 通信缓冲区大小 (MB)' },
+        { key: 'HCCL_CONNECT_TIMEOUT', defaultVal: '1800', desc: 'HCCL 建链超时时间 (s)' },
+        { key: 'HCCL_EXEC_TIMEOUT', defaultVal: '1800', desc: 'HCCL 集合通信执行超时 (s)' },
+        { key: 'PYTORCH_NPU_ALLOC_CONF', defaultVal: 'expandable_segments:True', desc: 'PyTorch NPU 显存分配策略' },
+        { key: 'VLLM_USE_V1', defaultVal: '1', desc: '启用 vLLM V1 架构' },
+        { key: 'MOONCAKE_PROTOCOL', defaultVal: 'rdma', desc: 'Mooncake KV 传输协议' },
+        { key: 'MOONCAKE_DEVICE', defaultVal: '${NIC_NAME}', desc: 'Mooncake 传输网卡/设备' }
+      ];
+    },
+    lookupClusterEnvOption(key) {
+      const k = String(key || '').trim();
+      if (!k) return null;
+      return this.getClusterEnvCatalog().find(x => x.key === k) || null;
+    },
+    ensureClusterEnvState() {
+      const p = this.newBlForm && this.newBlForm.practice;
+      if (!p) return null;
+      if (!Array.isArray(p.deploy_env_items)) p.deploy_env_items = [];
+      if (!p.deploy_env_view) p.deploy_env_view = 'items';
+      if (p.deploy_env_preamble === undefined) p.deploy_env_preamble = '';
+      return p;
+    },
+    switchClusterEnvView(targetMode) {
+      const p = this.ensureClusterEnvState();
+      if (!p || p.deploy_env_view === targetMode) return;
+      if (targetMode === 'script') {
+        this.clusterEnvItemsToScript();
+        p.deploy_env_view = 'script';
+      } else {
+        this.clusterEnvScriptToItems();
+        p.deploy_env_view = 'items';
+      }
+    },
+    clusterEnvScriptToItems() {
+      const p = this.ensureClusterEnvState();
+      if (!p) return;
+      const raw = String(p.deploy_config || '');
+      const unwrapQuotes = (val) => {
+        const s = String(val || '').trim();
+        if (s.length >= 2 && ((s.startsWith("'") && s.endsWith("'")) || (s.startsWith('"') && s.endsWith('"')))) {
+          return s.slice(1, -1);
+        }
+        return s;
+      };
+      if (!raw.trim()) {
+        p.deploy_env_items = [];
+        p.deploy_env_preamble = '';
+        return;
+      }
+      const items = [];
+      const preamble = [];
+      raw.replace(/\r\n/g, '\n').split('\n').forEach(line => {
+        const t = line.trim();
+        if (!t) return;
+        const m = t.match(/^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$/);
+        if (m) {
+          items.push({ key: m[1].trim(), value: unwrapQuotes(m[2]) });
+        } else {
+          preamble.push(t);
+        }
+      });
+      p.deploy_env_items = items;
+      p.deploy_env_preamble = preamble.join('\n');
+    },
+    clusterEnvItemsToScript() {
+      const p = this.ensureClusterEnvState();
+      if (!p) return;
+      const items = (Array.isArray(p.deploy_env_items) ? p.deploy_env_items : []).filter(it => it && String(it.key || '').trim());
+      const lines = [];
+      if (String(p.deploy_env_preamble || '').trim()) {
+        lines.push(String(p.deploy_env_preamble).trim());
+      }
+      const quoteEnv = (v) => {
+        const s = String(v === undefined || v === null ? '' : v);
+        if (/^[A-Za-z0-9._:/-]+$/.test(s)) return s;
+        if (s.includes('"') && !s.includes("'")) return `'${s}'`;
+        return `"${s.replace(/"/g, '\\"')}"`;
+      };
+      items.forEach(it => {
+        lines.push(`export ${String(it.key).trim()}=${quoteEnv(it.value)}`);
+      });
+      p.deploy_config = lines.join('\n');
+    },
+    addClusterEnvItem() {
+      const p = this.ensureClusterEnvState();
+      if (!p) return;
+      p.deploy_env_items.push({ key: '', value: '' });
+    },
+    removeClusterEnvItem(idx) {
+      const p = this.ensureClusterEnvState();
+      if (!p) return;
+      p.deploy_env_items.splice(idx, 1);
+    },
+    onClusterEnvKeyChange(item) {
+      const opt = this.lookupClusterEnvOption(item && item.key);
+      if (opt && (item.value === '' || item.value === undefined)) {
+        item.value = opt.defaultVal || '';
+      }
+    },
+    fillClusterEnvPresets() {
+      const p = this.ensureClusterEnvState();
+      if (!p) return;
+      const items = [
+        { key: 'HCCL_IF_IP', value: '${PREFILL_HOST_IP}' },
+        { key: 'HCCL_SOCKET_IFNAME', value: '${NIC_NAME}' },
+        { key: 'GLOO_SOCKET_IFNAME', value: '${NIC_NAME}' },
+        { key: 'HCCL_BUFFSIZE', value: '1600' },
+        { key: 'PYTORCH_NPU_ALLOC_CONF', value: 'expandable_segments:True' }
+      ];
+      if (this.isNewBlMemcache) {
+        items.push(
+          { key: 'MOONCAKE_PROTOCOL', value: 'rdma' },
+          { key: 'MOONCAKE_DEVICE', value: '${NIC_NAME}' }
+        );
+      }
+      p.deploy_env_items = items;
+      this.clusterEnvItemsToScript();
+      this.showToast('已填充常用集群环境变量');
     },
     onNewBlEngineChange() {
       const eng = String((this.newBlForm && this.newBlForm.engine_name) || 'vLLM').toLowerCase();
@@ -3104,6 +3232,7 @@ const app = createApp({
           memcache_docker_args: 'docker run -itd --net=host --shm-size={{SHM_SIZE}} -v /usr/local/Ascend/driver:/usr/local/Ascend/driver {{IMAGE_URI}} bash',
           colocated_docker_args: 'docker run -itd --net=host --shm-size={{SHM_SIZE}} -v /usr/local/Ascend/driver:/usr/local/Ascend/driver -v {{WEIGHT_DIR}}:/models {{IMAGE_URI}} bash',
           deploy_config: '', prefill_node_config: '', decode_node_config: '', proxy_node_config: '', colocated_node_config: '', memcache_node_config: '',
+          deploy_env_view: 'items', deploy_env_items: [], deploy_env_preamble: '',
           role_specs: {
             prefill: {
               start_mode: 'structured',
@@ -3324,6 +3453,8 @@ const app = createApp({
       this.newBlForm.practice[field] = templates[field] || '';
       if (field === 'prefill_node_config' || field === 'decode_node_config' || field === 'colocated_node_config') {
         this.scriptToConfigItems(field.replace('_node_config', ''));
+      } else if (field === 'deploy_config') {
+        this.clusterEnvScriptToItems();
       }
       this.showToast('已填充标准模板，可按需修改或导入本地文件');
     },
@@ -3350,6 +3481,8 @@ const app = createApp({
           const r = field.replace('_node_config', '');
           this.syncParallelFromScript(r);
           this.scriptToConfigItems(r);
+        } else if (field === 'deploy_config') {
+          this.clusterEnvScriptToItems();
         }
         this.showToast(`已导入本地文件：${file.name}`);
       };
@@ -3893,6 +4026,9 @@ const app = createApp({
         this.syncPDSameArtifacts();
         this.syncQuantizationFromWeights();
         const practice = this.newBlForm.practice || {};
+        if ((this.isNewBlPDDisagg || this.isNewBlMemcache) && practice.deploy_env_view !== 'script' && Array.isArray(practice.deploy_env_items) && practice.deploy_env_items.some(it => it && String(it.key || '').trim())) {
+          this.clusterEnvItemsToScript();
+        }
         const activeRoles = this.isNewBlPDDisagg ? ['prefill', 'decode'] : ['colocated'];
         activeRoles.forEach(r => {
           const rs = this.roleSpec(r);
