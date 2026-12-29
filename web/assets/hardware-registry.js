@@ -681,19 +681,16 @@ window.HardwareRegistryComponent = {
     </div>
 
     <div class="card">
-      <div class="card-header" style="align-items:flex-start;">
-        <div>
-          <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
-            <h2 style="margin:0; font-size:20px;">{{ displayName(inspectCard) }}</h2>
-            <span class="badge badge-blue">{{ inspectCard.arch_generation }}</span>
-            <span class="badge badge-gray">{{ inspectCard.form_factor }}</span>
-            <span class="badge" :class="inspectCard.has_operator_profile ? 'badge-green' : 'badge-gray'">
-              {{ inspectCard.has_operator_profile ? '支持仿真' : '暂不支持' }}
-            </span>
-          </div>
-          <div class="muted" style="margin-top:4px;">{{ inspectCard.description || '暂无设备说明' }}</div>
+      <div class="card-header" style="display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:nowrap;">
+        <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap; min-width:0;">
+          <h2 style="margin:0; font-size:20px;">{{ displayName(inspectCard) }}</h2>
+          <span class="badge badge-blue">{{ inspectCard.arch_generation }}</span>
+          <span class="badge badge-gray">{{ inspectCard.form_factor }}</span>
+          <span class="badge" :class="inspectCard.has_operator_profile ? 'badge-green' : 'badge-gray'">
+            {{ inspectCard.has_operator_profile ? '支持仿真' : '暂不支持' }}
+          </span>
         </div>
-        <div style="display:flex; gap:8px;">
+        <div style="display:flex; gap:8px; flex-shrink:0; white-space:nowrap;">
           <button class="btn btn-sm btn-outline" @click="openEditModal(inspectCard)">编辑设备</button>
           <button
             class="btn btn-sm btn-danger"
