@@ -162,7 +162,7 @@ const app = createApp({
           d_tp: 1, d_dp: 8, d_pp: 1, d_ep: 1,
           c_tp: 8, c_dp: 1, c_pp: 1, c_ep: 1
         },
-        input_len_avg: 4096, output_len_avg: 1024, concurrency: 32, prefix_cache_hit_ratio: 0,
+        input_len_avg: 4096, output_len_avg: 1024, concurrency: 32, qps: 0, prefix_cache_hit_ratio: 0,
         target_ttft_ms: 150, target_tpot_ms: 10,
         ttft_p90_ms: 0, tpot_p90_ms: 0, total_throughput_tps: 0,
         image_uri: '', owner_fde: '', summary: '',
@@ -1782,7 +1782,7 @@ const app = createApp({
           d_tp: 1, d_dp: 8, d_pp: 1, d_ep: 1,
           c_tp: 8, c_dp: 1, c_pp: 1, c_ep: 1
         },
-        input_len_avg: 4096, output_len_avg: 1024, concurrency: 32, prefix_cache_hit_ratio: 0,
+        input_len_avg: 4096, output_len_avg: 1024, concurrency: 32, qps: 0, prefix_cache_hit_ratio: 0,
         target_ttft_ms: 150, target_tpot_ms: 10,
         ttft_p90_ms: 0, tpot_p90_ms: 0, total_throughput_tps: 0,
         image_uri: '', owner_fde: '', summary: '',

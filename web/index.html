@@ -880,7 +880,7 @@
                   <th>基线名称</th>
                   <th>模型</th>
                   <th>设备与规模</th>
-                  <th>负载 (In/Out/C)</th>
+                  <th>负载 (In/Out)</th>
                   <th>SLA（达成 / 要求）</th>
                   <th>成熟度</th>
                   <th>发布状态</th>
@@ -907,8 +907,8 @@
                     <div class="muted">{{ b.node_count }}节点 × {{ b.npus_per_node }}卡 = {{ b.total_npus }}卡</div>
                   </td>
                   <td class="mono" style="font-size:12px;">
-                    {{ b.input_len_avg }} / {{ b.output_len_avg }}<br/>
-                    <span class="muted">C={{ b.concurrency }}</span>
+                    {{ b.input_len_avg }} / {{ b.output_len_avg }}
+                    <div v-if="b.qps > 0" class="muted">QPS {{ b.qps }}</div>
                   </td>
                   <td class="mono" style="font-size:12px; white-space:nowrap;">
                     <template v-if="b.ttft_p90_ms > 0 || b.target_ttft_ms > 0 || b.tpot_p90_ms > 0 || b.target_tpot_ms > 0">
@@ -1111,8 +1111,8 @@
                 <div class="bl-ro-val mono">{{ detailBaseline.output_len_avg }}</div>
               </div>
               <div class="bl-ro-field">
-                <div class="bl-ro-label">目标并发数</div>
-                <div class="bl-ro-val mono">{{ detailBaseline.concurrency }}</div>
+                <div class="bl-ro-label">QPS (req/s)</div>
+                <div class="bl-ro-val mono">{{ detailBaseline.qps > 0 ? detailBaseline.qps : '—' }}</div>
               </div>
               <div class="bl-ro-field">
                 <div class="bl-ro-label">前缀缓存命中率</div>
@@ -2017,8 +2017,8 @@
                 <input type="number" class="form-control" v-model.number="newBlForm.output_len_avg" min="1" placeholder="Tokens" />
               </div>
               <div class="form-group">
-                <label>目标并发数 <span class="req">*</span></label>
-                <input type="number" class="form-control" v-model.number="newBlForm.concurrency" min="1" placeholder="如 32 / 64" />
+                <label>QPS (req/s)</label>
+                <input type="number" step="0.5" min="0" class="form-control" v-model.number="newBlForm.qps" placeholder="如 10" />
               </div>
               <div class="form-group">
                 <label>前缀缓存命中率</label>
@@ -2780,6 +2780,6 @@
 <script src="/assets/model-registry-store.js?v=20261228-02"></script>
 <script src="/assets/model-registry.js?v=20261229-01"></script>
 <script src="/assets/hardware-registry.js?v=20261229-02"></script>
-<script src="/assets/app.js?v=20261229-04"></script>
+<script src="/assets/app.js?v=20261229-05"></script>
 </body>
 </html>
