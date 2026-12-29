@@ -1554,7 +1554,12 @@ const app = createApp({
       if (!confirm(`确认永久删除场景基线「${b.code}」(${b.title})？其关联交付件与验证记录将一并清理。`)) return;
       try {
         await this.apiFetch('/api/v1/baselines/' + b.id, { method: 'DELETE' });
-        this.selectedBaselineIds = this.selectedBaselineIds.filter(id => id !== b.id);
+        if (Array.isArray(this.selectedRecCompareIds)) {
+          this.selectedRecCompareIds = this.selectedRecCompareIds.filter(id => id !== 'bl-' + b.id);
+        }
+        if (this.detailBaseline && this.detailBaseline.id === b.id) {
+          this.detailBaseline = null;
+        }
         this.showToast('已删除场景基线：' + b.code);
         await this.refreshAll();
       } catch (e) {
