@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -882,19 +883,28 @@ func RunThroughputOptimizerHTTP(ctx context.Context, baseURL string, req model.R
 		defer cancel()
 	}
 
-	params := BuildThroughputOptimizerWebParams(optSpec)
-	submitBody, err := json.Marshal(map[string]any{
-		"module_id": "throughput_optimizer",
-		"params":    params,
-	})
-	if err != nil {
-		return nil, err
-	}
-
 	client := &http.Client{Timeout: 30 * time.Second}
 	start := time.Now()
 	if onProgress != nil {
 		onProgress(0.05, "正在向 msModeling HTTP 服务提交仿真任务...", "")
+	}
+
+	params := BuildThroughputOptimizerWebParams(optSpec)
+	schemaVersion := fetchMSModelingFormSchemaVersion(ctx, client, baseURL, "throughput_optimizer")
+	touched := make([]string, 0, len(params))
+	for k := range params {
+		touched = append(touched, k)
+	}
+	sort.Strings(touched)
+
+	submitBody, err := json.Marshal(map[string]any{
+		"module_id":           "throughput_optimizer",
+		"form_schema_version": schemaVersion,
+		"params":              params,
+		"explicitly_touched":  touched,
+	})
+	if err != nil {
+		return nil, err
 	}
 
 	submitReq, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/api/jobs", bytes.NewReader(submitBody))
@@ -1039,6 +1049,34 @@ DONE:
 		onProgress(1.0, "仿真寻优已完成并生成推荐配置", remoteJobID)
 	}
 	return parsed, nil
+}
+
+func fetchMSModelingFormSchemaVersion(ctx context.Context, client *http.Client, baseURL, moduleID string) string {
+	const fallback = "1.0.0"
+	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(probeCtx, http.MethodGet, baseURL+"/api/modules/"+moduleID+"/form-schema", nil)
+	if err != nil {
+		return fallback
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return fallback
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fallback
+	}
+	var payload map[string]any
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(&payload); err != nil {
+		return fallback
+	}
+	for _, key := range []string{"version", "form_schema_version", "schema_version"} {
+		if s, ok := payload[key].(string); ok && strings.TrimSpace(s) != "" {
+			return strings.TrimSpace(s)
+		}
+	}
+	return fallback
 }
 
 func fetchMSModelingJobStatus(ctx context.Context, client *http.Client, baseURL, jobID string) (msmodelingJobStatusResponse, error) {

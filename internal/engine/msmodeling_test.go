@@ -258,12 +258,24 @@ func TestRunThroughputOptimizerHTTPScenarios(t *testing.T) {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/modules":
 			_ = json.NewEncoder(w).Encode(map[string]any{"modules": []map[string]any{{"id": "throughput_optimizer"}}})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/modules/throughput_optimizer/form-schema":
+			_ = json.NewEncoder(w).Encode(map[string]any{"moduleId": "throughput_optimizer", "version": "2.1.0", "fields": []any{}})
 		case r.Method == http.MethodPost && r.URL.Path == "/api/jobs":
 			var body struct {
-				ModuleID string         `json:"module_id"`
-				Params   map[string]any `json:"params"`
+				ModuleID          string         `json:"module_id"`
+				FormSchemaVersion string         `json:"form_schema_version"`
+				Params            map[string]any `json:"params"`
+				ExplicitlyTouched []string       `json:"explicitly_touched"`
 			}
 			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body.FormSchemaVersion != "2.1.0" {
+				w.WriteHeader(http.StatusUnprocessableEntity)
+				_ = json.NewEncoder(w).Encode(map[string]any{"detail": "Validation failed", "fieldErrors": map[string]string{"form_schema_version": "Field required"}})
+				return
+			}
+			if len(body.ExplicitlyTouched) == 0 {
+				t.Errorf("expected explicitly_touched to be populated")
+			}
 			if body.ModuleID != "throughput_optimizer" {
 				t.Errorf("unexpected module_id=%s", body.ModuleID)
 			}
