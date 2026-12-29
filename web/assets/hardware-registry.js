@@ -894,17 +894,19 @@ window.HardwareRegistryComponent = {
         <!-- Section 4: 仿真适配 -->
         <div class="bl-section" style="margin-bottom:0;">
           <h4>4. 仿真适配</h4>
-          <div style="background:#f8fafc; border:1px solid var(--border); border-radius:8px; padding:10px 14px; margin-bottom:12px;">
-            <label style="display:flex; align-items:center; gap:8px; margin:0; cursor:pointer; font-weight:600; font-size:13px;">
-              <input type="checkbox" v-model="form.has_operator_profile" />
-              <span>该设备已支持性能仿真</span>
-            </label>
-          </div>
+          <div style="display:flex; align-items:flex-end; gap:16px; flex-wrap:wrap;">
+            <div style="background:#f8fafc; border:1px solid var(--border); border-radius:8px; padding:9px 14px; flex:0 0 auto;">
+              <label style="display:inline-flex; align-items:center; gap:8px; margin:0; cursor:pointer; font-weight:600; font-size:13px; white-space:nowrap;">
+                <input type="checkbox" v-model="form.has_operator_profile" />
+                <span>已支持仿真建模</span>
+              </label>
+            </div>
 
-          <div v-if="form.has_operator_profile" class="form-group" style="margin-bottom:0;">
-            <label>仿真平台硬件名称 <span class="req">*</span></label>
-            <input class="form-control mono" v-model="form.sim_hardware_name" placeholder="如 ATLAS_950_485T_128G" />
-            <div v-if="formErrors.sim_hardware_name" class="field-error">{{ formErrors.sim_hardware_name }}</div>
+            <div v-if="form.has_operator_profile" class="form-group" style="margin-bottom:0; flex:1 1 260px; min-width:220px;">
+              <label>仿真平台硬件名称 <span class="req">*</span></label>
+              <input class="form-control mono" v-model="form.sim_hardware_name" placeholder="如 ATLAS_950_485T_128G" />
+              <div v-if="formErrors.sim_hardware_name" class="field-error">{{ formErrors.sim_hardware_name }}</div>
+            </div>
           </div>
         </div>
       </div>
