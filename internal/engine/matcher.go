@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"sort"
+	"strconv"
 	"strings"
 
 	"modbaselib/internal/model"
@@ -428,9 +429,18 @@ func MatchBaselines(req model.RecommendRequest, models []model.ModelSpec, baseli
 		reqPerNode = reqTotalCards / reqNodes
 	}
 
+	reqBT := normalizeBusinessType(req.BusinessType)
 	var candidates []model.MatchCandidate
 	sameModelCount := 0
+	sameBusinessCount := 0
 	for _, b := range baselines {
+		// Mandatory Hard Gate 0: Exact same business type (text_gen / image_gen / audio_interactive / video_gen).
+		blBT := normalizeBusinessType(b.BusinessType)
+		if reqBT != blBT {
+			continue
+		}
+		sameBusinessCount++
+
 		// Mandatory Hard Gate 1: Exact same model.
 		if b.ModelID != targetModel.ID {
 			continue
@@ -500,104 +510,115 @@ func MatchBaselines(req model.RecommendRequest, models []model.ModelSpec, baseli
 			}
 		}
 
-		// 4. Workload coverage & similarity (max 15: In 8 + Out 4 + Prefix/Topo 2 + Multimodal 1; concurrency excluded from matching)
-		inCovered := true
-		outCovered := true
-		mmCovered := true
-		inScore, outScore, prefixScore, mmScore := 8.0, 4.0, 2.0, 1.0
-		if req.InputLen > 0 && b.InputLenAvg > 0 {
-			ratio := float64(req.InputLen) / float64(b.InputLenAvg)
-			inScore = 8.0 * asymDecay(ratio, 0.18, 0.85)
-			inCovered = ratio <= 1.10
-		}
-		if req.OutputLen > 0 && b.OutputLenAvg > 0 {
-			ratio := float64(req.OutputLen) / float64(b.OutputLenAvg)
-			outScore = 4.0 * asymDecay(ratio, 0.18, 0.80)
-			outCovered = ratio <= 1.10
-		}
-		if req.PrefixCacheHitRatio >= 0.4 {
-			if strings.Contains(strings.ToLower(b.DeployMode), "memcache") {
-				prefixScore = 2.0
-			} else if strings.Contains(strings.ToLower(b.DeployMode), "pd-") {
-				prefixScore = 1.4
-			} else {
-				prefixScore = 1.0
-			}
-		}
-		if req.MultimodalEnabled && !b.MultimodalEnabled {
-			mmScore = 0.0
-			mmCovered = false
-		}
-		workloadScore := inScore + outScore + prefixScore + mmScore
-		workloadCovered := inCovered && outCovered && mmCovered
+		// 4. Workload coverage & similarity (max 15) + 5. SLA check (max 15)
+		var workloadScore, slaScore float64
+		var workloadCovered, directSLAPass bool
+		var ttftFeasible, tpotFeasible, qpsFeasible bool
+		var ttftTight, tpotTight, qpsTight bool
 
-		// 5. SLA check (max 15: TTFT + TPOT, plus optional QPS capacity constraint when req.TargetQPS > 0)
-		directSLAPass := true
-		if req.TargetTTFTMS > 0 && b.TTFTP90MS > 0 && b.TTFTP90MS > req.TargetTTFTMS {
-			directSLAPass = false
-		}
-		if req.TargetTPOTMS > 0 && b.TPOTP90MS > 0 && b.TPOTP90MS > req.TargetTPOTMS {
-			directSLAPass = false
-		}
-		evalQPS := 0.0
-		if b.TotalThroughputTPS > 0 && b.OutputLenAvg > 0 {
-			evalQPS = b.TotalThroughputTPS / float64(b.OutputLenAvg)
-			if reqTotalCards > 0 && b.TotalNPUs > 0 && reqTotalCards != b.TotalNPUs {
-				evalQPS = evalQPS * (float64(reqTotalCards) / float64(b.TotalNPUs))
+		if reqBT == "text_gen" {
+			// text_gen: In 8 + Out 4 + Prefix/Topo 2 + Multimodal 1; concurrency excluded from matching
+			inCovered := true
+			outCovered := true
+			mmCovered := true
+			inScore, outScore, prefixScore, mmScore := 8.0, 4.0, 2.0, 1.0
+			if req.InputLen > 0 && b.InputLenAvg > 0 {
+				ratio := float64(req.InputLen) / float64(b.InputLenAvg)
+				inScore = 8.0 * asymDecay(ratio, 0.18, 0.85)
+				inCovered = ratio <= 1.10
 			}
-		}
-		evalTTFT, evalTPOT := b.TTFTP90MS, b.TPOTP90MS
-		if !(skuExact && quotaExact && workloadCovered) {
-			evalTTFT, evalTPOT = estimateScaledSLA(req, b, targetCard, blCard, reqTotalCards)
-		}
-
-		ttftWeight, tpotWeight, qpsWeight := 7.5, 7.5, 0.0
-		if req.TargetQPS > 0 {
-			ttftWeight, tpotWeight, qpsWeight = 5.0, 5.0, 5.0
-		}
-		ttftScore, tpotScore, qpsScore := ttftWeight, tpotWeight, qpsWeight
-		ttftFeasible, tpotFeasible, qpsFeasible := true, true, true
-		ttftTight, tpotTight, qpsTight := false, false, false
-		if req.TargetTTFTMS > 0 && evalTTFT > 0 {
-			if evalTTFT <= req.TargetTTFTMS {
-				ttftScore = ttftWeight
-			} else if evalTTFT <= req.TargetTTFTMS*1.35 {
-				ratio := (evalTTFT - req.TargetTTFTMS) / (req.TargetTTFTMS * 0.35)
-				ttftScore = ttftWeight - (ttftWeight*0.47)*ratio
-				ttftTight = true
-			} else {
-				ttftScore = ttftWeight * 0.25
-				ttftFeasible = false
+			if req.OutputLen > 0 && b.OutputLenAvg > 0 {
+				ratio := float64(req.OutputLen) / float64(b.OutputLenAvg)
+				outScore = 4.0 * asymDecay(ratio, 0.18, 0.80)
+				outCovered = ratio <= 1.10
 			}
-		}
-		if req.TargetTPOTMS > 0 && evalTPOT > 0 {
-			if evalTPOT <= req.TargetTPOTMS {
-				tpotScore = tpotWeight
-			} else if evalTPOT <= req.TargetTPOTMS*1.35 {
-				ratio := (evalTPOT - req.TargetTPOTMS) / (req.TargetTPOTMS * 0.35)
-				tpotScore = tpotWeight - (tpotWeight*0.47)*ratio
-				tpotTight = true
-			} else {
-				tpotScore = tpotWeight * 0.25
-				tpotFeasible = false
-			}
-		}
-		if req.TargetQPS > 0 && evalQPS > 0 {
-			if evalQPS >= req.TargetQPS {
-				qpsScore = qpsWeight
-			} else {
-				directSLAPass = false
-				if evalQPS >= req.TargetQPS*0.75 {
-					ratio := (req.TargetQPS - evalQPS) / (req.TargetQPS * 0.25)
-					qpsScore = qpsWeight - (qpsWeight*0.47)*ratio
-					qpsTight = true
+			if req.PrefixCacheHitRatio >= 0.4 {
+				if strings.Contains(strings.ToLower(b.DeployMode), "memcache") {
+					prefixScore = 2.0
+				} else if strings.Contains(strings.ToLower(b.DeployMode), "pd-") {
+					prefixScore = 1.4
 				} else {
-					qpsScore = qpsWeight * 0.25
-					qpsFeasible = false
+					prefixScore = 1.0
 				}
 			}
+			if req.MultimodalEnabled && !b.MultimodalEnabled {
+				mmScore = 0.0
+				mmCovered = false
+			}
+			workloadScore = inScore + outScore + prefixScore + mmScore
+			workloadCovered = inCovered && outCovered && mmCovered
+
+			// SLA check (max 15: TTFT + TPOT, plus optional QPS capacity constraint when req.TargetQPS > 0)
+			directSLAPass = true
+			if req.TargetTTFTMS > 0 && b.TTFTP90MS > 0 && b.TTFTP90MS > req.TargetTTFTMS {
+				directSLAPass = false
+			}
+			if req.TargetTPOTMS > 0 && b.TPOTP90MS > 0 && b.TPOTP90MS > req.TargetTPOTMS {
+				directSLAPass = false
+			}
+			evalQPS := 0.0
+			if b.TotalThroughputTPS > 0 && b.OutputLenAvg > 0 {
+				evalQPS = b.TotalThroughputTPS / float64(b.OutputLenAvg)
+				if reqTotalCards > 0 && b.TotalNPUs > 0 && reqTotalCards != b.TotalNPUs {
+					evalQPS = evalQPS * (float64(reqTotalCards) / float64(b.TotalNPUs))
+				}
+			}
+			evalTTFT, evalTPOT := b.TTFTP90MS, b.TPOTP90MS
+			if !(skuExact && quotaExact && workloadCovered) {
+				evalTTFT, evalTPOT = estimateScaledSLA(req, b, targetCard, blCard, reqTotalCards)
+			}
+
+			ttftWeight, tpotWeight, qpsWeight := 7.5, 7.5, 0.0
+			if req.TargetQPS > 0 {
+				ttftWeight, tpotWeight, qpsWeight = 5.0, 5.0, 5.0
+			}
+			ttftScore, tpotScore, qpsScore := ttftWeight, tpotWeight, qpsWeight
+			ttftFeasible, tpotFeasible, qpsFeasible = true, true, true
+			if req.TargetTTFTMS > 0 && evalTTFT > 0 {
+				if evalTTFT <= req.TargetTTFTMS {
+					ttftScore = ttftWeight
+				} else if evalTTFT <= req.TargetTTFTMS*1.35 {
+					ratio := (evalTTFT - req.TargetTTFTMS) / (req.TargetTTFTMS * 0.35)
+					ttftScore = ttftWeight - (ttftWeight*0.47)*ratio
+					ttftTight = true
+				} else {
+					ttftScore = ttftWeight * 0.25
+					ttftFeasible = false
+				}
+			}
+			if req.TargetTPOTMS > 0 && evalTPOT > 0 {
+				if evalTPOT <= req.TargetTPOTMS {
+					tpotScore = tpotWeight
+				} else if evalTPOT <= req.TargetTPOTMS*1.35 {
+					ratio := (evalTPOT - req.TargetTPOTMS) / (req.TargetTPOTMS * 0.35)
+					tpotScore = tpotWeight - (tpotWeight*0.47)*ratio
+					tpotTight = true
+				} else {
+					tpotScore = tpotWeight * 0.25
+					tpotFeasible = false
+				}
+			}
+			if req.TargetQPS > 0 && evalQPS > 0 {
+				if evalQPS >= req.TargetQPS {
+					qpsScore = qpsWeight
+				} else {
+					directSLAPass = false
+					if evalQPS >= req.TargetQPS*0.75 {
+						ratio := (req.TargetQPS - evalQPS) / (req.TargetQPS * 0.25)
+						qpsScore = qpsWeight - (qpsWeight*0.47)*ratio
+						qpsTight = true
+					} else {
+						qpsScore = qpsWeight * 0.25
+						qpsFeasible = false
+					}
+				}
+			}
+			slaScore = ttftScore + tpotScore + qpsScore
+		} else {
+			workloadScore, workloadCovered = scoreBusinessWorkload(reqBT, req.WorkloadProfile, b.WorkloadProfile)
+			slaScore, directSLAPass, ttftFeasible, ttftTight = scoreBusinessSLA(reqBT, req.SLATargets, b.SLAAchieved, reqTotalCards, b.TotalNPUs)
+			tpotFeasible, qpsFeasible = true, true
 		}
-		slaScore := ttftScore + tpotScore + qpsScore
 
 		// 6. Software preferences & maturity (max 5)
 		engineMatch := req.EngineName == "" || strings.EqualFold(req.EngineName, b.EngineName)
@@ -684,7 +705,7 @@ func MatchBaselines(req model.RecommendRequest, models []model.ModelSpec, baseli
 			!isCustSpec && b.Maturity != "Draft" && !l1Blocked
 
 		// Guarantee exact clean score for T0 direct reuse when fully matched
-		if isT0 && req.InputLen == b.InputLenAvg && req.OutputLen == b.OutputLenAvg &&
+		if isT0 && (reqBT != "text_gen" || (req.InputLen == b.InputLenAvg && req.OutputLen == b.OutputLenAvg)) &&
 			(req.DeployMode == "" || deployModeMatch) && b.Maturity == "Verified-Prod" {
 			total = 100.0
 		}
@@ -738,8 +759,10 @@ func MatchBaselines(req model.RecommendRequest, models []model.ModelSpec, baseli
 		if matchNote != "" {
 			matchNote += "；"
 		}
-		if sameModelCount == 0 {
-			matchNote += fmt.Sprintf("未命中强制准入条件：基线库暂无「%s」历史基线（同模型约束）。若模型与设备均支持仿真，可启动仿真寻优或提交 FDE 适配。", targetModel.Name)
+		if sameBusinessCount == 0 && reqBT != "text_gen" {
+			matchNote += fmt.Sprintf("未命中强制准入条件：基线库暂无「%s」业务类型的历史基线。请先在场景基线库录入对应业务类型的实测基线。", businessTypeLabelZH(reqBT))
+		} else if sameModelCount == 0 {
+			matchNote += fmt.Sprintf("未命中强制准入条件：基线库暂无「%s」历史基线（同模型与同业务类型约束）。若模型与设备均支持仿真，可启动仿真寻优或提交 FDE 适配。", targetModel.Name)
 		} else {
 			matchNote += fmt.Sprintf("未命中强制准入条件：「%s」暂无 %s 架构代际的历史基线（同硬件架构约束）。若模型与设备均支持仿真，可启动仿真寻优或提交 FDE 适配。", targetModel.Name, reqSeries)
 		}
@@ -1154,69 +1177,76 @@ func analyzeGapsAndHints(req model.RecommendRequest, b model.ScenarioBaseline, t
 		})
 	}
 
-	if req.InputLen > 0 && b.InputLenAvg > 0 && float64(req.InputLen) > float64(b.InputLenAvg)*1.35 {
-		gaps = append(gaps, model.GapItem{
-			Dimension:   "workload",
-			Severity:    "warning",
-			Requested:   fmt.Sprintf("Input %d / Output %d", req.InputLen, req.OutputLen),
-			BaselineVal: fmt.Sprintf("Input %d / Output %d", b.InputLenAvg, b.OutputLenAvg),
-			Impact:      "目标输入长度显著大于历史基线，Prefill 计算量与 KV Cache 峰值显存将上升，TTFT 存在抬升风险。",
-			Action:      "已自动在生成配方中上调 --max-model-len，建议开启 Chunked Prefill (8192) 与 Memcache/Prefix Cache 池化。",
-		})
-		hints = append(hints, "长文本场景建议开启 --enable-prefix-caching 及 Memcache DRAM/SSD 外部 KV 池以显著压低重复前缀 TTFT。")
-	}
-
-	if req.TargetTTFTMS > 0 && b.TTFTP90MS > req.TargetTTFTMS {
-		sev := "warning"
-		if b.TTFTP90MS > req.TargetTTFTMS*1.35 {
-			sev = "critical"
+	reqBT := normalizeBusinessType(req.BusinessType)
+	if reqBT == "text_gen" {
+		if req.InputLen > 0 && b.InputLenAvg > 0 && float64(req.InputLen) > float64(b.InputLenAvg)*1.35 {
+			gaps = append(gaps, model.GapItem{
+				Dimension:   "workload",
+				Severity:    "warning",
+				Requested:   fmt.Sprintf("Input %d / Output %d", req.InputLen, req.OutputLen),
+				BaselineVal: fmt.Sprintf("Input %d / Output %d", b.InputLenAvg, b.OutputLenAvg),
+				Impact:      "目标输入长度显著大于历史基线，Prefill 计算量与 KV Cache 峰值显存将上升，TTFT 存在抬升风险。",
+				Action:      "已自动在生成配方中上调 --max-model-len，建议开启 Chunked Prefill (8192) 与 Memcache/Prefix Cache 池化。",
+			})
+			hints = append(hints, "长文本场景建议开启 --enable-prefix-caching 及 Memcache DRAM/SSD 外部 KV 池以显著压低重复前缀 TTFT。")
 		}
-		gaps = append(gaps, model.GapItem{
-			Dimension:   "sla",
-			Severity:    sev,
-			Requested:   fmt.Sprintf("TTFT < %.0f ms", req.TargetTTFTMS),
-			BaselineVal: fmt.Sprintf("实测 P90 %.0f ms (Avg %.0f ms)", b.TTFTP90MS, b.TTFTAvgMS),
-			Impact:      "历史基线 P90 TTFT 高于本次目标阈值，直接复用可能在高并发长输入下触发 TTFT 违约。",
-			Action:      "建议：1) 采用 PD 分离架构并增加 Prefill 节点/DP 并发；2) 启用 Prefix Caching + Memcache KV 池；3) 确认开启 VLLM_USE_FASTOKENS=1 与 Chunked Prefill。",
-		})
-		hints = append(hints, "降 TTFT 关键手段：开启 PD 分离避免 Decode 阻塞 Prefill、调优 --long-prefill-token-threshold=8192、启用 Prefix Cache。")
-	}
 
-	if req.TargetTPOTMS > 0 && b.TPOTP90MS > req.TargetTPOTMS {
-		sev := "warning"
-		if b.TPOTP90MS > req.TargetTPOTMS*1.35 {
-			sev = "critical"
-		}
-		gaps = append(gaps, model.GapItem{
-			Dimension:   "sla",
-			Severity:    sev,
-			Requested:   fmt.Sprintf("TPOT < %.1f ms", req.TargetTPOTMS),
-			BaselineVal: fmt.Sprintf("实测 P90 %.1f ms (Avg %.1f ms)", b.TPOTP90MS, b.TPOTAvgMS),
-			Impact:      "历史基线 P90 TPOT 高于目标阈值，单流解码速度需进一步优化。",
-			Action:      "建议：1) 开启投机解码（DSpark/MTP，5-token draft）；2) Decode 侧压低 --max-num-seqs 控制单步 Batch 规模；3) 开启 ACLGraph 全图捕获与 deep_gemm_mega_moe_opt。",
-		})
-		hints = append(hints, "降 TPOT 关键手段：开启 DSpark/MTP 投机解码、Decode 侧启用 ACLGraph/FULL_DECODE_ONLY、限制并发 Batch 规模并启用 EPLB 负载均衡。")
-	}
-
-	if req.TargetQPS > 0 && b.TotalThroughputTPS > 0 && b.OutputLenAvg > 0 {
-		estQPS := b.TotalThroughputTPS / float64(b.OutputLenAvg)
-		if reqTotalCards > 0 && b.TotalNPUs > 0 && reqTotalCards != b.TotalNPUs {
-			estQPS = estQPS * (float64(reqTotalCards) / float64(b.TotalNPUs))
-		}
-		if estQPS < req.TargetQPS {
+		if req.TargetTTFTMS > 0 && b.TTFTP90MS > req.TargetTTFTMS {
 			sev := "warning"
-			if estQPS < req.TargetQPS*0.75 {
+			if b.TTFTP90MS > req.TargetTTFTMS*1.35 {
 				sev = "critical"
 			}
 			gaps = append(gaps, model.GapItem{
 				Dimension:   "sla",
 				Severity:    sev,
-				Requested:   fmt.Sprintf("QPS ≥ %.1f req/s", req.TargetQPS),
-				BaselineVal: fmt.Sprintf("预估 %.1f req/s", estQPS),
-				Impact:      "当前规模下基线预估吞吐 QPS 低于目标要求，可能无法满足业务峰值流量。",
-				Action:      "建议通过仿真寻优进行容量规划（估算所需最小集群卡数）或横向扩容实例数。",
+				Requested:   fmt.Sprintf("TTFT < %.0f ms", req.TargetTTFTMS),
+				BaselineVal: fmt.Sprintf("实测 P90 %.0f ms (Avg %.0f ms)", b.TTFTP90MS, b.TTFTAvgMS),
+				Impact:      "历史基线 P90 TTFT 高于本次目标阈值，直接复用可能在高并发长输入下触发 TTFT 违约。",
+				Action:      "建议：1) 采用 PD 分离架构并增加 Prefill 节点/DP 并发；2) 启用 Prefix Caching + Memcache KV 池；3) 确认开启 VLLM_USE_FASTOKENS=1 与 Chunked Prefill。",
 			})
+			hints = append(hints, "降 TTFT 关键手段：开启 PD 分离避免 Decode 阻塞 Prefill、调优 --long-prefill-token-threshold=8192、启用 Prefix Cache。")
 		}
+
+		if req.TargetTPOTMS > 0 && b.TPOTP90MS > req.TargetTPOTMS {
+			sev := "warning"
+			if b.TPOTP90MS > req.TargetTPOTMS*1.35 {
+				sev = "critical"
+			}
+			gaps = append(gaps, model.GapItem{
+				Dimension:   "sla",
+				Severity:    sev,
+				Requested:   fmt.Sprintf("TPOT < %.1f ms", req.TargetTPOTMS),
+				BaselineVal: fmt.Sprintf("实测 P90 %.1f ms (Avg %.1f ms)", b.TPOTP90MS, b.TPOTAvgMS),
+				Impact:      "历史基线 P90 TPOT 高于目标阈值，单流解码速度需进一步优化。",
+				Action:      "建议：1) 开启投机解码（DSpark/MTP，5-token draft）；2) Decode 侧压低 --max-num-seqs 控制单步 Batch 规模；3) 开启 ACLGraph 全图捕获与 deep_gemm_mega_moe_opt。",
+			})
+			hints = append(hints, "降 TPOT 关键手段：开启 DSpark/MTP 投机解码、Decode 侧启用 ACLGraph/FULL_DECODE_ONLY、限制并发 Batch 规模并启用 EPLB 负载均衡。")
+		}
+
+		if req.TargetQPS > 0 && b.TotalThroughputTPS > 0 && b.OutputLenAvg > 0 {
+			estQPS := b.TotalThroughputTPS / float64(b.OutputLenAvg)
+			if reqTotalCards > 0 && b.TotalNPUs > 0 && reqTotalCards != b.TotalNPUs {
+				estQPS = estQPS * (float64(reqTotalCards) / float64(b.TotalNPUs))
+			}
+			if estQPS < req.TargetQPS {
+				sev := "warning"
+				if estQPS < req.TargetQPS*0.75 {
+					sev = "critical"
+				}
+				gaps = append(gaps, model.GapItem{
+					Dimension:   "sla",
+					Severity:    sev,
+					Requested:   fmt.Sprintf("QPS ≥ %.1f req/s", req.TargetQPS),
+					BaselineVal: fmt.Sprintf("预估 %.1f req/s", estQPS),
+					Impact:      "当前规模下基线预估吞吐 QPS 低于目标要求，可能无法满足业务峰值流量。",
+					Action:      "建议通过仿真寻优进行容量规划（估算所需最小集群卡数）或横向扩容实例数。",
+				})
+			}
+		}
+	} else {
+		bg, bh := analyzeBusinessGaps(reqBT, req.WorkloadProfile, b.WorkloadProfile, req.SLATargets, b.SLAAchieved, reqTotalCards, b.TotalNPUs)
+		gaps = append(gaps, bg...)
+		hints = append(hints, bh...)
 	}
 
 	if req.MultimodalEnabled && !b.MultimodalEnabled {
@@ -1257,4 +1287,383 @@ func analyzeGapsAndHints(req model.RecommendRequest, b model.ScenarioBaseline, t
 		hints = append(hints, "当前匹配基线与目标场景高度贴合，建议直接使用交付包部署并运行 06_verify_sla_benchmark.sh 完成验收。")
 	}
 	return gaps, hints, l1Blocked
+}
+
+func normalizeBusinessType(raw string) string {
+	bt := strings.ToLower(strings.TrimSpace(raw))
+	switch bt {
+	case "image_gen", "audio_interactive", "video_gen":
+		return bt
+	default:
+		return "text_gen"
+	}
+}
+
+func businessTypeLabelZH(bt string) string {
+	switch bt {
+	case "image_gen":
+		return "图像生成"
+	case "audio_interactive":
+		return "语音交互"
+	case "video_gen":
+		return "视频生成"
+	default:
+		return "文本生成"
+	}
+}
+
+func parseResolutionPixels(res string) float64 {
+	s := strings.ToUpper(strings.TrimSpace(res))
+	switch s {
+	case "480P":
+		return 854 * 480
+	case "720P":
+		return 1280 * 720
+	case "1080P":
+		return 1920 * 1080
+	case "2K", "1440P":
+		return 2560 * 1440
+	case "4K", "2160P":
+		return 3840 * 2160
+	}
+	s = strings.ReplaceAll(s, "×", "X")
+	s = strings.ReplaceAll(s, "*", "X")
+	parts := strings.Split(s, "X")
+	if len(parts) == 2 {
+		w, err1 := strconv.ParseFloat(strings.TrimSpace(parts[0]), 64)
+		h, err2 := strconv.ParseFloat(strings.TrimSpace(parts[1]), 64)
+		if err1 == nil && err2 == nil && w > 0 && h > 0 {
+			return w * h
+		}
+	}
+	return 0
+}
+
+func scoreBusinessWorkload(bt string, reqW, blW *model.WorkloadProfile) (float64, bool) {
+	if reqW == nil || blW == nil {
+		return 15.0, true
+	}
+	covered := true
+	switch bt {
+	case "image_gen":
+		resScore, stepsScore, batchScore := 7.0, 5.0, 3.0
+		rp, bp := parseResolutionPixels(reqW.Resolution), parseResolutionPixels(blW.Resolution)
+		if rp > 0 && bp > 0 {
+			ratio := rp / bp
+			resScore = 7.0 * asymDecay(ratio, 0.18, 0.85)
+			if ratio > 1.10 {
+				covered = false
+			}
+		} else if reqW.Resolution != "" && blW.Resolution != "" && !strings.EqualFold(reqW.Resolution, blW.Resolution) {
+			resScore = 4.0
+			covered = false
+		}
+		if reqW.Steps > 0 && blW.Steps > 0 {
+			ratio := float64(reqW.Steps) / float64(blW.Steps)
+			stepsScore = 5.0 * asymDecay(ratio, 0.18, 0.80)
+			if ratio > 1.10 {
+				covered = false
+			}
+		}
+		if reqW.BatchImages > 0 && blW.BatchImages > 0 {
+			ratio := float64(reqW.BatchImages) / float64(blW.BatchImages)
+			batchScore = 3.0 * asymDecay(ratio, 0.18, 0.80)
+			if ratio > 1.10 {
+				covered = false
+			}
+		}
+		return resScore + stepsScore + batchScore, covered
+
+	case "audio_interactive":
+		inScore, outScore := 7.5, 7.5
+		if reqW.InputAudioSec > 0 && blW.InputAudioSec > 0 {
+			ratio := reqW.InputAudioSec / blW.InputAudioSec
+			inScore = 7.5 * asymDecay(ratio, 0.18, 0.80)
+			if ratio > 1.10 {
+				covered = false
+			}
+		}
+		if reqW.OutputAudioSec > 0 && blW.OutputAudioSec > 0 {
+			ratio := reqW.OutputAudioSec / blW.OutputAudioSec
+			outScore = 7.5 * asymDecay(ratio, 0.18, 0.80)
+			if ratio > 1.10 {
+				covered = false
+			}
+		}
+		return inScore + outScore, covered
+
+	case "video_gen":
+		resScore, durScore, stepsScore := 6.0, 5.0, 4.0
+		rp, bp := parseResolutionPixels(reqW.Resolution), parseResolutionPixels(blW.Resolution)
+		if rp > 0 && bp > 0 {
+			ratio := rp / bp
+			resScore = 6.0 * asymDecay(ratio, 0.18, 0.85)
+			if ratio > 1.10 {
+				covered = false
+			}
+		} else if reqW.Resolution != "" && blW.Resolution != "" && !strings.EqualFold(reqW.Resolution, blW.Resolution) {
+			resScore = 3.5
+			covered = false
+		}
+		if reqW.VideoDurationS > 0 && blW.VideoDurationS > 0 {
+			ratio := reqW.VideoDurationS / blW.VideoDurationS
+			durScore = 5.0 * asymDecay(ratio, 0.18, 0.85)
+			if ratio > 1.10 {
+				covered = false
+			}
+		}
+		if reqW.Steps > 0 && blW.Steps > 0 {
+			ratio := float64(reqW.Steps) / float64(blW.Steps)
+			stepsScore = 4.0 * asymDecay(ratio, 0.18, 0.80)
+			if ratio > 1.10 {
+				covered = false
+			}
+		}
+		return resScore + durScore + stepsScore, covered
+
+	default:
+		return 15.0, true
+	}
+}
+
+func scoreLowerBetter(target, achieved, weight float64) (score float64, pass bool, feasible bool, tight bool) {
+	if target <= 0 || achieved <= 0 {
+		return weight, true, true, false
+	}
+	if achieved <= target {
+		return weight, true, true, false
+	}
+	if achieved <= target*1.35 {
+		ratio := (achieved - target) / (target * 0.35)
+		return weight - (weight*0.47)*ratio, false, true, true
+	}
+	return weight * 0.25, false, false, false
+}
+
+func scoreHigherBetter(target, achieved, weight float64) (score float64, pass bool, feasible bool, tight bool) {
+	if target <= 0 || achieved <= 0 {
+		return weight, true, true, false
+	}
+	if achieved >= target {
+		return weight, true, true, false
+	}
+	if achieved >= target*0.75 {
+		ratio := (target - achieved) / (target * 0.25)
+		return weight - (weight*0.47)*ratio, false, true, true
+	}
+	return weight * 0.25, false, false, false
+}
+
+func scoreBusinessSLA(bt string, reqS, blS *model.BusinessSLAMetrics, reqCards, blCards int) (float64, bool, bool, bool) {
+	if blS == nil {
+		return 12.0, true, true, false
+	}
+	if reqS == nil {
+		reqS = &model.BusinessSLAMetrics{}
+	}
+	scaleRatio := 1.0
+	if reqCards > 0 && blCards > 0 && reqCards != blCards {
+		scaleRatio = float64(reqCards) / float64(blCards)
+	}
+	directPass, feasible, tight := true, true, false
+	switch bt {
+	case "image_gen":
+		s1, p1, f1, t1 := scoreLowerBetter(reqS.E2ELatencyS, blS.E2ELatencyS, 8.5)
+		s2, p2, f2, t2 := scoreHigherBetter(reqS.ImagesPerMin, blS.ImagesPerMin*scaleRatio, 6.5)
+		directPass = p1 && p2
+		feasible = f1 && f2
+		tight = t1 || t2
+		return s1 + s2, directPass, feasible, tight
+
+	case "audio_interactive":
+		// Real-time red-line: RTF >= 1.0 cannot sustain real-time voice interaction.
+		if blS.RTF >= 1.0 {
+			return 3.0, false, false, false
+		}
+		ttfaW, rtfW, qpsW := 7.5, 7.5, 0.0
+		if reqS.QPS > 0 {
+			ttfaW, rtfW, qpsW = 5.0, 5.0, 5.0
+		}
+		s1, p1, f1, t1 := scoreLowerBetter(reqS.TTFAMs, blS.TTFAMs, ttfaW)
+		s2, p2, f2, t2 := scoreLowerBetter(reqS.RTF, blS.RTF, rtfW)
+		s3, p3, f3, t3 := qpsW, true, true, false
+		if reqS.QPS > 0 {
+			s3, p3, f3, t3 = scoreHigherBetter(reqS.QPS, blS.QPS*scaleRatio, qpsW)
+		}
+		directPass = p1 && p2 && p3
+		feasible = f1 && f2 && f3
+		tight = t1 || t2 || t3
+		return s1 + s2 + s3, directPass, feasible, tight
+
+	case "video_gen":
+		s1, p1, f1, t1 := scoreLowerBetter(reqS.E2ELatencyS, blS.E2ELatencyS, 8.5)
+		s2, p2, f2, t2 := scoreHigherBetter(reqS.VideosPerMin, blS.VideosPerMin*scaleRatio, 6.5)
+		directPass = p1 && p2
+		feasible = f1 && f2
+		tight = t1 || t2
+		return s1 + s2, directPass, feasible, tight
+
+	default:
+		return 15.0, true, true, false
+	}
+}
+
+func analyzeBusinessGaps(bt string, reqW, blW *model.WorkloadProfile, reqS, blS *model.BusinessSLAMetrics, reqCards, blCards int) ([]model.GapItem, []string) {
+	var gaps []model.GapItem
+	var hints []string
+	scaleRatio := 1.0
+	if reqCards > 0 && blCards > 0 && reqCards != blCards {
+		scaleRatio = float64(reqCards) / float64(blCards)
+	}
+	if reqW == nil {
+		reqW = &model.WorkloadProfile{}
+	}
+	if blW == nil {
+		blW = &model.WorkloadProfile{}
+	}
+	if reqS == nil {
+		reqS = &model.BusinessSLAMetrics{}
+	}
+	if blS == nil {
+		blS = &model.BusinessSLAMetrics{}
+	}
+
+	switch bt {
+	case "image_gen":
+		rp, bp := parseResolutionPixels(reqW.Resolution), parseResolutionPixels(blW.Resolution)
+		if (rp > 0 && bp > 0 && rp > bp*1.1) || (reqW.Steps > 0 && blW.Steps > 0 && float64(reqW.Steps) > float64(blW.Steps)*1.1) {
+			gaps = append(gaps, model.GapItem{
+				Dimension:   "workload",
+				Severity:    "warning",
+				Requested:   fmt.Sprintf("%s · %d步 · Batch %d", reqW.Resolution, reqW.Steps, reqW.BatchImages),
+				BaselineVal: fmt.Sprintf("%s · %d步 · Batch %d", blW.Resolution, blW.Steps, blW.BatchImages),
+				Impact:      "目标分辨率或采样步数高于历史基线，DiT/UNet 单步计算耗时与峰值显存将上升。",
+				Action:      "建议扩容序列并行/USP 卡数，或评估减少采样步数 / 启用量化加速。",
+			})
+		}
+		if reqS.E2ELatencyS > 0 && blS.E2ELatencyS > reqS.E2ELatencyS {
+			sev := "warning"
+			if blS.E2ELatencyS > reqS.E2ELatencyS*1.35 {
+				sev = "critical"
+			}
+			gaps = append(gaps, model.GapItem{
+				Dimension:   "sla",
+				Severity:    sev,
+				Requested:   fmt.Sprintf("E2E ≤ %.1fs", reqS.E2ELatencyS),
+				BaselineVal: fmt.Sprintf("实测 %.1fs", blS.E2ELatencyS),
+				Impact:      "单图端到端生成时延超出目标要求。",
+				Action:      "建议启用 FlashAttention / Cache 复用 / 多卡序列并行降低单图生成耗时。",
+			})
+		}
+		if reqS.ImagesPerMin > 0 && blS.ImagesPerMin > 0 && blS.ImagesPerMin*scaleRatio < reqS.ImagesPerMin {
+			sev := "warning"
+			if blS.ImagesPerMin*scaleRatio < reqS.ImagesPerMin*0.75 {
+				sev = "critical"
+			}
+			gaps = append(gaps, model.GapItem{
+				Dimension:   "sla",
+				Severity:    sev,
+				Requested:   fmt.Sprintf("吞吐 ≥ %.1f img/min", reqS.ImagesPerMin),
+				BaselineVal: fmt.Sprintf("预估 %.1f img/min", blS.ImagesPerMin*scaleRatio),
+				Impact:      "当前规模下图像生成吞吐低于目标要求。",
+				Action:      "建议按比例横向扩容实例副本数或增大 Batch。",
+			})
+		}
+		if len(hints) == 0 {
+			hints = append(hints, "当前为图像生成业务：暂未接入 msModeling 仿真建模，建议直接基于实测基线生成配方并复测 E2E 与 Images/min。")
+		}
+
+	case "audio_interactive":
+		if blS.RTF >= 1.0 {
+			gaps = append(gaps, model.GapItem{
+				Dimension:   "sla",
+				Severity:    "critical",
+				Requested:   "RTF < 1.0（实时语音交互红线）",
+				BaselineVal: fmt.Sprintf("实测 RTF = %.2f", blS.RTF),
+				Impact:      "RTF ≥ 1.0，无法满足实时语音交互要求（生成速度慢于播放速度，会出现明显卡顿）。",
+				Action:      "必须通过算子融合、流式 Chunk 切分、量化加速或增加卡数将 RTF 压至 < 0.8。",
+			})
+		} else if reqS.RTF > 0 && blS.RTF > reqS.RTF {
+			sev := "warning"
+			if blS.RTF > reqS.RTF*1.35 {
+				sev = "critical"
+			}
+			gaps = append(gaps, model.GapItem{
+				Dimension:   "sla",
+				Severity:    sev,
+				Requested:   fmt.Sprintf("RTF ≤ %.2f", reqS.RTF),
+				BaselineVal: fmt.Sprintf("实测 RTF = %.2f", blS.RTF),
+				Impact:      "基线实时率高于目标要求，高并发下余量不足。",
+				Action:      "建议降低单卡并发路数或开启低精度量化提升语音解码吞吐。",
+			})
+		}
+		if reqS.TTFAMs > 0 && blS.TTFAMs > reqS.TTFAMs {
+			sev := "warning"
+			if blS.TTFAMs > reqS.TTFAMs*1.35 {
+				sev = "critical"
+			}
+			gaps = append(gaps, model.GapItem{
+				Dimension:   "sla",
+				Severity:    sev,
+				Requested:   fmt.Sprintf("TTFA ≤ %.0f ms", reqS.TTFAMs),
+				BaselineVal: fmt.Sprintf("实测 %.0f ms", blS.TTFAMs),
+				Impact:      "首包音频时延高于目标，用户感知开口响应变慢。",
+				Action:      "建议缩短流式首包 Chunk 长度并优化 ASR/TTS 流水线调度。",
+			})
+		}
+		if reqS.QPS > 0 && blS.QPS > 0 && blS.QPS*scaleRatio < reqS.QPS {
+			gaps = append(gaps, model.GapItem{
+				Dimension:   "sla",
+				Severity:    "warning",
+				Requested:   fmt.Sprintf("QPS ≥ %.1f req/s", reqS.QPS),
+				BaselineVal: fmt.Sprintf("预估 %.1f req/s", blS.QPS*scaleRatio),
+				Impact:      "当前规模下语音交互并发能力低于目标要求。",
+				Action:      "建议横向扩容副本数以满足目标并发路数。",
+			})
+		}
+		if len(hints) == 0 {
+			hints = append(hints, "当前为语音交互业务：暂未接入 msModeling 仿真建模，建议直接基于实测基线生成配方并复测 TTFA 与 RTF。")
+		}
+
+	case "video_gen":
+		rp, bp := parseResolutionPixels(reqW.Resolution), parseResolutionPixels(blW.Resolution)
+		if (rp > 0 && bp > 0 && rp > bp*1.1) || (reqW.VideoDurationS > 0 && blW.VideoDurationS > 0 && reqW.VideoDurationS > blW.VideoDurationS*1.1) {
+			gaps = append(gaps, model.GapItem{
+				Dimension:   "workload",
+				Severity:    "warning",
+				Requested:   fmt.Sprintf("%s · %.0fs · %d步", reqW.Resolution, reqW.VideoDurationS, reqW.Steps),
+				BaselineVal: fmt.Sprintf("%s · %.0fs · %d步", blW.Resolution, blW.VideoDurationS, blW.Steps),
+				Impact:      "目标分辨率或视频时长高于历史基线，显存与单条生成时延将显著上升。",
+				Action:      "建议增加序列并行卡数或启用蒸馏/少步采样模型变体。",
+			})
+		}
+		if reqS.E2ELatencyS > 0 && blS.E2ELatencyS > reqS.E2ELatencyS {
+			sev := "warning"
+			if blS.E2ELatencyS > reqS.E2ELatencyS*1.35 {
+				sev = "critical"
+			}
+			gaps = append(gaps, model.GapItem{
+				Dimension:   "sla",
+				Severity:    sev,
+				Requested:   fmt.Sprintf("E2E ≤ %.1fs", reqS.E2ELatencyS),
+				BaselineVal: fmt.Sprintf("实测 %.1fs", blS.E2ELatencyS),
+				Impact:      "单条视频端到端生成时延超出目标要求。",
+				Action:      "建议启用多卡序列并行/CFG 并行与特征缓存复用。",
+			})
+		}
+		if reqS.VideosPerMin > 0 && blS.VideosPerMin > 0 && blS.VideosPerMin*scaleRatio < reqS.VideosPerMin {
+			gaps = append(gaps, model.GapItem{
+				Dimension:   "sla",
+				Severity:    "warning",
+				Requested:   fmt.Sprintf("吞吐 ≥ %.1f vid/min", reqS.VideosPerMin),
+				BaselineVal: fmt.Sprintf("预估 %.1f vid/min", blS.VideosPerMin*scaleRatio),
+				Impact:      "当前规模下视频生成吞吐低于目标要求。",
+				Action:      "建议横向扩容集群副本数以满足目标吞吐。",
+			})
+		}
+		if len(hints) == 0 {
+			hints = append(hints, "当前为视频生成业务：暂未接入 msModeling 仿真建模，建议直接基于实测基线生成配方并复测 E2E 与 Videos/min。")
+		}
+	}
+	return gaps, hints
 }

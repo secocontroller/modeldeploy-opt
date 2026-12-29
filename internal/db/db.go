@@ -101,6 +101,10 @@ CREATE TABLE IF NOT EXISTS scenario_baselines (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
 	code TEXT NOT NULL UNIQUE,
 	title TEXT NOT NULL,
+	business_type TEXT NOT NULL DEFAULT 'text_gen',
+	workload_profile_json TEXT NOT NULL DEFAULT '{}',
+	sla_targets_json TEXT NOT NULL DEFAULT '{}',
+	sla_achieved_json TEXT NOT NULL DEFAULT '{}',
 	model_id INTEGER NOT NULL,
 	model_variant TEXT NOT NULL DEFAULT '',
 	version TEXT NOT NULL DEFAULT 'v1.0',
@@ -372,6 +376,10 @@ func ensureBaselineColumns(conn *sql.DB) error {
 		{"publish_status", "TEXT NOT NULL DEFAULT 'published'"},
 		{"reuse_scope", "TEXT NOT NULL DEFAULT 'general'"},
 		{"customer_name", "TEXT NOT NULL DEFAULT ''"},
+		{"business_type", "TEXT NOT NULL DEFAULT 'text_gen'"},
+		{"workload_profile_json", "TEXT NOT NULL DEFAULT '{}'"},
+		{"sla_targets_json", "TEXT NOT NULL DEFAULT '{}'"},
+		{"sla_achieved_json", "TEXT NOT NULL DEFAULT '{}'"},
 	}
 	existing := map[string]bool{}
 	rows, err := conn.Query(`PRAGMA table_info(scenario_baselines)`)
@@ -415,6 +423,9 @@ func ensureBaselineColumns(conn *sql.DB) error {
 		return err
 	}
 	if _, err := conn.Exec(`UPDATE scenario_baselines SET reuse_scope = 'customer_specific', customer_name = '腾讯' WHERE code = 'BL-HY41F-950DT-2N16C-PD-008' AND customer_name = ''`); err != nil {
+		return err
+	}
+	if _, err := conn.Exec(`UPDATE scenario_baselines SET business_type = 'text_gen' WHERE business_type = '' OR business_type IS NULL`); err != nil {
 		return err
 	}
 	return nil

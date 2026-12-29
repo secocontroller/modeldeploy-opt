@@ -1700,6 +1700,12 @@ tr:hover td { background: #fafcff; }
   gap: 16px 24px;
   align-items: start;
 }
+.rec-model-biz-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 128px;
+  gap: 8px;
+  align-items: center;
+}
 .rec-inline-2 {
   display: grid;
   grid-template-columns: 1fr 1fr;

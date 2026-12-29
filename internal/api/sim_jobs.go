@@ -83,9 +83,23 @@ func (h *Handler) handleCreateSimJob(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "baseline_id is required")
 		return
 	}
+	bt, err := normalizeAndValidateBusinessType(req.BusinessType)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	req.BusinessType = bt
+	if req.BusinessType != "text_gen" {
+		writeErr(w, http.StatusBadRequest, "当前业务类型暂未接入 msModeling 仿真建模，请使用「直接生成配方」基于实测基线生成部署方案")
+		return
+	}
 	b, err := h.repo.GetBaseline(req.BaselineID)
 	if err != nil {
 		writeErr(w, http.StatusNotFound, "baseline not found")
+		return
+	}
+	if b.BusinessType != "" && b.BusinessType != "text_gen" {
+		writeErr(w, http.StatusBadRequest, "当前业务类型暂未接入 msModeling 仿真建模，请使用「直接生成配方」基于实测基线生成部署方案")
 		return
 	}
 

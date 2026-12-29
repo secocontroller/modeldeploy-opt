@@ -604,6 +604,7 @@ func (r *Repository) RelinkAndDeleteLegacyCard(oldID, newID int64) error {
 
 type BaselineFilter struct {
 	ModelID       int64
+	BusinessType  string
 	ChipModel     string
 	EngineName    string
 	DeployMode    string
@@ -620,9 +621,10 @@ func scanBaseline(scanner interface{ Scan(dest ...any) error }) (*model.Scenario
 	var parentCode, cardName sql.NullString
 	var nvme, mm int
 	var pCfgJSON, accJSON, profileJSON, deployHwJSON string
+	var wlJSON, slaTargetJSON, slaAchievedJSON string
 
 	err := scanner.Scan(
-		&b.ID, &b.Code, &b.Title, &b.ModelID, &b.ModelName, &b.ModelCode,
+		&b.ID, &b.Code, &b.Title, &b.BusinessType, &wlJSON, &slaTargetJSON, &slaAchievedJSON, &b.ModelID, &b.ModelName, &b.ModelCode,
 		&b.ModelVariant, &b.Version, &b.Maturity, &b.PublishStatus, &b.ReuseScope, &b.CustomerName, &parentID, &parentCode, &b.OptimizationDiff,
 		&cardID, &cardName, &deployHwJSON,
 		&b.ChipModel, &b.NodeFormFactor, &b.NodeCount, &b.NPUsPerNode, &b.TotalNPUs,
@@ -671,11 +673,32 @@ func scanBaseline(scanner interface{ Scan(dest ...any) error }) (*model.Scenario
 		profileJSON = "{}"
 	}
 	b.ProfileJSON = json.RawMessage(profileJSON)
+	if strings.TrimSpace(b.BusinessType) == "" {
+		b.BusinessType = "text_gen"
+	}
+	if s := strings.TrimSpace(wlJSON); s != "" && s != "{}" {
+		var wp model.WorkloadProfile
+		if err := json.Unmarshal([]byte(s), &wp); err == nil && (wp != (model.WorkloadProfile{})) {
+			b.WorkloadProfile = &wp
+		}
+	}
+	if s := strings.TrimSpace(slaTargetJSON); s != "" && s != "{}" {
+		var st model.BusinessSLAMetrics
+		if err := json.Unmarshal([]byte(s), &st); err == nil && (st != (model.BusinessSLAMetrics{})) {
+			b.SLATargets = &st
+		}
+	}
+	if s := strings.TrimSpace(slaAchievedJSON); s != "" && s != "{}" {
+		var sa model.BusinessSLAMetrics
+		if err := json.Unmarshal([]byte(s), &sa); err == nil && (sa != (model.BusinessSLAMetrics{})) {
+			b.SLAAchieved = &sa
+		}
+	}
 	return &b, nil
 }
 
 const baselineSelectSQL = `
-SELECT sb.id, sb.code, sb.title, sb.model_id, m.name, m.code,
+SELECT sb.id, sb.code, sb.title, sb.business_type, sb.workload_profile_json, sb.sla_targets_json, sb.sla_achieved_json, sb.model_id, m.name, m.code,
        sb.model_variant, sb.version, sb.maturity, sb.publish_status, sb.reuse_scope, sb.customer_name, sb.parent_baseline_id, p.code, sb.optimization_diff,
        sb.card_id, c.card_name, sb.deploy_hardware_config_json,
        sb.chip_model, sb.node_form_factor, sb.node_count, sb.npus_per_node, sb.total_npus,
@@ -706,6 +729,10 @@ func (r *Repository) ListBaselines(f BaselineFilter) ([]model.ScenarioBaseline, 
 	if f.ModelID > 0 {
 		conds = append(conds, "sb.model_id = ?")
 		args = append(args, f.ModelID)
+	}
+	if f.BusinessType != "" {
+		conds = append(conds, "sb.business_type = ?")
+		args = append(args, f.BusinessType)
 	}
 	if f.ChipModel != "" {
 		conds = append(conds, "sb.chip_model LIKE ?")
@@ -851,12 +878,27 @@ func (r *Repository) CreateBaseline(b *model.ScenarioBaseline) (int64, error) {
 	if err := normalizeBaselinePublishStatus(b); err != nil {
 		return 0, err
 	}
+	if strings.TrimSpace(b.BusinessType) == "" {
+		b.BusinessType = "text_gen"
+	}
 	syncBaselineDeployHardware(b)
 	pCfg, _ := json.Marshal(b.ParallelConfig)
 	acc, _ := json.Marshal(b.Accuracy)
 	dhcBytes := []byte("{}")
 	if b.DeployHardwareConfig != nil {
 		dhcBytes, _ = json.Marshal(b.DeployHardwareConfig)
+	}
+	wlBytes := []byte("{}")
+	if b.WorkloadProfile != nil {
+		wlBytes, _ = json.Marshal(b.WorkloadProfile)
+	}
+	slaTargetBytes := []byte("{}")
+	if b.SLATargets != nil {
+		slaTargetBytes, _ = json.Marshal(b.SLATargets)
+	}
+	slaAchievedBytes := []byte("{}")
+	if b.SLAAchieved != nil {
+		slaAchievedBytes, _ = json.Marshal(b.SLAAchieved)
 	}
 	profile := strings.TrimSpace(string(b.ProfileJSON))
 	if profile == "" {
@@ -865,7 +907,7 @@ func (r *Repository) CreateBaseline(b *model.ScenarioBaseline) (int64, error) {
 
 	res, err := r.db.Exec(`
 		INSERT INTO scenario_baselines (
-			code, title, model_id, model_variant, version, maturity, publish_status, reuse_scope, customer_name, parent_baseline_id, optimization_diff,
+			code, title, business_type, workload_profile_json, sla_targets_json, sla_achieved_json, model_id, model_variant, version, maturity, publish_status, reuse_scope, customer_name, parent_baseline_id, optimization_diff,
 			card_id, deploy_hardware_config_json,
 			chip_model, node_form_factor, node_count, npus_per_node, total_npus, interconnect, host_dram_gb, nvme_ssd_required,
 			engine_name, engine_version, cann_version, hdk_version,
@@ -876,8 +918,8 @@ func (r *Repository) CreateBaseline(b *model.ScenarioBaseline) (int64, error) {
 			ttft_avg_ms, ttft_p90_ms, ttft_p99_ms, tpot_avg_ms, tpot_p90_ms, tpot_p99_ms,
 			throughput_per_npu_tps, total_throughput_tps, hbm_peak_gb, accuracy_json, stability_hours,
 			image_uri, weight_uri, owner_fde, project_source, summary, profile_json, created_at, updated_at
-		) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		b.Code, b.Title, b.ModelID, b.ModelVariant, b.Version, b.Maturity, b.PublishStatus, b.ReuseScope, b.CustomerName, b.ParentBaselineID, b.OptimizationDiff,
+		) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		b.Code, b.Title, b.BusinessType, string(wlBytes), string(slaTargetBytes), string(slaAchievedBytes), b.ModelID, b.ModelVariant, b.Version, b.Maturity, b.PublishStatus, b.ReuseScope, b.CustomerName, b.ParentBaselineID, b.OptimizationDiff,
 		b.CardID, string(dhcBytes),
 		b.ChipModel, b.NodeFormFactor, b.NodeCount, b.NPUsPerNode, b.TotalNPUs, b.Interconnect, b.HostDRAMGB, boolToInt(b.NVMeSSDRequired),
 		b.EngineName, b.EngineVersion, b.CANNVersion, b.HDKVersion,
@@ -904,6 +946,9 @@ func (r *Repository) UpdateBaseline(id int64, b *model.ScenarioBaseline) error {
 	if err := normalizeBaselinePublishStatus(b); err != nil {
 		return err
 	}
+	if strings.TrimSpace(b.BusinessType) == "" {
+		b.BusinessType = "text_gen"
+	}
 	syncBaselineDeployHardware(b)
 	pCfg, _ := json.Marshal(b.ParallelConfig)
 	acc, _ := json.Marshal(b.Accuracy)
@@ -911,13 +956,25 @@ func (r *Repository) UpdateBaseline(id int64, b *model.ScenarioBaseline) error {
 	if b.DeployHardwareConfig != nil {
 		dhcBytes, _ = json.Marshal(b.DeployHardwareConfig)
 	}
+	wlBytes := []byte("{}")
+	if b.WorkloadProfile != nil {
+		wlBytes, _ = json.Marshal(b.WorkloadProfile)
+	}
+	slaTargetBytes := []byte("{}")
+	if b.SLATargets != nil {
+		slaTargetBytes, _ = json.Marshal(b.SLATargets)
+	}
+	slaAchievedBytes := []byte("{}")
+	if b.SLAAchieved != nil {
+		slaAchievedBytes, _ = json.Marshal(b.SLAAchieved)
+	}
 	profile := strings.TrimSpace(string(b.ProfileJSON))
 	if profile == "" {
 		profile = "{}"
 	}
 	_, err := r.db.Exec(`
 		UPDATE scenario_baselines SET
-			title=?, model_variant=?, version=?, maturity=?, publish_status=?, reuse_scope=?, customer_name=?, optimization_diff=?,
+			title=?, business_type=?, workload_profile_json=?, sla_targets_json=?, sla_achieved_json=?, model_variant=?, version=?, maturity=?, publish_status=?, reuse_scope=?, customer_name=?, optimization_diff=?,
 			card_id=?, deploy_hardware_config_json=?,
 			chip_model=?, node_form_factor=?, node_count=?, npus_per_node=?, total_npus=?, interconnect=?, host_dram_gb=?, nvme_ssd_required=?,
 			engine_name=?, engine_version=?, cann_version=?, hdk_version=?,
@@ -929,7 +986,7 @@ func (r *Repository) UpdateBaseline(id int64, b *model.ScenarioBaseline) error {
 			throughput_per_npu_tps=?, total_throughput_tps=?, hbm_peak_gb=?, accuracy_json=?, stability_hours=?,
 			image_uri=?, weight_uri=?, owner_fde=?, project_source=?, summary=?, profile_json=?, updated_at=?
 		WHERE id=?`,
-		b.Title, b.ModelVariant, b.Version, b.Maturity, b.PublishStatus, b.ReuseScope, b.CustomerName, b.OptimizationDiff,
+		b.Title, b.BusinessType, string(wlBytes), string(slaTargetBytes), string(slaAchievedBytes), b.ModelVariant, b.Version, b.Maturity, b.PublishStatus, b.ReuseScope, b.CustomerName, b.OptimizationDiff,
 		b.CardID, string(dhcBytes),
 		b.ChipModel, b.NodeFormFactor, b.NodeCount, b.NPUsPerNode, b.TotalNPUs, b.Interconnect, b.HostDRAMGB, boolToInt(b.NVMeSSDRequired),
 		b.EngineName, b.EngineVersion, b.CANNVersion, b.HDKVersion,

@@ -363,6 +363,7 @@ func (h *Handler) handleListBaselines(w http.ResponseWriter, r *http.Request) {
 	}
 	list, err := h.repo.ListBaselines(repository.BaselineFilter{
 		ModelID:       modelID,
+		BusinessType:  strings.ToLower(strings.TrimSpace(q.Get("business_type"))),
 		ChipModel:     q.Get("chip_model"),
 		EngineName:    q.Get("engine_name"),
 		DeployMode:    q.Get("deploy_mode"),
@@ -410,6 +411,12 @@ func (h *Handler) handleCreateBaseline(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "model_id and chip_model are required")
 		return
 	}
+	bt, err := normalizeAndValidateBusinessType(b.BusinessType)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	b.BusinessType = bt
 	b.Title = strings.TrimSpace(b.Title)
 	id, err := h.repo.CreateBaseline(&b)
 	if err != nil {
@@ -437,6 +444,12 @@ func (h *Handler) handleUpdateBaseline(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid json payload")
 		return
 	}
+	bt, err := normalizeAndValidateBusinessType(b.BusinessType)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	b.BusinessType = bt
 	if err := h.repo.UpdateBaseline(id, &b); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -548,12 +561,31 @@ func (h *Handler) handleDeleteDeliverable(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
 }
 
+func normalizeAndValidateBusinessType(raw string) (string, error) {
+	bt := strings.ToLower(strings.TrimSpace(raw))
+	if bt == "" {
+		return "text_gen", nil
+	}
+	switch bt {
+	case "text_gen", "image_gen", "audio_interactive", "video_gen":
+		return bt, nil
+	default:
+		return "", fmt.Errorf("无效的业务类型: %s", raw)
+	}
+}
+
 func (h *Handler) handleRecommend(w http.ResponseWriter, r *http.Request) {
 	var req model.RecommendRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid recommend request")
 		return
 	}
+	bt, err := normalizeAndValidateBusinessType(req.BusinessType)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	req.BusinessType = bt
 	models, err := h.repo.ListModels()
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())

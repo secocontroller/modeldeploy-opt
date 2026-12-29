@@ -148,11 +148,35 @@ type AccuracyMetrics struct {
 	EvalNotes    string  `json:"eval_notes,omitempty"`
 }
 
+// WorkloadProfile holds business-type-specific inference workload fields.
+type WorkloadProfile struct {
+	Resolution     string  `json:"resolution,omitempty"`
+	Steps          int     `json:"steps,omitempty"`
+	BatchImages    int     `json:"batch_images,omitempty"`
+	InputAudioSec  float64 `json:"input_audio_sec,omitempty"`
+	OutputAudioSec float64 `json:"output_audio_sec,omitempty"`
+	VideoDurationS float64 `json:"video_duration_s,omitempty"`
+}
+
+// BusinessSLAMetrics holds business-type-specific SLA targets or achieved measurements.
+type BusinessSLAMetrics struct {
+	E2ELatencyS  float64 `json:"e2e_latency_s,omitempty"`
+	ImagesPerMin float64 `json:"images_per_min,omitempty"`
+	VideosPerMin float64 `json:"videos_per_min,omitempty"`
+	TTFAMs       float64 `json:"ttfa_ms,omitempty"`
+	RTF          float64 `json:"rtf,omitempty"`
+	QPS          float64 `json:"qps,omitempty"`
+}
+
 // ScenarioBaseline represents a verified Ascend inference baseline for a model & workload.
 type ScenarioBaseline struct {
 	ID                   int64                 `json:"id"`
 	Code                 string                `json:"code"`
 	Title                string                `json:"title"`
+	BusinessType         string                `json:"business_type"` // text_gen | image_gen | audio_interactive | video_gen
+	WorkloadProfile      *WorkloadProfile      `json:"workload_profile,omitempty"`
+	SLATargets           *BusinessSLAMetrics   `json:"sla_targets,omitempty"`
+	SLAAchieved          *BusinessSLAMetrics   `json:"sla_achieved,omitempty"`
 	ModelID              int64                 `json:"model_id"`
 	ModelName            string                `json:"model_name,omitempty"`
 	ModelCode            string                `json:"model_code,omitempty"`
@@ -263,6 +287,9 @@ type ValidationRun struct {
 type RecommendRequest struct {
 	ModelQuery           string                `json:"model_query"`
 	ModelID              int64                 `json:"model_id,omitempty"`
+	BusinessType         string                `json:"business_type,omitempty"`
+	WorkloadProfile      *WorkloadProfile      `json:"workload_profile,omitempty"`
+	SLATargets           *BusinessSLAMetrics   `json:"sla_targets,omitempty"`
 	CardID               int64                 `json:"card_id,omitempty"`
 	DeployHardwareConfig *DeployHardwareConfig `json:"deploy_hardware_config,omitempty"`
 	ChipModel            string                `json:"chip_model"`

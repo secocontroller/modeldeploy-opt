@@ -31,6 +31,23 @@ const app = createApp({
       gapInspectCandidate: null,
       recForm: {
         model_query: 'DeepSeek-V4.1-Flash',
+        business_type: 'text_gen',
+        workload_profile: {
+          resolution: '1024x1024',
+          steps: 28,
+          batch_images: 1,
+          input_audio_sec: 10,
+          output_audio_sec: 15,
+          video_duration_s: 5
+        },
+        sla_targets: {
+          e2e_latency_s: 5,
+          images_per_min: 12,
+          videos_per_min: 2,
+          ttfa_ms: 300,
+          rtf: 0.5,
+          qps: 10
+        },
         card_id: 0,
         chip_model: 'Ascend 950PR',
         deploy_form: 'node',
@@ -1110,8 +1127,47 @@ const app = createApp({
       const cardsPerNode = Math.max(1, Number(this.recForm.cards_per_node) || 1);
       const totalCards = nodes * cardsPerNode;
       const card = this.selectedRecCard;
+      const bt = this.recForm.business_type || 'text_gen';
+      const wp = this.recForm.workload_profile || {};
+      const st = this.recForm.sla_targets || {};
+      let workload_profile = undefined;
+      let sla_targets = undefined;
+      if (bt === 'image_gen') {
+        workload_profile = {
+          resolution: (wp.resolution || '1024x1024').trim(),
+          steps: Math.max(1, Number(wp.steps) || 28),
+          batch_images: Math.max(1, Number(wp.batch_images) || 1)
+        };
+        sla_targets = {
+          e2e_latency_s: Math.max(0, Number(st.e2e_latency_s) || 0),
+          images_per_min: Math.max(0, Number(st.images_per_min) || 0)
+        };
+      } else if (bt === 'audio_interactive') {
+        workload_profile = {
+          input_audio_sec: Math.max(0, Number(wp.input_audio_sec) || 0),
+          output_audio_sec: Math.max(0, Number(wp.output_audio_sec) || 0)
+        };
+        sla_targets = {
+          ttfa_ms: Math.max(0, Number(st.ttfa_ms) || 0),
+          rtf: Math.max(0, Number(st.rtf) || 0),
+          qps: Math.max(0, Number(st.qps) || 0)
+        };
+      } else if (bt === 'video_gen') {
+        workload_profile = {
+          resolution: (wp.resolution || '720P').trim(),
+          video_duration_s: Math.max(0, Number(wp.video_duration_s) || 0),
+          steps: Math.max(1, Number(wp.steps) || 50)
+        };
+        sla_targets = {
+          e2e_latency_s: Math.max(0, Number(st.e2e_latency_s) || 0),
+          videos_per_min: Math.max(0, Number(st.videos_per_min) || 0)
+        };
+      }
       return {
         ...this.recForm,
+        business_type: bt,
+        workload_profile,
+        sla_targets,
         card_id: card ? card.id : (this.recForm.card_id || 0),
         node_count: nodes,
         total_npus: totalCards,
@@ -1583,6 +1639,169 @@ const app = createApp({
       }
     },
 
+    businessTypeLabel(bt) {
+      if (bt === 'image_gen') return '图像生成';
+      if (bt === 'audio_interactive') return '语音交互';
+      if (bt === 'video_gen') return '视频生成';
+      return '文本生成';
+    },
+    onRecBusinessTypeChange() {
+      const bt = this.recForm.business_type || 'text_gen';
+      if (!this.recForm.workload_profile) this.recForm.workload_profile = {};
+      if (!this.recForm.sla_targets) this.recForm.sla_targets = {};
+      if (bt === 'image_gen') {
+        if (!this.recForm.workload_profile.resolution || this.recForm.workload_profile.resolution === '720P') {
+          this.recForm.workload_profile.resolution = '1024x1024';
+        }
+        if (!this.recForm.workload_profile.steps) this.recForm.workload_profile.steps = 28;
+        if (!this.recForm.workload_profile.batch_images) this.recForm.workload_profile.batch_images = 1;
+        if (!this.recForm.sla_targets.e2e_latency_s) this.recForm.sla_targets.e2e_latency_s = 5;
+        if (!this.recForm.sla_targets.images_per_min) this.recForm.sla_targets.images_per_min = 12;
+      } else if (bt === 'audio_interactive') {
+        if (!this.recForm.workload_profile.input_audio_sec) this.recForm.workload_profile.input_audio_sec = 10;
+        if (!this.recForm.workload_profile.output_audio_sec) this.recForm.workload_profile.output_audio_sec = 15;
+        if (!this.recForm.sla_targets.ttfa_ms) this.recForm.sla_targets.ttfa_ms = 300;
+        if (!this.recForm.sla_targets.rtf) this.recForm.sla_targets.rtf = 0.5;
+        if (this.recForm.sla_targets.qps === undefined) this.recForm.sla_targets.qps = 10;
+      } else if (bt === 'video_gen') {
+        if (!this.recForm.workload_profile.resolution || this.recForm.workload_profile.resolution === '1024x1024') {
+          this.recForm.workload_profile.resolution = '720P';
+        }
+        if (!this.recForm.workload_profile.video_duration_s) this.recForm.workload_profile.video_duration_s = 5;
+        if (!this.recForm.workload_profile.steps) this.recForm.workload_profile.steps = 50;
+        if (!this.recForm.sla_targets.e2e_latency_s) this.recForm.sla_targets.e2e_latency_s = 30;
+        if (!this.recForm.sla_targets.videos_per_min) this.recForm.sla_targets.videos_per_min = 2;
+      }
+    },
+    onRecModelQueryChange() {
+      const q = String(this.recForm.model_query || '').toLowerCase();
+      if (!q) return;
+      if (q.includes('flux') || q.includes('sdxl') || q.includes('qwen-image') || q.includes('kolors')) {
+        this.recForm.business_type = 'image_gen';
+        this.onRecBusinessTypeChange();
+      } else if (q.includes('omni') || q.includes('cosyvoice') || q.includes('whisper') || q.includes('tts') || q.includes('asr')) {
+        this.recForm.business_type = 'audio_interactive';
+        this.onRecBusinessTypeChange();
+      } else if (q.includes('wan') || q.includes('cogvideo') || q.includes('hunyuanvideo')) {
+        this.recForm.business_type = 'video_gen';
+        this.onRecBusinessTypeChange();
+      }
+    },
+    formatBaselineWorkload(b) {
+      if (!b) return '—';
+      const bt = b.business_type || 'text_gen';
+      const wp = b.workload_profile || {};
+      if (bt === 'image_gen') {
+        const parts = [];
+        if (wp.resolution) parts.push(wp.resolution);
+        if (wp.steps) parts.push(`${wp.steps}步`);
+        if (wp.batch_images > 1) parts.push(`Batch ${wp.batch_images}`);
+        return parts.join(' · ') || '—';
+      }
+      if (bt === 'audio_interactive') {
+        if (wp.input_audio_sec || wp.output_audio_sec) {
+          return `${wp.input_audio_sec || 0}s → ${wp.output_audio_sec || 0}s`;
+        }
+        return '—';
+      }
+      if (bt === 'video_gen') {
+        const parts = [];
+        if (wp.resolution) parts.push(wp.resolution);
+        if (wp.video_duration_s) parts.push(`${wp.video_duration_s}s`);
+        if (wp.steps) parts.push(`${wp.steps}步`);
+        return parts.join(' · ') || '—';
+      }
+      return `${b.input_len_avg || 0} / ${b.output_len_avg || 0}`;
+    },
+    formatBaselineSLA(b) {
+      if (!b) return [];
+      const bt = b.business_type || 'text_gen';
+      const st = b.sla_targets || {};
+      const sa = b.sla_achieved || {};
+      const lines = [];
+      if (bt === 'image_gen') {
+        if (sa.e2e_latency_s > 0 || st.e2e_latency_s > 0) {
+          lines.push({
+            label: 'E2E',
+            achieved: sa.e2e_latency_s > 0 ? `${sa.e2e_latency_s}s` : '—',
+            target: st.e2e_latency_s > 0 ? `≤ ${st.e2e_latency_s}s` : '',
+            fail: !!(sa.e2e_latency_s > 0 && st.e2e_latency_s > 0 && sa.e2e_latency_s > st.e2e_latency_s)
+          });
+        }
+        if (sa.images_per_min > 0 || st.images_per_min > 0) {
+          lines.push({
+            label: '吞吐',
+            achieved: sa.images_per_min > 0 ? `${sa.images_per_min} img/min` : '—',
+            target: st.images_per_min > 0 ? `≥ ${st.images_per_min} img/min` : '',
+            fail: !!(sa.images_per_min > 0 && st.images_per_min > 0 && sa.images_per_min < st.images_per_min)
+          });
+        }
+        return lines;
+      }
+      if (bt === 'audio_interactive') {
+        if (sa.ttfa_ms > 0 || st.ttfa_ms > 0) {
+          lines.push({
+            label: 'TTFA',
+            achieved: sa.ttfa_ms > 0 ? `${sa.ttfa_ms}ms` : '—',
+            target: st.ttfa_ms > 0 ? `≤ ${st.ttfa_ms}ms` : '',
+            fail: !!(sa.ttfa_ms > 0 && st.ttfa_ms > 0 && sa.ttfa_ms > st.ttfa_ms)
+          });
+        }
+        if (sa.rtf > 0 || st.rtf > 0) {
+          lines.push({
+            label: 'RTF',
+            achieved: sa.rtf > 0 ? `${sa.rtf}` : '—',
+            target: st.rtf > 0 ? `≤ ${st.rtf}` : '< 1.0',
+            fail: !!(sa.rtf >= 1.0 || (sa.rtf > 0 && st.rtf > 0 && sa.rtf > st.rtf))
+          });
+        }
+        if (sa.qps > 0 || st.qps > 0) {
+          lines.push({
+            label: 'QPS',
+            achieved: sa.qps > 0 ? `${sa.qps}` : '—',
+            target: st.qps > 0 ? `≥ ${st.qps}` : '',
+            fail: !!(sa.qps > 0 && st.qps > 0 && sa.qps < st.qps)
+          });
+        }
+        return lines;
+      }
+      if (bt === 'video_gen') {
+        if (sa.e2e_latency_s > 0 || st.e2e_latency_s > 0) {
+          lines.push({
+            label: 'E2E',
+            achieved: sa.e2e_latency_s > 0 ? `${sa.e2e_latency_s}s` : '—',
+            target: st.e2e_latency_s > 0 ? `≤ ${st.e2e_latency_s}s` : '',
+            fail: !!(sa.e2e_latency_s > 0 && st.e2e_latency_s > 0 && sa.e2e_latency_s > st.e2e_latency_s)
+          });
+        }
+        if (sa.videos_per_min > 0 || st.videos_per_min > 0) {
+          lines.push({
+            label: '吞吐',
+            achieved: sa.videos_per_min > 0 ? `${sa.videos_per_min} vid/min` : '—',
+            target: st.videos_per_min > 0 ? `≥ ${st.videos_per_min} vid/min` : '',
+            fail: !!(sa.videos_per_min > 0 && st.videos_per_min > 0 && sa.videos_per_min < st.videos_per_min)
+          });
+        }
+        return lines;
+      }
+      if (b.ttft_p90_ms > 0 || b.target_ttft_ms > 0) {
+        lines.push({
+          label: 'TTFT',
+          achieved: b.ttft_p90_ms > 0 ? `${b.ttft_p90_ms}ms` : '—',
+          target: b.target_ttft_ms > 0 ? `≤ ${b.target_ttft_ms}ms` : '',
+          fail: !!(b.ttft_p90_ms > 0 && b.target_ttft_ms > 0 && b.ttft_p90_ms > b.target_ttft_ms)
+        });
+      }
+      if (b.tpot_p90_ms > 0 || b.target_tpot_ms > 0) {
+        lines.push({
+          label: 'TPOT',
+          achieved: b.tpot_p90_ms > 0 ? `${b.tpot_p90_ms}ms` : '—',
+          target: b.target_tpot_ms > 0 ? `≤ ${b.target_tpot_ms}ms` : '',
+          fail: !!(b.tpot_p90_ms > 0 && b.target_tpot_ms > 0 && b.tpot_p90_ms > b.target_tpot_ms)
+        });
+      }
+      return lines;
+    },
     maturityLabel(m) {
       if (m === 'Verified-Prod') return '商用验证';
       if (m === 'Verified-Lab') return 'POC验证';
@@ -1683,6 +1902,19 @@ const app = createApp({
       this.newBlForm = {
         ...this.emptyNewBlForm(),
         ...b,
+        business_type: b.business_type || 'text_gen',
+        workload_profile: {
+          ...this.emptyNewBlForm().workload_profile,
+          ...(b.workload_profile || {})
+        },
+        sla_targets: {
+          ...this.emptyNewBlForm().sla_targets,
+          ...(b.sla_targets || {})
+        },
+        sla_achieved: {
+          ...this.emptyNewBlForm().sla_achieved,
+          ...(b.sla_achieved || {})
+        },
         kv_pool_enabled: b.deploy_mode === 'PD-Memcache' || !!(pc && pc.kv_pool_enabled),
         publish_status: b.publish_status || (b.maturity === 'Draft' ? 'unpublished' : 'published'),
         reuse_scope: b.reuse_scope || 'general',
@@ -1925,6 +2157,19 @@ const app = createApp({
     emptyNewBlForm() {
       return {
         code: '', title: '', model_id: 0, model_name: '', artifact_key: '', model_variant: '', weight_uri: '',
+        business_type: 'text_gen',
+        workload_profile: {
+          resolution: '1024x1024', steps: 28, batch_images: 1,
+          input_audio_sec: 10, output_audio_sec: 15, video_duration_s: 5
+        },
+        sla_targets: {
+          e2e_latency_s: 0, images_per_min: 0, videos_per_min: 0,
+          ttfa_ms: 0, rtf: 0, qps: 0
+        },
+        sla_achieved: {
+          e2e_latency_s: 0, images_per_min: 0, videos_per_min: 0,
+          ttfa_ms: 0, rtf: 0, qps: 0
+        },
         version: 'v1.0', maturity: 'Verified-Lab', publish_status: 'published',
         reuse_scope: 'general', customer_name: '其它',
         card_id: 0, chip_model: '', node_form_factor: '', node_count: 1, npus_per_node: 8, total_npus: 8,
@@ -2657,7 +2902,7 @@ const app = createApp({
       if (!this.newBlForm.model_variant) {
         this.newBlForm.model_variant = this.newBlForm.model_name;
       }
-      if (!this.newBlForm.input_len_avg || !this.newBlForm.output_len_avg) {
+      if ((this.newBlForm.business_type || 'text_gen') === 'text_gen' && (!this.newBlForm.input_len_avg || !this.newBlForm.output_len_avg)) {
         this.newBlStep = 1;
         this.showToast('请填写负载特征中的输入/输出序列长度');
         return;
@@ -2761,8 +3006,37 @@ const app = createApp({
               kv_pool_enabled: this.isNewBlMemcache
             };
         this.newBlForm.summary = this.newBlForm.title || this.newBlForm.summary || '';
+        const bt = this.newBlForm.business_type || 'text_gen';
+        const wp = this.newBlForm.workload_profile || {};
+        const st = this.newBlForm.sla_targets || {};
+        const sa = this.newBlForm.sla_achieved || {};
         const payload = {
           ...this.newBlForm,
+          business_type: bt,
+          workload_profile: bt === 'text_gen' ? null : {
+            resolution: wp.resolution || '',
+            steps: Number(wp.steps) || 0,
+            batch_images: Number(wp.batch_images) || 0,
+            input_audio_sec: Number(wp.input_audio_sec) || 0,
+            output_audio_sec: Number(wp.output_audio_sec) || 0,
+            video_duration_s: Number(wp.video_duration_s) || 0
+          },
+          sla_targets: bt === 'text_gen' ? null : {
+            e2e_latency_s: Number(st.e2e_latency_s) || 0,
+            images_per_min: Number(st.images_per_min) || 0,
+            videos_per_min: Number(st.videos_per_min) || 0,
+            ttfa_ms: Number(st.ttfa_ms) || 0,
+            rtf: Number(st.rtf) || 0,
+            qps: Number(st.qps) || 0
+          },
+          sla_achieved: bt === 'text_gen' ? null : {
+            e2e_latency_s: Number(sa.e2e_latency_s) || 0,
+            images_per_min: Number(sa.images_per_min) || 0,
+            videos_per_min: Number(sa.videos_per_min) || 0,
+            ttfa_ms: Number(sa.ttfa_ms) || 0,
+            rtf: Number(sa.rtf) || 0,
+            qps: Number(sa.qps) || 0
+          },
           card_id: this.newBlForm.card_id || null,
           deploy_hardware_config: this.newBlForm.deploy_hardware_config,
           parallel_config: parallelConfig,
