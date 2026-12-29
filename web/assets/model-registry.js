@@ -982,11 +982,7 @@ window.ModelRegistryComponent = {
   <!-- ==================== PAGE 1: MODEL LIST ==================== -->
   <div v-if="page === 'list'">
     <!-- Dynamic KPI Summary -->
-    <div class="summary-grid">
-      <div class="kpi-card">
-        <div class="kpi-label">模型家族数量 (Model Family)</div>
-        <div class="kpi-value">{{ stats.familyCount }}</div>
-      </div>
+    <div class="summary-grid" style="grid-template-columns: repeat(3, minmax(0, 1fr));">
       <div class="kpi-card">
         <div class="kpi-label">具体模型数量 (Model Profile)</div>
         <div class="kpi-value" style="color:var(--primary);">{{ stats.modelCount }}</div>
