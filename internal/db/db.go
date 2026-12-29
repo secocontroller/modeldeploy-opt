@@ -428,5 +428,35 @@ func ensureBaselineColumns(conn *sql.DB) error {
 	if _, err := conn.Exec(`UPDATE scenario_baselines SET business_type = 'text_gen' WHERE business_type = '' OR business_type IS NULL`); err != nil {
 		return err
 	}
+	// Remove legacy standalone launch_online_dp.py deliverable and converge 02_start_prefill.sh to self-contained vllm serve.
+	if _, err := conn.Exec(`DELETE FROM deliverables WHERE filename = 'launch_online_dp.py'`); err != nil {
+		return err
+	}
+	const selfContainedPrefill = `#!/usr/bin/env bash
+set -euo pipefail
+source "$(dirname "$0")/01_cluster_env.sh"
+
+# docker run --rm -it --name dsv41_prefill --net=host --shm-size={{SHM_SIZE}} \
+#   -e ASCEND_VISIBLE_DEVICES={{VISIBLE_DEVICES}} \
+#   -v /usr/local/Ascend/driver:/usr/local/Ascend/driver \
+#   -v "${WEIGHT_DIR}:${WEIGHT_DIR}" {{PREFILL_IMAGE_URI}} bash
+
+export VLLM_HOST_IP="{{PREFILL_HOST_IP}}"
+vllm serve "{{PREFILL_WEIGHT_DIR}}" \
+  --served-model-name "deepseek-v4.1-flash" \
+  --host 0.0.0.0 --port {{SERVICE_PORT}} \
+  --tensor-parallel-size 1 \
+  --data-parallel-size 8 \
+  --data-parallel-size-local 8 \
+  --data-parallel-address "{{PREFILL_HOST_IP}}" \
+  --data-parallel-rpc-port {{DP_RPC_PORT}} \
+  --enable-expert-parallel \
+  --max-num-seqs 64 \
+  --max-model-len 32768 \
+  --trust-remote-code
+`
+	if _, err := conn.Exec(`UPDATE deliverables SET content = ? WHERE filename = '02_start_prefill.sh' AND content LIKE '%launch_online_dp.py%'`, selfContainedPrefill); err != nil {
+		return err
+	}
 	return nil
 }

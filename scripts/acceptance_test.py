@@ -262,7 +262,8 @@ def main():
                     if k in txt:
                         hits[k] = True
     assert all(hits.values()), f"Missing custom injections: {hits}"
-    assert any(n.endswith("launch_online_dp.py") for n in files_seen)
+    assert not any(n.endswith("launch_online_dp.py") for n in files_seen)
+    assert any(n.endswith("02_start_prefill.sh") for n in files_seen)
     assert any(n.endswith("meta.conf") for n in files_seen)
     assert any(n.endswith("mmc-local.conf") for n in files_seen)
     assert any(n.endswith("README_DEPLOY.md") for n in files_seen)

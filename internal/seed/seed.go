@@ -1208,43 +1208,18 @@ source "$(dirname "$0")/01_cluster_env.sh"
 #   -v "${WEIGHT_DIR}:${WEIGHT_DIR}" {{PREFILL_IMAGE_URI}} bash
 
 export VLLM_HOST_IP="{{PREFILL_HOST_IP}}"
-python3 launch_online_dp.py \
-  --dp-size 8 --tp-size 1 --dp-size-local 8 --dp-rank-start 0 \
-  --dp-address "{{PREFILL_HOST_IP}}" --dp-rpc-port {{DP_RPC_PORT}} \
-  --vllm-start-port {{SERVICE_PORT}} --script run_prefill_worker.sh
-`,
-		},
-		{
-			BaselineID: blID, Category: "startup_prefill", Title: "launch_online_dp.py (DP 启动器)", Filename: "launch_online_dp.py", Format: "python", SortOrder: 22,
-			Description: "vLLM Ascend 官方多 Rank DP 启动器脚本，配合 02/03 启动脚本使用。",
-			Content: `#!/usr/bin/env python3
-"""Minimal DP rank launcher matching vLLM Ascend DeepSeek-V4.1-Flash tutorial."""
-import argparse, subprocess
-
-def main():
-    p = argparse.ArgumentParser()
-    p.add_argument("--dp-size", type=int, default=8)
-    p.add_argument("--tp-size", type=int, default=1)
-    p.add_argument("--pcp-size", type=int, default=1)
-    p.add_argument("--dp-size-local", type=int, default=8)
-    p.add_argument("--dp-rank-start", type=int, default=0)
-    p.add_argument("--dp-address", required=True)
-    p.add_argument("--dp-rpc-port", type=int, default=13355)
-    p.add_argument("--vllm-start-port", type=int, default=8000)
-    p.add_argument("--script", required=True)
-    args = p.parse_args()
-    procs = []
-    for i in range(args.dp_size_local):
-        rank = args.dp_rank_start + i
-        port = args.vllm_start_port + i
-        cmd = ["bash", args.script, str(i), str(port), str(args.dp_size), str(rank), args.dp_address, str(args.dp_rpc_port), str(args.tp_size), str(args.pcp_size), "1"]
-        print("[LAUNCH]", " ".join(cmd))
-        procs.append(subprocess.Popen(cmd))
-    for pr in procs:
-        pr.wait()
-
-if __name__ == "__main__":
-    main()
+vllm serve "{{PREFILL_WEIGHT_DIR}}" \
+  --served-model-name "deepseek-v4.1-flash" \
+  --host 0.0.0.0 --port {{SERVICE_PORT}} \
+  --tensor-parallel-size 1 \
+  --data-parallel-size 8 \
+  --data-parallel-size-local 8 \
+  --data-parallel-address "{{PREFILL_HOST_IP}}" \
+  --data-parallel-rpc-port {{DP_RPC_PORT}} \
+  --enable-expert-parallel \
+  --max-num-seqs 64 \
+  --max-model-len 32768 \
+  --trust-remote-code
 `,
 		},
 		{
