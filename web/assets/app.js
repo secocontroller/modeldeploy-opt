@@ -2082,10 +2082,16 @@ const app = createApp({
       const inferredSame = (!pSaved.prefill_image && !pSaved.decode_image) || (pSaved.prefill_image === pSaved.decode_image && pSaved.prefill_weight_uri === pSaved.decode_weight_uri);
       this.newBlForm.practice.pd_same_artifacts = pSaved.pd_same_artifacts !== undefined ? !!pSaved.pd_same_artifacts : inferredSame;
       ['prefill', 'decode', 'colocated'].forEach(r => {
+        const rs = this.roleSpec(r);
         if (!String(this.newBlForm.practice[r + '_node_config'] || '').trim()) {
-          const rs = this.roleSpec(r);
           if (rs && (rs.engine_args_text || rs.max_model_len || rs.max_num_seqs)) {
             this.newBlForm.practice[r + '_node_config'] = this.renderRoleStartupScriptPreview(r);
+          }
+        }
+        if ((!Array.isArray(rs.config_items) || !rs.config_items.length) && String(this.newBlForm.practice[r + '_node_config'] || '').trim()) {
+          this.scriptToConfigItems(r);
+          if (rs.config_items.length) {
+            rs.view_mode = 'items';
           }
         }
       });
@@ -2306,6 +2312,10 @@ const app = createApp({
     defaultRoleSpec(role) {
       return {
         start_mode: 'structured',
+        view_mode: 'items',
+        config_items: [],
+        raw_preamble: '',
+        launch_cmd: '',
         shm_size: '${SHM_SIZE}',
         net_mode: 'host',
         mounts_text: '/usr/local/Ascend/driver:/usr/local/Ascend/driver\n${WEIGHT_DIR}:/models',
@@ -2352,7 +2362,12 @@ const app = createApp({
       if (!this.newBlForm.practice.role_specs[role]) {
         this.newBlForm.practice.role_specs[role] = this.defaultRoleSpec(role);
       }
-      return this.newBlForm.practice.role_specs[role];
+      const rs = this.newBlForm.practice.role_specs[role];
+      if (!Array.isArray(rs.config_items)) rs.config_items = [];
+      if (!rs.view_mode) rs.view_mode = 'items';
+      if (rs.raw_preamble === undefined) rs.raw_preamble = '';
+      if (rs.launch_cmd === undefined) rs.launch_cmd = '';
+      return rs;
     },
     roleParallelBadge(role) {
       const ts = (this.newBlForm && this.newBlForm.topology_spec) || {};
@@ -2480,6 +2495,369 @@ const app = createApp({
       } else {
         const cQ = resolveRoleQuant('colocated');
         if (cQ) this.newBlForm.quantization = cQ;
+      }
+    },
+    getEngineConfigCatalog(kindFilter) {
+      const eng = String((this.newBlForm && this.newBlForm.engine_name) || 'vLLM').toLowerCase();
+      let list = [];
+      if (eng.includes('sglang')) {
+        list = [
+          { key: '--tp-size', kind: 'arg', is_flag: false, defaultVal: '8', desc: '张量并行度 (Tensor Parallel)' },
+          { key: '--dp-size', kind: 'arg', is_flag: false, defaultVal: '1', desc: '数据并行度 (Data Parallel)' },
+          { key: '--ep-size', kind: 'arg', is_flag: false, defaultVal: '8', desc: '专家并行度 (Expert Parallel)' },
+          { key: '--pp-size', kind: 'arg', is_flag: false, defaultVal: '1', desc: '流水线并行度 (Pipeline Parallel)' },
+          { key: '--context-length', kind: 'arg', is_flag: false, defaultVal: '32768', desc: '最大上下文长度' },
+          { key: '--max-running-requests', kind: 'arg', is_flag: false, defaultVal: '64', desc: '最大并发运行请求数' },
+          { key: '--mem-fraction-static', kind: 'arg', is_flag: false, defaultVal: '0.90', desc: '静态显存占比' },
+          { key: '--chunked-prefill-size', kind: 'arg', is_flag: false, defaultVal: '8192', desc: '分块 Prefill token 上限' },
+          { key: '--enable-radix-cache', kind: 'arg', is_flag: true, defaultVal: '', desc: '启用 Radix 前缀缓存' },
+          { key: '--disable-radix-cache', kind: 'arg', is_flag: true, defaultVal: '', desc: '禁用 Radix 前缀缓存' },
+          { key: '--quantization', kind: 'arg', is_flag: false, defaultVal: 'w8a8', desc: '模型量化策略' },
+          { key: '--kv-cache-dtype', kind: 'arg', is_flag: false, defaultVal: 'auto', desc: 'KV Cache 数据类型' },
+          { key: '--speculative-algorithm', kind: 'arg', is_flag: false, defaultVal: 'EAGLE', desc: '投机解码算法' },
+          { key: '--trust-remote-code', kind: 'arg', is_flag: true, defaultVal: '', desc: '允许加载模型仓自定义代码' },
+          { key: 'HCCL_BUFFSIZE', kind: 'env', is_flag: false, defaultVal: '1024', desc: 'HCCL 通信缓冲区大小 (MB)' },
+          { key: 'PYTORCH_NPU_ALLOC_CONF', kind: 'env', is_flag: false, defaultVal: 'expandable_segments:True', desc: 'NPU PyTorch 显存分配策略' }
+        ];
+      } else if (eng.includes('mindie')) {
+        list = [
+          { key: 'MINDIE_TP_SIZE', kind: 'env', is_flag: false, defaultVal: '8', desc: 'MindIE 张量并行度' },
+          { key: 'MINDIE_DP_SIZE', kind: 'env', is_flag: false, defaultVal: '1', desc: 'MindIE 数据并行度' },
+          { key: 'MINDIE_MAX_SEQ_LEN', kind: 'env', is_flag: false, defaultVal: '32768', desc: 'MindIE 最大序列长度' },
+          { key: 'MINDIE_MAX_BATCH_SIZE', kind: 'env', is_flag: false, defaultVal: '64', desc: 'MindIE 最大 Batch Size' },
+          { key: 'MINDIE_NPU_MEM_SIZE', kind: 'env', is_flag: false, defaultVal: '-1', desc: 'MindIE NPU 显存限制 (GB)' },
+          { key: 'HCCL_BUFFSIZE', kind: 'env', is_flag: false, defaultVal: '1024', desc: 'HCCL 通信缓冲区大小 (MB)' },
+          { key: '--config', kind: 'arg', is_flag: false, defaultVal: 'config.json', desc: 'MindIE 服务配置文件路径' }
+        ];
+      } else {
+        list = [
+          { key: '--tensor-parallel-size', kind: 'arg', is_flag: false, defaultVal: '8', desc: '张量并行度 (Tensor Parallel)' },
+          { key: '--data-parallel-size', kind: 'arg', is_flag: false, defaultVal: '1', desc: '数据并行度 (Data Parallel)' },
+          { key: '--data-parallel-size-local', kind: 'arg', is_flag: false, defaultVal: '1', desc: '本节点数据并行副本数' },
+          { key: '--pipeline-parallel-size', kind: 'arg', is_flag: false, defaultVal: '1', desc: '流水线并行度 (Pipeline Parallel)' },
+          { key: '--enable-expert-parallel', kind: 'arg', is_flag: true, defaultVal: '', desc: '启用专家并行 (EP)' },
+          { key: '--pcp-size', kind: 'arg', is_flag: false, defaultVal: '1', desc: 'Prefill 上下文并行度 (PCP)' },
+          { key: '--max-model-len', kind: 'arg', is_flag: false, defaultVal: '32768', desc: '模型最大上下文长度' },
+          { key: '--max-num-seqs', kind: 'arg', is_flag: false, defaultVal: '64', desc: '单步最大并发序列数' },
+          { key: '--max-num-batched-tokens', kind: 'arg', is_flag: false, defaultVal: '16384', desc: '单步最大 batched tokens' },
+          { key: '--gpu-memory-utilization', kind: 'arg', is_flag: false, defaultVal: '0.90', desc: 'NPU 显存利用率上限' },
+          { key: '--enable-prefix-caching', kind: 'arg', is_flag: true, defaultVal: '', desc: '启用 Prefix Caching' },
+          { key: '--enable-chunked-prefill', kind: 'arg', is_flag: true, defaultVal: '', desc: '启用 Chunked Prefill' },
+          { key: '--kv-cache-dtype', kind: 'arg', is_flag: false, defaultVal: 'auto', desc: 'KV Cache 数据类型' },
+          { key: '--quantization', kind: 'arg', is_flag: false, defaultVal: 'ascend', desc: '模型量化方法' },
+          { key: '--enforce-eager', kind: 'arg', is_flag: true, defaultVal: '', desc: '禁用图模式，使用 Eager 执行' },
+          { key: '--trust-remote-code', kind: 'arg', is_flag: true, defaultVal: '', desc: '允许加载模型仓自定义代码' },
+          { key: '--speculative-config', kind: 'arg', is_flag: false, defaultVal: '{"method":"mtp","num_speculative_tokens":5}', desc: '投机解码 JSON 配置' },
+          { key: '--kv-transfer-config', kind: 'arg', is_flag: false, defaultVal: '{"kv_connector":"MooncakeConnector","kv_role":"kv_both"}', desc: 'PD 分离 KV 传输 JSON 配置' },
+          { key: '--additional-config', kind: 'arg', is_flag: false, defaultVal: '{}', desc: 'vLLM-Ascend 扩展 JSON 配置' },
+          { key: '--reasoning-parser', kind: 'arg', is_flag: false, defaultVal: 'deepseek_r1', desc: '思考链解析器' },
+          { key: 'HCCL_BUFFSIZE', kind: 'env', is_flag: false, defaultVal: '1024', desc: 'HCCL 通信缓冲区大小 (MB)' },
+          { key: 'PYTORCH_NPU_ALLOC_CONF', kind: 'env', is_flag: false, defaultVal: 'expandable_segments:True', desc: 'NPU PyTorch 显存分配策略' },
+          { key: 'VLLM_USE_V1', kind: 'env', is_flag: false, defaultVal: '1', desc: '启用 vLLM V1 引擎架构' },
+          { key: 'OMP_NUM_THREADS', kind: 'env', is_flag: false, defaultVal: '10', desc: 'CPU OpenMP 线程数' }
+        ];
+      }
+      if (kindFilter) return list.filter(x => x.kind === kindFilter);
+      return list;
+    },
+    lookupCatalogOption(key) {
+      const k = String(key || '').trim();
+      if (!k) return null;
+      return this.getEngineConfigCatalog().find(x => x.key === k) || null;
+    },
+    switchRoleConfigView(role, targetMode) {
+      const rs = this.roleSpec(role);
+      if (rs.view_mode === targetMode) return;
+      if (targetMode === 'script') {
+        this.configItemsToScript(role);
+        rs.view_mode = 'script';
+      } else {
+        this.scriptToConfigItems(role);
+        rs.view_mode = 'items';
+      }
+    },
+    addRoleConfigItem(role, kind = 'arg') {
+      const rs = this.roleSpec(role);
+      rs.config_items.push({ kind, key: '', value: '', is_flag: false });
+    },
+    removeRoleConfigItem(role, idx) {
+      const rs = this.roleSpec(role);
+      rs.config_items.splice(idx, 1);
+      this.syncTopologyFromConfigItems(role);
+    },
+    onRoleConfigKeyChange(role, item) {
+      const opt = this.lookupCatalogOption(item.key);
+      if (opt) {
+        item.kind = opt.kind;
+        item.is_flag = !!opt.is_flag;
+        if (!opt.is_flag && (item.value === '' || item.value === undefined)) {
+          item.value = opt.defaultVal || '';
+        }
+        if (opt.is_flag) item.value = '';
+      }
+      this.syncTopologyFromConfigItems(role);
+    },
+    fillRolePresetConfigItems(role) {
+      const rs = this.roleSpec(role);
+      const eng = String((this.newBlForm && this.newBlForm.engine_name) || 'vLLM').toLowerCase();
+      const ts = (this.newBlForm && this.newBlForm.topology_spec) || {};
+      const prefix = role === 'prefill' ? 'p_' : (role === 'decode' ? 'd_' : 'c_');
+      const tp = String(ts[prefix + 'tp'] || (eng.includes('sglang') ? 8 : 1));
+      const dp = String(ts[prefix + 'dp'] || (eng.includes('sglang') ? 1 : 8));
+      const pp = Number(ts[prefix + 'pp']) || 1;
+      const pcp = role === 'prefill' ? (Number(ts.p_pcp) || 1) : 1;
+      if (eng.includes('sglang')) {
+        rs.config_items = [
+          { kind: 'arg', key: '--tp-size', value: tp, is_flag: false },
+          { kind: 'arg', key: '--dp-size', value: dp, is_flag: false },
+          { kind: 'arg', key: '--context-length', value: '32768', is_flag: false },
+          { kind: 'arg', key: '--max-running-requests', value: '64', is_flag: false },
+          { kind: 'arg', key: '--mem-fraction-static', value: role === 'decode' ? '0.92' : '0.90', is_flag: false },
+          { kind: 'arg', key: role === 'decode' ? '--disable-radix-cache' : '--enable-radix-cache', value: '', is_flag: true },
+          { kind: 'arg', key: '--trust-remote-code', value: '', is_flag: true }
+        ];
+      } else if (eng.includes('mindie')) {
+        rs.config_items = [
+          { kind: 'env', key: 'MINDIE_TP_SIZE', value: tp, is_flag: false },
+          { kind: 'env', key: 'MINDIE_DP_SIZE', value: dp, is_flag: false },
+          { kind: 'env', key: 'MINDIE_MAX_SEQ_LEN', value: '32768', is_flag: false },
+          { kind: 'env', key: 'MINDIE_MAX_BATCH_SIZE', value: '64', is_flag: false },
+          { kind: 'env', key: 'HCCL_BUFFSIZE', value: '1024', is_flag: false }
+        ];
+      } else {
+        const items = [
+          { kind: 'arg', key: '--tensor-parallel-size', value: tp, is_flag: false },
+          { kind: 'arg', key: '--data-parallel-size', value: dp, is_flag: false }
+        ];
+        if (pp > 1) items.push({ kind: 'arg', key: '--pipeline-parallel-size', value: String(pp), is_flag: false });
+        if (pcp > 1) items.push({ kind: 'arg', key: '--pcp-size', value: String(pcp), is_flag: false });
+        items.push(
+          { kind: 'arg', key: '--max-model-len', value: '32768', is_flag: false },
+          { kind: 'arg', key: '--max-num-seqs', value: '64', is_flag: false },
+          { kind: 'arg', key: '--gpu-memory-utilization', value: role === 'decode' ? '0.92' : '0.90', is_flag: false }
+        );
+        if (role !== 'decode') items.push({ kind: 'arg', key: '--enable-prefix-caching', value: '', is_flag: true });
+        if (role === 'prefill') items.push({ kind: 'arg', key: '--enable-chunked-prefill', value: '', is_flag: true });
+        items.push({ kind: 'arg', key: '--trust-remote-code', value: '', is_flag: true });
+        rs.config_items = items;
+      }
+      rs.launch_cmd = '';
+      this.syncTopologyFromConfigItems(role);
+      this.configItemsToScript(role);
+      this.showToast('已填充常用配置项');
+    },
+    scriptToConfigItems(role) {
+      const rs = this.roleSpec(role);
+      const raw = String((this.newBlForm.practice && this.newBlForm.practice[role + '_node_config']) || '');
+      const unwrapQuotes = (val) => {
+        const s = String(val || '').trim();
+        if (s.length >= 2 && ((s.startsWith("'") && s.endsWith("'")) || (s.startsWith('"') && s.endsWith('"')))) {
+          return s.slice(1, -1);
+        }
+        return s;
+      };
+      if (!raw.trim()) {
+        rs.config_items = [];
+        rs.raw_preamble = '';
+        rs.launch_cmd = '';
+        return;
+      }
+      const logicalLines = raw.replace(/\r\n/g, '\n').replace(/\\\n\s*/g, ' ').split('\n');
+      const items = [];
+      const preamble = [];
+      let launchCmd = '';
+      const tokenize = (line) => line.match(/(?:[^\s'"]+|'[^']*'|"[^"]*")+/g) || [];
+      let foundLaunch = false;
+      logicalLines.forEach(line => {
+        const t = line.trim();
+        if (!t) return;
+        if (t.startsWith('#!/usr/bin/env bash') || t.startsWith('#!/bin/bash') || t === 'set -euo pipefail') {
+          return;
+        }
+        if (/^export\s+[A-Za-z_][A-Za-z0-9_]*=/.test(t)) {
+          const rest = t.replace(/^export\s+/, '');
+          const eq = rest.indexOf('=');
+          items.push({
+            kind: 'env',
+            key: rest.slice(0, eq).trim(),
+            value: unwrapQuotes(rest.slice(eq + 1)),
+            is_flag: false
+          });
+          return;
+        }
+        const isLaunchLine = !foundLaunch && !t.startsWith('#') && (
+          /^vllm\s+serve\b/.test(t) ||
+          /sglang\.launch_server\b/.test(t) ||
+          /^mindieservice_daemon\b/.test(t) ||
+          /^python3?\s+.*--[a-zA-Z]/.test(t)
+        );
+        if (isLaunchLine) {
+          foundLaunch = true;
+          const tokens = tokenize(t);
+          const firstFlagIdx = tokens.findIndex(tok => tok.startsWith('-'));
+          if (firstFlagIdx === -1) {
+            launchCmd = tokens.join(' ');
+            return;
+          }
+          launchCmd = tokens.slice(0, firstFlagIdx).join(' ');
+          for (let i = firstFlagIdx; i < tokens.length; i++) {
+            const tok = tokens[i];
+            if (tok.startsWith('--') && tok.includes('=')) {
+              const eq = tok.indexOf('=');
+              items.push({
+                kind: 'arg',
+                key: tok.slice(0, eq),
+                value: unwrapQuotes(tok.slice(eq + 1)),
+                is_flag: false
+              });
+            } else if (tok.startsWith('-')) {
+              const next = tokens[i + 1];
+              if (next !== undefined && !next.startsWith('-')) {
+                items.push({
+                  kind: 'arg',
+                  key: tok,
+                  value: unwrapQuotes(next),
+                  is_flag: false
+                });
+                i++;
+              } else {
+                items.push({
+                  kind: 'arg',
+                  key: tok,
+                  value: '',
+                  is_flag: true
+                });
+              }
+            } else {
+              launchCmd = (launchCmd + ' ' + tok).trim();
+            }
+          }
+          return;
+        }
+        preamble.push(t);
+      });
+      rs.config_items = items;
+      rs.raw_preamble = preamble.join('\n');
+      rs.launch_cmd = launchCmd;
+      this.syncTopologyFromConfigItems(role);
+    },
+    configItemsToScript(role) {
+      const rs = this.roleSpec(role);
+      const eng = String((this.newBlForm && this.newBlForm.engine_name) || 'vLLM').toLowerCase();
+      const served = (this.newBlForm.model_name || 'model').toLowerCase().replace(/[^a-z0-9.-]+/g, '-');
+      const items = (Array.isArray(rs.config_items) ? rs.config_items : []).filter(it => it && String(it.key || '').trim());
+      const envItems = items.filter(it => it.kind === 'env');
+      const argItems = items.filter(it => it.kind !== 'env');
+      const lines = ['#!/usr/bin/env bash', 'set -euo pipefail'];
+      if (String(rs.raw_preamble || '').trim()) {
+        lines.push('', String(rs.raw_preamble).trim());
+      }
+      const quoteEnv = (v) => {
+        const s = String(v === undefined || v === null ? '' : v);
+        if (/^[A-Za-z0-9._:/-]+$/.test(s)) return s;
+        if (s.includes('"') && !s.includes("'")) return `'${s}'`;
+        return `"${s.replace(/"/g, '\\"')}"`;
+      };
+      const quoteArg = (v) => {
+        const s = String(v === undefined || v === null ? '' : v);
+        if (!s) return '""';
+        if (/^[A-Za-z0-9._:/=-]+$/.test(s)) return s;
+        if (s.includes('{') || s.includes('"') || s.includes('$')) {
+          if (s.includes('$') && !s.includes('{')) return `"${s}"`;
+          return `'${s.replace(/'/g, "'\\''")}'`;
+        }
+        if (/\s/.test(s)) return `"${s}"`;
+        return s;
+      };
+      if (envItems.length) {
+        lines.push('');
+        envItems.forEach(it => {
+          lines.push(`export ${String(it.key).trim()}=${quoteEnv(it.value)}`);
+        });
+      }
+      lines.push('');
+      let cmd = String(rs.launch_cmd || '').trim();
+      const argKeySet = new Set(argItems.map(it => String(it.key).trim()));
+      const autoFlags = [];
+      if (!cmd) {
+        if (eng.includes('sglang')) {
+          cmd = 'python3 -m sglang.launch_server';
+          if (!argKeySet.has('--model-path')) autoFlags.push('--model-path "${WEIGHT_DIR}"');
+          if (!argKeySet.has('--served-model-name')) autoFlags.push(`--served-model-name "${served}"`);
+          if (!argKeySet.has('--host')) autoFlags.push('--host 0.0.0.0');
+          if (!argKeySet.has('--port')) autoFlags.push('--port ${SERVICE_PORT}');
+        } else if (eng.includes('mindie')) {
+          cmd = 'mindieservice_daemon';
+        } else {
+          cmd = 'vllm serve "${WEIGHT_DIR}"';
+          if (!argKeySet.has('--served-model-name')) autoFlags.push(`--served-model-name "${served}"`);
+          if (!argKeySet.has('--host')) autoFlags.push('--host 0.0.0.0');
+          if (!argKeySet.has('--port')) autoFlags.push('--port ${SERVICE_PORT}');
+        }
+      }
+      const renderedArgs = [
+        ...autoFlags,
+        ...argItems.map(it => {
+          const k = String(it.key).trim();
+          if (it.is_flag) return k;
+          return `${k} ${quoteArg(it.value)}`;
+        })
+      ];
+      if (!renderedArgs.length) {
+        lines.push(cmd);
+      } else {
+        lines.push(cmd + ' \\\n  ' + renderedArgs.join(' \\\n  '));
+      }
+      this.newBlForm.practice[role + '_node_config'] = lines.join('\n');
+      this.syncTopologyFromConfigItems(role);
+    },
+    syncTopologyFromConfigItems(role) {
+      const rs = this.roleSpec(role);
+      const ts = this.newBlForm && this.newBlForm.topology_spec;
+      if (!ts) return;
+      const items = (Array.isArray(rs.config_items) ? rs.config_items : []).filter(it => it && String(it.key || '').trim());
+      const prefix = role === 'prefill' ? 'p_' : (role === 'decode' ? 'd_' : 'c_');
+      const toPosInt = (v) => {
+        const n = Number(v);
+        return Number.isFinite(n) && n >= 1 ? Math.floor(n) : 0;
+      };
+      let sawEnableEP = false;
+      let sawExplicitEP = false;
+      items.forEach(it => {
+        const k = String(it.key).trim();
+        const v = String(it.value === undefined || it.value === null ? '' : it.value).trim();
+        if (['--tensor-parallel-size', '--tp-size', '-tp', 'MINDIE_TP_SIZE'].includes(k)) {
+          const n = toPosInt(v); if (n) ts[prefix + 'tp'] = n;
+        } else if (['--data-parallel-size', '--dp-size', '-dp', 'MINDIE_DP_SIZE'].includes(k)) {
+          const n = toPosInt(v); if (n) ts[prefix + 'dp'] = n;
+        } else if (['--pipeline-parallel-size', '--pp-size', '-pp'].includes(k)) {
+          const n = toPosInt(v); if (n) ts[prefix + 'pp'] = n;
+        } else if (role === 'prefill' && ['--pcp-size', '--prefill-context-parallel-size'].includes(k)) {
+          const n = toPosInt(v); if (n) ts.p_pcp = n;
+        } else if (['--ep-size', '--expert-parallel-size'].includes(k)) {
+          const n = toPosInt(v); if (n) { ts[prefix + 'ep'] = n; sawExplicitEP = true; }
+        } else if (k === '--enable-expert-parallel') {
+          sawEnableEP = true;
+        } else if (k === '--max-model-len' || k === '--context-length' || k === 'MINDIE_MAX_SEQ_LEN') {
+          const n = toPosInt(v); if (n) rs.max_model_len = n;
+        } else if (k === '--max-num-seqs' || k === '--max-running-requests' || k === 'MINDIE_MAX_BATCH_SIZE') {
+          const n = toPosInt(v); if (n) rs.max_num_seqs = n;
+        } else if (k === '--gpu-memory-utilization' || k === '--mem-fraction-static') {
+          const f = Number(v); if (Number.isFinite(f) && f > 0 && f <= 1) rs.gpu_memory_utilization = f;
+        } else if (k === '--enable-prefix-caching' || k === '--enable-radix-cache') {
+          rs.enable_prefix_cache = true;
+        } else if (k === '--disable-radix-cache') {
+          rs.enable_prefix_cache = false;
+        } else if (k === '--enable-chunked-prefill') {
+          rs.enable_chunked_prefill = true;
+        } else if (k === '--speculative-config') {
+          rs.enable_spec_decode = true;
+          const nt = v.match(/"num_speculative_tokens"\s*:\s*(\d+)/);
+          if (nt) rs.spec_tokens = Number(nt[1]);
+        }
+      });
+      if (sawEnableEP && !sawExplicitEP) {
+        ts[prefix + 'ep'] = Math.max(1, (Number(ts[prefix + 'tp']) || 1) * (Number(ts[prefix + 'dp']) || 1));
       }
     },
     syncParallelFromScript(role) {
@@ -2881,7 +3259,9 @@ const app = createApp({
       reader.onload = () => {
         this.newBlForm.practice[field] = String(reader.result || '');
         if (field === 'prefill_node_config' || field === 'decode_node_config' || field === 'colocated_node_config') {
-          this.syncParallelFromScript(field.replace('_node_config', ''));
+          const r = field.replace('_node_config', '');
+          this.syncParallelFromScript(r);
+          this.scriptToConfigItems(r);
         }
         this.showToast(`已导入本地文件：${file.name}`);
       };
@@ -3427,9 +3807,14 @@ const app = createApp({
         const practice = this.newBlForm.practice || {};
         const activeRoles = this.isNewBlPDDisagg ? ['prefill', 'decode'] : ['colocated'];
         activeRoles.forEach(r => {
-          if (String(practice[r + '_node_config'] || '').trim()) {
+          const rs = this.roleSpec(r);
+          if (rs.view_mode !== 'script' && Array.isArray(rs.config_items) && rs.config_items.some(it => it && String(it.key || '').trim())) {
+            this.configItemsToScript(r);
+            rs.start_mode = 'script';
+          } else if (String(practice[r + '_node_config'] || '').trim()) {
+            this.syncParallelFromScript(r);
             this.parseScriptIntoRoleSpec(r, true);
-            this.roleSpec(r).start_mode = 'script';
+            rs.start_mode = 'script';
           }
         });
         this.newBlForm.image_uri = this.isNewBlPDDisagg

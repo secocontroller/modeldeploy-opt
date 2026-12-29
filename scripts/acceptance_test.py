@@ -347,9 +347,13 @@ def main():
         "AscendRecipe", "模型场景基线库", "模型场景配方寻优", "目标场景配置",
         "导出部署包", "查看差异", "查看仿真配置差异", "实际部署场景参数自定义",
         "activeRecipeRoleTabs", "dedicated_nvme_device", "meta_service_ip", "dp_rpc_port",
-        "preflight_script", "risk_notes", "p_pcp",
+        "preflight_script", "risk_notes", "配置项视图", "脚本视图", "engine-cfg-catalog-args",
     ):
         assert marker in html, f"Missing UI marker: {marker}"
+    _, _, app_js_bytes = api_bytes("/assets/app.js")
+    app_js = app_js_bytes.decode("utf-8")
+    for js_marker in ("--pcp-size", "p_pcp", "scriptToConfigItems", "configItemsToScript"):
+        assert js_marker in app_js, f"Missing app.js marker: {js_marker}"
     assert not re.findall(r"\{\{[^}]*\{\{", html), "Nested mustache detected!"
     assert "ModBaseLib" not in html and "Ascend FDE" not in html
     print("[PASS] AC-13 Frontend rebrand, 3 enhancements, and UI markers verified (0 nested mustaches)")

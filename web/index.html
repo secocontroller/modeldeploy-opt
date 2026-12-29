@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>AscendRecipe · 昇腾模型推理基线与配方寻优平台</title>
-  <link rel="stylesheet" href="/assets/styles.css?v=20261229-09" />
+  <link rel="stylesheet" href="/assets/styles.css?v=20261229-10" />
   <script src="/assets/vendor/vue.global.prod.js"></script>
 </head>
 <body>
@@ -2527,6 +2527,12 @@
 
           <div class="bl-section">
             <h4>各节点服务配置</h4>
+            <datalist id="engine-cfg-catalog-args">
+              <option v-for="opt in getEngineConfigCatalog('arg')" :key="'arg-opt-'+opt.key" :value="opt.key">{{ opt.desc }}</option>
+            </datalist>
+            <datalist id="engine-cfg-catalog-envs">
+              <option v-for="opt in getEngineConfigCatalog('env')" :key="'env-opt-'+opt.key" :value="opt.key">{{ opt.desc }}</option>
+            </datalist>
             <div class="deliv-role-tabs">
               <button type="button" v-for="tab in newBlDeliverableTabs" :key="tab.key"
                 class="deliv-role-tab" :class="{ active: newBlDeliverableTab === tab.key }"
@@ -2541,21 +2547,48 @@
               <div v-if="isNewBlPDDisagg && newBlDeliverableTab === 'prefill'">
                 <div class="deliv-layer-hosted">
                   <div class="deliv-layer-head">
-                    <div class="deliv-layer-title">Prefill 启动脚本 <span class="muted" style="font-weight:400; font-size:11.5px;">（{{ newBlForm.engine_name || 'vLLM' }}）</span></div>
-                    <div class="deliv-toolbar-actions">
-                      <button type="button" class="btn btn-xs btn-outline" @click="triggerLocalFileImport('prefill_node_config')">导入本地文件</button>
-                      <button type="button" class="btn btn-xs btn-outline" @click="fillPracticeTemplate('prefill_node_config')">生成推荐脚本</button>
+                    <div class="deliv-layer-title">Prefill 服务配置 <span class="muted" style="font-weight:400; font-size:11.5px;">（{{ newBlForm.engine_name || 'vLLM' }}）</span></div>
+                    <div class="deliv-toolbar-actions" style="flex-wrap:wrap;">
+                      <div class="cfg-view-seg">
+                        <button type="button" class="cfg-view-seg-btn" :class="{ active: roleSpec('prefill').view_mode !== 'script' }" @click="switchRoleConfigView('prefill', 'items')">配置项视图</button>
+                        <button type="button" class="cfg-view-seg-btn" :class="{ active: roleSpec('prefill').view_mode === 'script' }" @click="switchRoleConfigView('prefill', 'script')">脚本视图</button>
+                      </div>
+                      <button v-if="roleSpec('prefill').view_mode !== 'script'" type="button" class="btn btn-xs btn-outline" @click="fillRolePresetConfigItems('prefill')">填充常用项</button>
+                      <template v-else>
+                        <button type="button" class="btn btn-xs btn-outline" @click="triggerLocalFileImport('prefill_node_config')">导入本地文件</button>
+                        <button type="button" class="btn btn-xs btn-outline" @click="fillPracticeTemplate('prefill_node_config')">生成推荐脚本</button>
+                      </template>
                     </div>
                   </div>
-                  <div class="parallel-role-row" style="margin:0 0 8px 0; padding:6px 10px; background:#f8fafc; border-radius:6px;">
-                    <div class="parallel-role-label">并行策略</div>
-                    <div class="parallel-num-cell"><span>TP</span><input type="number" class="form-control" v-model.number="newBlForm.topology_spec.p_tp" min="1" /></div>
-                    <div class="parallel-num-cell"><span>DP</span><input type="number" class="form-control" v-model.number="newBlForm.topology_spec.p_dp" min="1" /></div>
-                    <div class="parallel-num-cell"><span>PCP</span><input type="number" class="form-control" v-model.number="newBlForm.topology_spec.p_pcp" min="1" /></div>
-                    <div class="parallel-num-cell"><span>PP</span><input type="number" class="form-control" v-model.number="newBlForm.topology_spec.p_pp" min="1" /></div>
-                    <div class="parallel-num-cell"><span>EP</span><input type="number" class="form-control" v-model.number="newBlForm.topology_spec.p_ep" min="1" /></div>
+                  <div v-if="roleSpec('prefill').view_mode !== 'script'">
+                    <div v-if="!roleSpec('prefill').config_items.length" class="cfg-items-empty">
+                      暂无配置项，可点击下方「+ 添加配置项」从内置参数选择或自定义，也可点击「填充常用项」或切至「脚本视图」直接粘贴启动脚本。
+                    </div>
+                    <div v-else class="cfg-items-list">
+                      <div v-for="(item, idx) in roleSpec('prefill').config_items" :key="'pcfg-'+idx" class="cfg-item-wrap">
+                        <div class="cfg-item-row">
+                          <select class="form-control" v-model="item.kind" @change="item.is_flag = false; syncTopologyFromConfigItems('prefill')">
+                            <option value="arg">参数</option>
+                            <option value="env">ENV</option>
+                          </select>
+                          <input class="form-control mono" v-model="item.key" :list="item.kind === 'env' ? 'engine-cfg-catalog-envs' : 'engine-cfg-catalog-args'" :placeholder="item.kind === 'env' ? '选择或输入环境变量名' : '选择或输入参数名'" @change="onRoleConfigKeyChange('prefill', item)" @input="syncTopologyFromConfigItems('prefill')" />
+                          <input class="form-control mono" v-model="item.value" :disabled="item.kind === 'arg' && item.is_flag" :placeholder="(item.kind === 'arg' && item.is_flag) ? '布尔开关（已启用）' : '参数值'" @input="syncTopologyFromConfigItems('prefill')" />
+                          <label v-if="item.kind === 'arg'" class="cfg-flag-toggle"><input type="checkbox" v-model="item.is_flag" @change="if (item.is_flag) item.value = ''" /><span>开关</span></label>
+                          <span v-else></span>
+                          <button type="button" class="cfg-del-btn" @click="removeRoleConfigItem('prefill', idx)">×</button>
+                        </div>
+                        <div v-if="lookupCatalogOption(item.key)" class="cfg-item-desc">{{ lookupCatalogOption(item.key).desc }}</div>
+                      </div>
+                    </div>
+                    <div class="cfg-items-footer">
+                      <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                        <button type="button" class="btn btn-xs btn-outline" @click="addRoleConfigItem('prefill', 'arg')">+ 添加配置项</button>
+                        <button type="button" class="btn btn-xs btn-outline" @click="addRoleConfigItem('prefill', 'env')">+ 添加环境变量</button>
+                      </div>
+                      <span v-if="roleSpec('prefill').raw_preamble" class="muted" style="font-size:11.5px;">已保留脚本前置语句（切换至「脚本视图」可查看）</span>
+                    </div>
                   </div>
-                  <textarea class="form-control mono deliv-code-area" v-model="newBlForm.practice.prefill_node_config" @input="syncParallelFromScript('prefill')" placeholder="粘贴或编辑可运行的启动脚本（角色专属环境变量可直接 export 写在脚本顶部，保存时自动提取生成 recipe.yaml）"></textarea>
+                  <textarea v-else class="form-control mono deliv-code-area" v-model="newBlForm.practice.prefill_node_config" @input="syncParallelFromScript('prefill')" placeholder="粘贴或编辑可运行的启动脚本（切回「配置项视图」可自动拆解为配置项，角色专属环境变量可直接 export 写在脚本顶部）"></textarea>
                 </div>
               </div>
 
@@ -2563,20 +2596,48 @@
               <div v-if="isNewBlPDDisagg && newBlDeliverableTab === 'decode'">
                 <div class="deliv-layer-hosted">
                   <div class="deliv-layer-head">
-                    <div class="deliv-layer-title">Decode 启动脚本 <span class="muted" style="font-weight:400; font-size:11.5px;">（{{ newBlForm.engine_name || 'vLLM' }}）</span></div>
-                    <div class="deliv-toolbar-actions">
-                      <button type="button" class="btn btn-xs btn-outline" @click="triggerLocalFileImport('decode_node_config')">导入本地文件</button>
-                      <button type="button" class="btn btn-xs btn-outline" @click="fillPracticeTemplate('decode_node_config')">生成推荐脚本</button>
+                    <div class="deliv-layer-title">Decode 服务配置 <span class="muted" style="font-weight:400; font-size:11.5px;">（{{ newBlForm.engine_name || 'vLLM' }}）</span></div>
+                    <div class="deliv-toolbar-actions" style="flex-wrap:wrap;">
+                      <div class="cfg-view-seg">
+                        <button type="button" class="cfg-view-seg-btn" :class="{ active: roleSpec('decode').view_mode !== 'script' }" @click="switchRoleConfigView('decode', 'items')">配置项视图</button>
+                        <button type="button" class="cfg-view-seg-btn" :class="{ active: roleSpec('decode').view_mode === 'script' }" @click="switchRoleConfigView('decode', 'script')">脚本视图</button>
+                      </div>
+                      <button v-if="roleSpec('decode').view_mode !== 'script'" type="button" class="btn btn-xs btn-outline" @click="fillRolePresetConfigItems('decode')">填充常用项</button>
+                      <template v-else>
+                        <button type="button" class="btn btn-xs btn-outline" @click="triggerLocalFileImport('decode_node_config')">导入本地文件</button>
+                        <button type="button" class="btn btn-xs btn-outline" @click="fillPracticeTemplate('decode_node_config')">生成推荐脚本</button>
+                      </template>
                     </div>
                   </div>
-                  <div class="parallel-role-row" style="margin:0 0 8px 0; padding:6px 10px; background:#f8fafc; border-radius:6px;">
-                    <div class="parallel-role-label">并行策略</div>
-                    <div class="parallel-num-cell"><span>TP</span><input type="number" class="form-control" v-model.number="newBlForm.topology_spec.d_tp" min="1" /></div>
-                    <div class="parallel-num-cell"><span>DP</span><input type="number" class="form-control" v-model.number="newBlForm.topology_spec.d_dp" min="1" /></div>
-                    <div class="parallel-num-cell"><span>PP</span><input type="number" class="form-control" v-model.number="newBlForm.topology_spec.d_pp" min="1" /></div>
-                    <div class="parallel-num-cell"><span>EP</span><input type="number" class="form-control" v-model.number="newBlForm.topology_spec.d_ep" min="1" /></div>
+                  <div v-if="roleSpec('decode').view_mode !== 'script'">
+                    <div v-if="!roleSpec('decode').config_items.length" class="cfg-items-empty">
+                      暂无配置项，可点击下方「+ 添加配置项」从内置参数选择或自定义，也可点击「填充常用项」或切至「脚本视图」直接粘贴启动脚本。
+                    </div>
+                    <div v-else class="cfg-items-list">
+                      <div v-for="(item, idx) in roleSpec('decode').config_items" :key="'dcfg-'+idx" class="cfg-item-wrap">
+                        <div class="cfg-item-row">
+                          <select class="form-control" v-model="item.kind" @change="item.is_flag = false; syncTopologyFromConfigItems('decode')">
+                            <option value="arg">参数</option>
+                            <option value="env">ENV</option>
+                          </select>
+                          <input class="form-control mono" v-model="item.key" :list="item.kind === 'env' ? 'engine-cfg-catalog-envs' : 'engine-cfg-catalog-args'" :placeholder="item.kind === 'env' ? '选择或输入环境变量名' : '选择或输入参数名'" @change="onRoleConfigKeyChange('decode', item)" @input="syncTopologyFromConfigItems('decode')" />
+                          <input class="form-control mono" v-model="item.value" :disabled="item.kind === 'arg' && item.is_flag" :placeholder="(item.kind === 'arg' && item.is_flag) ? '布尔开关（已启用）' : '参数值'" @input="syncTopologyFromConfigItems('decode')" />
+                          <label v-if="item.kind === 'arg'" class="cfg-flag-toggle"><input type="checkbox" v-model="item.is_flag" @change="if (item.is_flag) item.value = ''" /><span>开关</span></label>
+                          <span v-else></span>
+                          <button type="button" class="cfg-del-btn" @click="removeRoleConfigItem('decode', idx)">×</button>
+                        </div>
+                        <div v-if="lookupCatalogOption(item.key)" class="cfg-item-desc">{{ lookupCatalogOption(item.key).desc }}</div>
+                      </div>
+                    </div>
+                    <div class="cfg-items-footer">
+                      <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                        <button type="button" class="btn btn-xs btn-outline" @click="addRoleConfigItem('decode', 'arg')">+ 添加配置项</button>
+                        <button type="button" class="btn btn-xs btn-outline" @click="addRoleConfigItem('decode', 'env')">+ 添加环境变量</button>
+                      </div>
+                      <span v-if="roleSpec('decode').raw_preamble" class="muted" style="font-size:11.5px;">已保留脚本前置语句（切换至「脚本视图」可查看）</span>
+                    </div>
                   </div>
-                  <textarea class="form-control mono deliv-code-area" v-model="newBlForm.practice.decode_node_config" @input="syncParallelFromScript('decode')" placeholder="粘贴或编辑可运行的启动脚本（角色专属环境变量可直接 export 写在脚本顶部，保存时自动提取生成 recipe.yaml）"></textarea>
+                  <textarea v-else class="form-control mono deliv-code-area" v-model="newBlForm.practice.decode_node_config" @input="syncParallelFromScript('decode')" placeholder="粘贴或编辑可运行的启动脚本（切回「配置项视图」可自动拆解为配置项，角色专属环境变量可直接 export 写在脚本顶部）"></textarea>
                 </div>
               </div>
 
@@ -2625,20 +2686,48 @@
               <div v-if="!isNewBlPDDisagg && newBlDeliverableTab === 'colocated'">
                 <div class="deliv-layer-hosted">
                   <div class="deliv-layer-head">
-                    <div class="deliv-layer-title">推理服务启动脚本 <span class="muted" style="font-weight:400; font-size:11.5px;">（{{ newBlForm.engine_name || 'vLLM' }}）</span></div>
-                    <div class="deliv-toolbar-actions">
-                      <button type="button" class="btn btn-xs btn-outline" @click="triggerLocalFileImport('colocated_node_config')">导入本地文件</button>
-                      <button type="button" class="btn btn-xs btn-outline" @click="fillPracticeTemplate('colocated_node_config')">生成推荐脚本</button>
+                    <div class="deliv-layer-title">推理服务配置 <span class="muted" style="font-weight:400; font-size:11.5px;">（{{ newBlForm.engine_name || 'vLLM' }}）</span></div>
+                    <div class="deliv-toolbar-actions" style="flex-wrap:wrap;">
+                      <div class="cfg-view-seg">
+                        <button type="button" class="cfg-view-seg-btn" :class="{ active: roleSpec('colocated').view_mode !== 'script' }" @click="switchRoleConfigView('colocated', 'items')">配置项视图</button>
+                        <button type="button" class="cfg-view-seg-btn" :class="{ active: roleSpec('colocated').view_mode === 'script' }" @click="switchRoleConfigView('colocated', 'script')">脚本视图</button>
+                      </div>
+                      <button v-if="roleSpec('colocated').view_mode !== 'script'" type="button" class="btn btn-xs btn-outline" @click="fillRolePresetConfigItems('colocated')">填充常用项</button>
+                      <template v-else>
+                        <button type="button" class="btn btn-xs btn-outline" @click="triggerLocalFileImport('colocated_node_config')">导入本地文件</button>
+                        <button type="button" class="btn btn-xs btn-outline" @click="fillPracticeTemplate('colocated_node_config')">生成推荐脚本</button>
+                      </template>
                     </div>
                   </div>
-                  <div class="parallel-role-row" style="margin:0 0 8px 0; padding:6px 10px; background:#f8fafc; border-radius:6px;">
-                    <div class="parallel-role-label">并行策略</div>
-                    <div class="parallel-num-cell"><span>TP</span><input type="number" class="form-control" v-model.number="newBlForm.topology_spec.c_tp" min="1" /></div>
-                    <div class="parallel-num-cell"><span>DP</span><input type="number" class="form-control" v-model.number="newBlForm.topology_spec.c_dp" min="1" /></div>
-                    <div class="parallel-num-cell"><span>PP</span><input type="number" class="form-control" v-model.number="newBlForm.topology_spec.c_pp" min="1" /></div>
-                    <div class="parallel-num-cell"><span>EP</span><input type="number" class="form-control" v-model.number="newBlForm.topology_spec.c_ep" min="1" /></div>
+                  <div v-if="roleSpec('colocated').view_mode !== 'script'">
+                    <div v-if="!roleSpec('colocated').config_items.length" class="cfg-items-empty">
+                      暂无配置项，可点击下方「+ 添加配置项」从内置参数选择或自定义，也可点击「填充常用项」或切至「脚本视图」直接粘贴启动脚本。
+                    </div>
+                    <div v-else class="cfg-items-list">
+                      <div v-for="(item, idx) in roleSpec('colocated').config_items" :key="'ccfg-'+idx" class="cfg-item-wrap">
+                        <div class="cfg-item-row">
+                          <select class="form-control" v-model="item.kind" @change="item.is_flag = false; syncTopologyFromConfigItems('colocated')">
+                            <option value="arg">参数</option>
+                            <option value="env">ENV</option>
+                          </select>
+                          <input class="form-control mono" v-model="item.key" :list="item.kind === 'env' ? 'engine-cfg-catalog-envs' : 'engine-cfg-catalog-args'" :placeholder="item.kind === 'env' ? '选择或输入环境变量名' : '选择或输入参数名'" @change="onRoleConfigKeyChange('colocated', item)" @input="syncTopologyFromConfigItems('colocated')" />
+                          <input class="form-control mono" v-model="item.value" :disabled="item.kind === 'arg' && item.is_flag" :placeholder="(item.kind === 'arg' && item.is_flag) ? '布尔开关（已启用）' : '参数值'" @input="syncTopologyFromConfigItems('colocated')" />
+                          <label v-if="item.kind === 'arg'" class="cfg-flag-toggle"><input type="checkbox" v-model="item.is_flag" @change="if (item.is_flag) item.value = ''" /><span>开关</span></label>
+                          <span v-else></span>
+                          <button type="button" class="cfg-del-btn" @click="removeRoleConfigItem('colocated', idx)">×</button>
+                        </div>
+                        <div v-if="lookupCatalogOption(item.key)" class="cfg-item-desc">{{ lookupCatalogOption(item.key).desc }}</div>
+                      </div>
+                    </div>
+                    <div class="cfg-items-footer">
+                      <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                        <button type="button" class="btn btn-xs btn-outline" @click="addRoleConfigItem('colocated', 'arg')">+ 添加配置项</button>
+                        <button type="button" class="btn btn-xs btn-outline" @click="addRoleConfigItem('colocated', 'env')">+ 添加环境变量</button>
+                      </div>
+                      <span v-if="roleSpec('colocated').raw_preamble" class="muted" style="font-size:11.5px;">已保留脚本前置语句（切换至「脚本视图」可查看）</span>
+                    </div>
                   </div>
-                  <textarea class="form-control mono deliv-code-area" v-model="newBlForm.practice.colocated_node_config" @input="syncParallelFromScript('colocated')" placeholder="粘贴或编辑可运行的启动脚本（角色专属环境变量可直接 export 写在脚本顶部，保存时自动提取生成 recipe.yaml）"></textarea>
+                  <textarea v-else class="form-control mono deliv-code-area" v-model="newBlForm.practice.colocated_node_config" @input="syncParallelFromScript('colocated')" placeholder="粘贴或编辑可运行的启动脚本（切回「配置项视图」可自动拆解为配置项，角色专属环境变量可直接 export 写在脚本顶部）"></textarea>
                 </div>
               </div>
             </div>
@@ -3221,6 +3310,6 @@
 <script src="/assets/model-registry-store.js?v=20261229-01"></script>
 <script src="/assets/model-registry.js?v=20261229-06"></script>
 <script src="/assets/hardware-registry.js?v=20261229-07"></script>
-<script src="/assets/app.js?v=20261229-13"></script>
+<script src="/assets/app.js?v=20261229-14"></script>
 </body>
 </html>
