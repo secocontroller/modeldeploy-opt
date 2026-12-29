@@ -2755,8 +2755,7 @@
             <details>
               <summary style="cursor:pointer; font-size:13px; font-weight:700; color:#1e293b; list-style:none;">▸ 高级：集群公共环境变量 <span class="muted" style="font-weight:400; font-size:12px; margin-left:6px;">跨角色共享的 ENV / HCCL / KV 传输变量（写入 recipe.yaml 顶层 env），按需展开</span></summary>
               <div style="margin-top:12px;">
-                <div class="deliv-layer-head" style="margin-bottom:8px;">
-                  <div style="font-size:12px; color:#64748b;">多角色场景下统一注入各服务容器，支持环境变量项与脚本双向互转</div>
+                <div class="deliv-layer-head" style="margin-bottom:8px; justify-content:flex-end;">
                   <div class="deliv-toolbar-actions" style="flex-wrap:wrap;">
                     <div class="cfg-view-seg">
                       <button type="button" class="cfg-view-seg-btn" :class="{ active: newBlForm.practice.deploy_env_view !== 'script' }" @click="switchClusterEnvView('items')">配置项视图</button>
