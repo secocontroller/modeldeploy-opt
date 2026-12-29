@@ -1233,24 +1233,24 @@ func BuildBundleTarGz(recipe *model.DeploymentRecipe) ([]byte, error) {
 ## Quick Start (One-Click Deployment & Lifecycle)
 ` + "```bash" + `
 # Dry-run the entire pipeline (contract checks + runtime overrides + verify_report.json)
-./deploy_all.sh --dry-run
+./deploy.sh --dry-run
 
 # Full 1-click deployment (00 preflight -> 01 pull -> 02 containers -> 03 services -> 04 health check)
-./deploy_all.sh up
+./deploy.sh up
 
 # Individual lifecycle actions
-./deploy_all.sh preflight                 # Contract gates (placeholders + SHA256) + host checks
-./deploy_all.sh prepare                   # Pull images & weights (or --offline-dir /path/to/offline)
-./deploy_all.sh verify                    # Run L1->L3 health & smoke check -> verify_report.json
-./deploy_all.sh status                    # Show container status
-./deploy_all.sh logs --role prefill       # Tail service logs
-./deploy_all.sh down                      # Stop & remove managed containers
+./deploy.sh preflight                 # Contract gates (placeholders + SHA256) + host checks
+./deploy.sh prepare                   # Pull images & weights (or --offline-dir /path/to/offline)
+./deploy.sh verify                    # Run L1->L3 health & smoke check -> verify_report.json
+./deploy.sh status                    # Show container status
+./deploy.sh logs --role prefill       # Tail service logs
+./deploy.sh down                      # Stop & remove managed containers
 
 # Resume from a specific step (after updating ONLY config/cluster.env)
-./deploy_all.sh up --from-step 2
+./deploy.sh up --from-step 2
 
 # Offline / air-gapped deployment (expects images/*.tar and weights/ under offline dir)
-./deploy_all.sh up --offline-dir /mnt/offline-bundle
+./deploy.sh up --offline-dir /mnt/offline-bundle
 ` + "```" + `
 
 ## Directory Structure
@@ -1258,17 +1258,19 @@ func BuildBundleTarGz(recipe *model.DeploymentRecipe) ([]byte, error) {
 .
 ├── manifest.json                 # Strong contract: schema, SHA256 integrity, placeholder & host metadata
 ├── recipe.yaml                   # Immutable recipe spec (host-independent model/topology/SLA/artifacts)
-├── deploy_all.sh                 # Unified lifecycle entry (up/preflight/prepare/verify/status/logs/down)
-├── config/cluster.env            # ONLY file operators need to edit for target environment overrides
+├── deploy.sh                     # Unified lifecycle entry (up/preflight/prepare/verify/status/logs/down)
+├── README_DEPLOY.md              # Quick-start delivery guide
+├── config/
+│   └── cluster.env               # ONLY file operators need to edit for target environment overrides
 ├── scripts/
 │   ├── 00_preflight.sh           # Step 0: Placeholder + SHA256 gates + host preflight checks
 │   ├── 01_pull_artifacts.sh      # Step 1: Online pull or --offline-dir image load & weight sync
 │   ├── 02_run_containers.sh      # Step 2: Launch P/D/Proxy containers (reads overrides from cluster.env)
-│   ├── 03_start_services.sh      # Step 3: Execute service startup scripts inside containers
-│   └── 04_health_check.sh        # Step 4: L1->L3 checks & structured verify_report.json output
-├── weights/                      # Default local model weights directory
-├── tests/                        # Performance / accuracy test scripts & smoke attachments
-└── docs/                         # Deployment manuals & docs/proxy/ interface docs
+│   ├── 03_start_services.sh      # Step 3: Execute role startup scripts inside containers
+│   ├── 04_health_check.sh        # Step 4: L1->L3 checks & structured verify_report.json output
+│   └── roles/                    # Role startup & preflight scripts invoked by 03_start_services.sh
+├── tests/                        # Smoke, SLA benchmark, accuracy scripts & uploaded test attachments
+└── docs/                         # Advisories, deployment manuals & docs/proxy/ interface docs
 ` + "```" + `
 
 ## Execution Order (Recommended)
@@ -1276,7 +1278,7 @@ func BuildBundleTarGz(recipe *model.DeploymentRecipe) ([]byte, error) {
 		recipe.TargetHardware, recipe.DeployMode, recipe.TopologySummary, recipe.EngineSummary, recipe.ImageURI, recipe.WeightURI)
 
 	for i, sec := range recipe.Sections {
-		readme += fmt.Sprintf("%d. `%s` - %s\n", i+1, sec.Filename, sec.Title)
+		readme += fmt.Sprintf("%d. `%s` - %s\n", i+1, bundleSectionRelPath(sec), sec.Title)
 	}
 	readme += "\n## Prerequisites\n"
 	for _, p := range recipe.Prerequisites {
@@ -1337,7 +1339,12 @@ func BuildBundleTarGz(recipe *model.DeploymentRecipe) ([]byte, error) {
 		if sec.Executable || strings.HasSuffix(sec.Filename, ".sh") {
 			mode = 0o755
 		}
-		entries = append(entries, bundleEntry{rel: sec.Filename, data: []byte(sec.Content), mode: mode})
+		rel := bundleSectionRelPath(sec)
+		content := sec.Content
+		if strings.HasPrefix(rel, "scripts/roles/") && strings.Contains(content, `source "$(dirname "$0")/01_cluster_env.sh"`) {
+			content = strings.ReplaceAll(content, `source "$(dirname "$0")/01_cluster_env.sh"`, `source "$(dirname "$0")/../../config/01_cluster_env.sh"`)
+		}
+		entries = append(entries, bundleEntry{rel: rel, data: []byte(content), mode: mode})
 	}
 	for _, att := range recipe.VerifyAttachments {
 		safe := filepath.Base(strings.TrimSpace(att.Filename))
@@ -1390,13 +1397,12 @@ func BuildBundleTarGz(recipe *model.DeploymentRecipe) ([]byte, error) {
 	clusterEnv, deployAll, s00, s01, s02, s03, s04 := buildOneClickScripts(recipe)
 	generatedFiles := []bundleEntry{
 		{rel: "config/cluster.env", data: []byte(clusterEnv), mode: 0o644},
-		{rel: "deploy_all.sh", data: []byte(deployAll), mode: 0o755},
+		{rel: "deploy.sh", data: []byte(deployAll), mode: 0o755},
 		{rel: "scripts/00_preflight.sh", data: []byte(s00), mode: 0o755},
 		{rel: "scripts/01_pull_artifacts.sh", data: []byte(s01), mode: 0o755},
 		{rel: "scripts/02_run_containers.sh", data: []byte(s02), mode: 0o755},
 		{rel: "scripts/03_start_services.sh", data: []byte(s03), mode: 0o755},
 		{rel: "scripts/04_health_check.sh", data: []byte(s04), mode: 0o755},
-		{rel: "weights/.gitkeep", data: nil, mode: 0o644},
 		{rel: "tests/.gitkeep", data: nil, mode: 0o644},
 		{rel: "docs/.gitkeep", data: nil, mode: 0o644},
 	}
@@ -1461,6 +1467,22 @@ func parseExtraEnvLines(raw string) []string {
 	return out
 }
 
+func bundleSectionRelPath(sec model.RecipeSection) string {
+	fn := filepath.Base(strings.TrimSpace(sec.Filename))
+	low := strings.ToLower(fn)
+	key := strings.ToLower(strings.TrimSpace(sec.Key))
+	switch {
+	case strings.HasSuffix(low, ".conf") || strings.HasSuffix(low, ".env") || strings.Contains(low, "cluster_env"):
+		return "config/" + fn
+	case strings.Contains(low, "smoke") || strings.Contains(low, "verify_target_sla") || strings.Contains(low, "sla_benchmark") || strings.Contains(low, "accuracy") || strings.Contains(key, "smoke") || strings.Contains(key, "verify") || strings.Contains(key, "accuracy"):
+		return "tests/" + fn
+	case strings.HasSuffix(low, ".md") || strings.Contains(key, "runbook") || strings.Contains(key, "advisory"):
+		return "docs/" + fn
+	default:
+		return "scripts/roles/" + fn
+	}
+}
+
 func findRoleScript(sections []model.RecipeSection, role string) string {
 	lower := func(s string) string { return strings.ToLower(s) }
 	for _, sec := range sections {
@@ -1471,19 +1493,19 @@ func findRoleScript(sections []model.RecipeSection, role string) string {
 		switch role {
 		case "prefill":
 			if strings.Contains(fn, "prefill") {
-				return sec.Filename
+				return bundleSectionRelPath(sec)
 			}
 		case "decode":
 			if strings.Contains(fn, "decode") {
-				return sec.Filename
+				return bundleSectionRelPath(sec)
 			}
 		case "proxy":
 			if strings.Contains(fn, "proxy") {
-				return sec.Filename
+				return bundleSectionRelPath(sec)
 			}
 		case "colocated":
 			if strings.Contains(fn, "start_service") || strings.Contains(fn, "colocated") || strings.Contains(fn, "run_server") {
-				return sec.Filename
+				return bundleSectionRelPath(sec)
 			}
 		}
 	}
@@ -1662,7 +1684,7 @@ COLOCATED_START_SCRIPT=%s
 
 	deployAll = `#!/usr/bin/env bash
 # ==============================================================================
-# AscendRecipe One-Click Deployment & Lifecycle Orchestrator (deploy_all.sh)
+# AscendRecipe One-Click Deployment & Lifecycle Orchestrator (deploy.sh)
 # Pipeline: 00_preflight -> 01_pull_artifacts -> 02_run_containers -> 03_start_services -> 04_health_check
 # ==============================================================================
 set -euo pipefail
@@ -1680,7 +1702,7 @@ export OFFLINE_DIR=""
 
 usage() {
   cat <<'EOF'
-Usage: ./deploy_all.sh [action] [options]
+Usage: ./deploy.sh [action] [options]
 
 Actions:
   up (default)         Run full pipeline (00 -> 04)

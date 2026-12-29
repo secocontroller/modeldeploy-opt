@@ -137,7 +137,7 @@ func TestBundleContractAndLifecycle(t *testing.T) {
 		"recipe.yaml",
 		"README_DEPLOY.md",
 		"config/cluster.env",
-		"deploy_all.sh",
+		"deploy.sh",
 		"scripts/00_preflight.sh",
 		"scripts/01_pull_artifacts.sh",
 		"scripts/02_run_containers.sh",
@@ -147,6 +147,22 @@ func TestBundleContractAndLifecycle(t *testing.T) {
 	for _, rel := range required {
 		if _, err := os.Stat(filepath.Join(root, rel)); err != nil {
 			t.Fatalf("missing required bundle file %s: %v", rel, err)
+		}
+	}
+	// Root directory must only contain the 4 contract files + converged subdirectories
+	allowedRootFiles := map[string]bool{
+		"manifest.json":    true,
+		"recipe.yaml":      true,
+		"deploy.sh":        true,
+		"README_DEPLOY.md": true,
+	}
+	rootEntries, err := os.ReadDir(root)
+	if err != nil {
+		t.Fatalf("read root dir: %v", err)
+	}
+	for _, ent := range rootEntries {
+		if !ent.IsDir() && !allowedRootFiles[ent.Name()] {
+			t.Fatalf("unexpected stray file at bundle root: %s", ent.Name())
 		}
 	}
 
@@ -219,9 +235,9 @@ func TestBundleContractAndLifecycle(t *testing.T) {
 	}
 
 	// 6. Full dry-run pipeline succeeds and generates verify_report.json
-	out, err := runBashCmd(t, root, "./deploy_all.sh", "--dry-run")
+	out, err := runBashCmd(t, root, "./deploy.sh", "--dry-run")
 	if err != nil {
-		t.Fatalf("deploy_all.sh --dry-run failed: %v\n%s", err, out)
+		t.Fatalf("deploy.sh --dry-run failed: %v\n%s", err, out)
 	}
 	reportPath := filepath.Join(root, "verify_report.json")
 	rb, err := os.ReadFile(reportPath)
@@ -237,17 +253,17 @@ func TestBundleContractAndLifecycle(t *testing.T) {
 	}
 
 	// 7. Lifecycle actions: status, down, and offline prepare dry-run
-	if out, err := runBashCmd(t, root, "./deploy_all.sh", "status", "--dry-run"); err != nil {
+	if out, err := runBashCmd(t, root, "./deploy.sh", "status", "--dry-run"); err != nil {
 		t.Fatalf("status --dry-run failed: %v\n%s", err, out)
 	}
-	if out, err := runBashCmd(t, root, "./deploy_all.sh", "down", "--dry-run"); err != nil {
+	if out, err := runBashCmd(t, root, "./deploy.sh", "down", "--dry-run"); err != nil {
 		t.Fatalf("down --dry-run failed: %v\n%s", err, out)
 	}
 	offlineDir := t.TempDir()
 	_ = os.MkdirAll(filepath.Join(offlineDir, "images"), 0o755)
 	_ = os.MkdirAll(filepath.Join(offlineDir, "weights"), 0o755)
 	_ = os.WriteFile(filepath.Join(offlineDir, "images", "vllm.tar"), []byte("dummy"), 0o644)
-	if out, err := runBashCmd(t, root, "./deploy_all.sh", "prepare", "--offline-dir", offlineDir, "--dry-run"); err != nil || !strings.Contains(out, "docker load -i") {
+	if out, err := runBashCmd(t, root, "./deploy.sh", "prepare", "--offline-dir", offlineDir, "--dry-run"); err != nil || !strings.Contains(out, "docker load -i") {
 		t.Fatalf("prepare --offline-dir --dry-run failed: err=%v\n%s", err, out)
 	}
 
@@ -261,10 +277,10 @@ func TestBundleContractAndLifecycle(t *testing.T) {
 	if err := os.WriteFile(envPath, []byte(editedEnv), 0o644); err != nil {
 		t.Fatalf("write edited cluster.env: %v", err)
 	}
-	if out, err := runBashCmd(t, root, "./deploy_all.sh", "preflight", "--dry-run"); err != nil {
+	if out, err := runBashCmd(t, root, "./deploy.sh", "preflight", "--dry-run"); err != nil {
 		t.Fatalf("preflight should allow editing cluster.env, err=%v\n%s", err, out)
 	}
-	step2Out, err := runBashCmd(t, root, "./deploy_all.sh", "--only-step", "2", "--dry-run")
+	step2Out, err := runBashCmd(t, root, "./deploy.sh", "--only-step", "2", "--dry-run")
 	if err != nil {
 		t.Fatalf("step 2 dry-run failed: %v\n%s", err, step2Out)
 	}
@@ -279,7 +295,7 @@ func TestBundleContractAndLifecycle(t *testing.T) {
 	if err := os.WriteFile(envPath, []byte(badEnv), 0o644); err != nil {
 		t.Fatalf("write bad cluster.env: %v", err)
 	}
-	if out, err := runBashCmd(t, root, "./deploy_all.sh", "preflight", "--dry-run"); err == nil || !strings.Contains(out, "Unreplaced placeholders") {
+	if out, err := runBashCmd(t, root, "./deploy.sh", "preflight", "--dry-run"); err == nil || !strings.Contains(out, "Unreplaced placeholders") {
 		t.Fatalf("expected placeholder gate failure, err=%v\n%s", err, out)
 	}
 	_ = os.WriteFile(envPath, []byte(editedEnv), 0o644)
@@ -288,7 +304,7 @@ func TestBundleContractAndLifecycle(t *testing.T) {
 	s03Path := filepath.Join(root, "scripts/03_start_services.sh")
 	origS03, _ := os.ReadFile(s03Path)
 	_ = os.WriteFile(s03Path, append(origS03, []byte("\n# tampered\n")...), 0o755)
-	if out, err := runBashCmd(t, root, "./deploy_all.sh", "preflight", "--dry-run"); err == nil || !strings.Contains(out, "SHA256_MISMATCH") {
+	if out, err := runBashCmd(t, root, "./deploy.sh", "preflight", "--dry-run"); err == nil || !strings.Contains(out, "SHA256_MISMATCH") {
 		t.Fatalf("expected SHA256 integrity failure on tampered script, err=%v\n%s", err, out)
 	}
 }

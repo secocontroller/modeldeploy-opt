@@ -263,9 +263,12 @@ def main():
                         hits[k] = True
     assert all(hits.values()), f"Missing custom injections: {hits}"
     assert not any(n.endswith("launch_online_dp.py") for n in files_seen)
-    assert any(n.endswith("02_start_prefill.sh") for n in files_seen)
-    assert any(n.endswith("meta.conf") for n in files_seen)
-    assert any(n.endswith("mmc-local.conf") for n in files_seen)
+    assert any(n.endswith("scripts/roles/02_start_prefill.sh") for n in files_seen)
+    assert any(n.endswith("/deploy.sh") for n in files_seen)
+    root_files = {n.split("/", 1)[1] for n in files_seen if n.count("/") == 1}
+    assert root_files == {"manifest.json", "recipe.yaml", "deploy.sh", "README_DEPLOY.md"}, f"Unexpected root files: {root_files}"
+    assert any(n.endswith("config/meta.conf") for n in files_seen)
+    assert any(n.endswith("config/mmc-local.conf") for n in files_seen)
     assert any(n.endswith("README_DEPLOY.md") for n in files_seen)
     print(f"[PASS] AC-08 Memcache bundle verified ({len(files_seen)} files, 0 placeholders, ALL 9 custom params & risk notes injected)")
 
