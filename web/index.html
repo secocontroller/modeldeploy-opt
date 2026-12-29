@@ -963,7 +963,7 @@
 
                 <div class="deliv-layer-hosted" style="margin-bottom:12px;">
                   <div class="deliv-layer-head">
-                    <div class="deliv-layer-title">性能 / 精度测试脚本与测试用例附件</div>
+                    <div class="deliv-layer-title">测试脚本与用例附件</div>
                   </div>
                   <div v-if="!(activeRecipe.verify_attachments || []).length" class="muted" style="font-size:12px;">暂无测试附件</div>
                   <div v-for="(att, ai) in (activeRecipe.verify_attachments || [])" :key="'rv-'+ai" style="display:flex; justify-content:space-between; align-items:center; padding:6px 10px; border:1px solid #e2e8f0; border-radius:6px; margin-bottom:6px; font-size:12px;">
@@ -1745,7 +1745,7 @@
             <h4>3. 验收测试脚本与部署手册</h4>
             <div class="deliv-layer-hosted" style="margin-bottom:12px;">
               <div class="deliv-layer-head">
-                <div class="deliv-layer-title">性能 / 精度测试脚本与测试用例附件</div>
+                <div class="deliv-layer-title">测试脚本与用例附件</div>
               </div>
               <div v-if="!(detailPractice.verify_attachments || []).length" class="muted" style="font-size:12px;">暂无测试附件</div>
               <div v-for="(att, ai) in (detailPractice.verify_attachments || [])" :key="'dv-'+ai" style="display:flex; justify-content:space-between; align-items:center; padding:6px 10px; border:1px solid #e2e8f0; border-radius:6px; margin-bottom:6px; font-size:12px;">
@@ -3103,7 +3103,7 @@
             <div class="deliv-layer-external" style="margin-bottom:12px;">
               <div class="deliv-layer-head" style="margin-bottom:0;">
                 <div class="deliv-layer-title" style="display:inline-flex; align-items:center; gap:6px;">
-                  <span>性能 / 精度测试脚本与测试用例附件</span>
+                  <span>测试脚本与用例附件</span>
                   <span class="help-tip-icon" data-tip="支持批量上传 .sh / .py / .json / .jsonl / .csv / .yaml / .zip / .tar.gz（单文件 ≤ 5MB），将自动打入部署包 tests/ 目录。">?</span>
                 </div>
                 <button type="button" class="btn btn-xs btn-primary" @click="triggerVerifyUpload">+ 上传测试附件</button>
@@ -3135,24 +3135,6 @@
                 <div style="display:flex; gap:6px;">
                   <button type="button" class="btn btn-xs btn-outline" @click="downloadAttachment(att)">下载</button>
                   <button type="button" class="btn btn-xs btn-danger" @click="removeManualAttachment(ai)">删除</button>
-                </div>
-              </div>
-            </div>
-
-            <div v-if="isNewBlPDDisagg && newBlForm.practice.proxy_mode === 'custom'" class="deliv-layer-external" style="margin-top:12px;">
-              <div class="deliv-layer-head">
-                <div class="deliv-layer-title" style="display:inline-flex; align-items:center; gap:6px;">
-                  <span>P/D 对外编排接口说明文档（使用外部 Proxy）</span>
-                  <span class="help-tip-icon" data-tip="支持填写远程归档路径或文档链接，或上传 .md / .pdf / .docx / .txt / .yaml / .json（单文件 ≤ 5MB），附件将自动打入部署包 docs/proxy/ 目录。">?</span>
-                </div>
-                <button type="button" class="btn btn-xs btn-primary" @click="triggerProxyDocUpload">+ 上传说明文档</button>
-              </div>
-              <input class="form-control mono" v-model="newBlForm.practice.proxy_interface_doc_url" placeholder="远程归档路径 / 文档链接（https://... 或 obs://...）" />
-              <div v-for="(att, ai) in (newBlForm.practice.proxy_interface_docs || [])" :key="'npd-'+ai" style="display:flex; justify-content:space-between; align-items:center; padding:6px 10px; border:1px solid #e2e8f0; border-radius:6px; margin-top:8px; font-size:12px; background:#f8fafc;">
-                <span class="mono">{{ att.filename }} <span class="muted">({{ formatBytes(att.size_bytes) }})</span></span>
-                <div style="display:flex; gap:6px;">
-                  <button type="button" class="btn btn-xs btn-outline" @click="downloadAttachment(att)">下载</button>
-                  <button type="button" class="btn btn-xs btn-danger" @click="removeProxyDocAttachment(ai)">删除</button>
                 </div>
               </div>
             </div>
