@@ -2482,6 +2482,37 @@ const app = createApp({
         if (cQ) this.newBlForm.quantization = cQ;
       }
     },
+    syncParallelFromScript(role) {
+      const p = this.newBlForm && this.newBlForm.practice;
+      const ts = this.newBlForm && this.newBlForm.topology_spec;
+      if (!p || !ts) return;
+      const raw = String(p[role + '_node_config'] || '');
+      if (!raw.trim()) return;
+      const cleaned = raw.replace(/\\\r?\n/g, ' ');
+      const prefix = role === 'prefill' ? 'p_' : (role === 'decode' ? 'd_' : 'c_');
+      const parseIntFlag = (re) => {
+        const m = cleaned.match(re);
+        if (!m) return 0;
+        const v = Number(m[1]);
+        return Number.isFinite(v) && v >= 1 ? Math.floor(v) : 0;
+      };
+      const tp = parseIntFlag(/(?:--tensor-parallel-size|--tp-size|(?:^|\s)-tp|MINDIE_TP_SIZE)[=:\s]+(\d+)/);
+      if (tp) ts[prefix + 'tp'] = tp;
+      const dp = parseIntFlag(/(?:--data-parallel-size|--dp-size|(?:^|\s)-dp|MINDIE_DP_SIZE)[=:\s]+(\d+)/);
+      if (dp) ts[prefix + 'dp'] = dp;
+      const pp = parseIntFlag(/(?:--pipeline-parallel-size|--pp-size|(?:^|\s)-pp)[=:\s]+(\d+)/);
+      if (pp) ts[prefix + 'pp'] = pp;
+      if (role === 'prefill') {
+        const pcp = parseIntFlag(/(?:--pcp-size|--prefill-context-parallel-size)[=:\s]+(\d+)/);
+        if (pcp) ts.p_pcp = pcp;
+      }
+      const ep = parseIntFlag(/(?:--ep-size|--expert-parallel-size)[=:\s]+(\d+)/);
+      if (ep) {
+        ts[prefix + 'ep'] = ep;
+      } else if (/--enable-expert-parallel\b/.test(cleaned)) {
+        ts[prefix + 'ep'] = Math.max(1, (Number(ts[prefix + 'tp']) || 1) * (Number(ts[prefix + 'dp']) || 1));
+      }
+    },
     parseScriptIntoRoleSpec(role, silent = false) {
       const raw = String(this.newBlForm.practice[role + '_node_config'] || '');
       if (!raw.trim()) {
@@ -2849,6 +2880,9 @@ const app = createApp({
       const reader = new FileReader();
       reader.onload = () => {
         this.newBlForm.practice[field] = String(reader.result || '');
+        if (field === 'prefill_node_config' || field === 'decode_node_config' || field === 'colocated_node_config') {
+          this.syncParallelFromScript(field.replace('_node_config', ''));
+        }
         this.showToast(`已导入本地文件：${file.name}`);
       };
       reader.onerror = () => {
