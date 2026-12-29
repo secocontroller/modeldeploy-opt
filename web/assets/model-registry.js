@@ -1349,16 +1349,13 @@ window.ModelRegistryComponent = {
   <!-- ==================== PAGE 4: MODEL DETAIL (2 TABS) ==================== -->
   <div v-if="page === 'detail' && currentModel">
     <div class="card">
-      <div class="card-header" style="align-items:flex-start;">
-        <div>
-          <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
-            <h2 style="margin:0; font-size:20px;">{{ currentModel.name }}</h2>
-            <span class="badge badge-gray mono" style="cursor:pointer;" @click="copyText(currentModel.id)" title="点击复制 ID">{{ currentModel.id }} 📋</span>
-            <span class="badge badge-blue">{{ getFamilyName(currentModel.familyId) }}</span>
-          </div>
-          <div class="muted" style="margin-top:4px;">{{ currentModel.description || '暂无模型说明' }}</div>
+      <div class="card-header" style="align-items:center;">
+        <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap; min-width:0;">
+          <h2 style="margin:0; font-size:20px;">{{ currentModel.name }}</h2>
+          <span class="badge badge-gray mono" style="cursor:pointer;" @click="copyText(currentModel.id)" title="点击复制 ID">{{ currentModel.id }} 📋</span>
+          <span class="badge badge-blue">{{ getFamilyName(currentModel.familyId) }}</span>
         </div>
-        <div style="display:flex; gap:8px;">
+        <div style="display:flex; gap:8px; flex-shrink:0; white-space:nowrap;">
           <button class="btn btn-sm btn-outline" @click="openEditModelPage(currentModel)">编辑模型</button>
           <button class="btn btn-sm btn-danger" @click="requestDeleteModel(currentModel)">删除模型</button>
         </div>
