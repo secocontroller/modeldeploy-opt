@@ -2755,6 +2755,19 @@ const app = createApp({
         }
         rs.launch_cmd = '';
         if (Array.isArray(rs.config_items) && rs.config_items.length) {
+          rs.config_items = rs.config_items.filter(it => {
+            if (!it) return false;
+            const k = String(it.key || '').trim();
+            const v = String(it.value || '').trim();
+            if (k === '-m' && (v.includes('sglang.launch_server') || v.includes('vllm.'))) return false;
+            if ((targetEngine === 'vllm' || targetEngine === 'mindie') && k === '--model-path' && v === '${WEIGHT_DIR}') return false;
+            if (targetEngine === 'mindie' && (
+              k === '--served-model-name' ||
+              (k === '--host' && v === '0.0.0.0') ||
+              (k === '--port' && v === '${SERVICE_PORT}')
+            )) return false;
+            return true;
+          });
           rs.config_items.forEach(it => {
             if (!it) return;
             const k = String(it.key || '').trim();
@@ -2906,7 +2919,13 @@ const app = createApp({
         if (isLaunchLine) {
           foundLaunch = true;
           const tokens = tokenize(t);
-          const firstFlagIdx = tokens.findIndex(tok => tok.startsWith('-'));
+          let startScan = 1;
+          if (/^python3?$/.test(tokens[0] || '') && tokens[1] === '-m' && tokens[2]) {
+            startScan = 3;
+          } else if (tokens[0] === 'vllm' && tokens[1] === 'serve') {
+            startScan = (tokens[2] && !tokens[2].startsWith('-')) ? 3 : 2;
+          }
+          const firstFlagIdx = tokens.findIndex((tok, idx) => idx >= startScan && tok.startsWith('-'));
           if (firstFlagIdx === -1) {
             launchCmd = tokens.join(' ');
             return;
