@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>AscendRecipe · 昇腾模型推理基线与配方寻优平台</title>
-  <link rel="stylesheet" href="/assets/styles.css?v=20261228-07" />
+  <link rel="stylesheet" href="/assets/styles.css?v=20261229-01" />
   <script src="/assets/vendor/vue.global.prod.js"></script>
 </head>
 <body>
@@ -85,11 +85,11 @@
             </div>
 
             <div class="form-group">
-              <label>昇腾设备与规模（节点数 × 单节点卡数）</label>
+              <label>设备型号与规模（节点数 × 单节点卡数）</label>
               <div class="rec-scale-row">
-                <select class="form-control" v-model="recForm.chip_model" @change="onRecCardChange">
-                  <option v-for="h in hardwareList" :key="h.id" :value="h.chip_model">
-                    {{ h.card_name }} ({{ h.arch_generation }} · {{ h.hbm_capacity_gb }}GB)
+                <select class="form-control" v-model.number="recForm.card_id" @change="onRecCardChange">
+                  <option v-for="h in hardwareList" :key="h.id" :value="h.id">
+                    {{ h.card_name }}
                   </option>
                 </select>
                 <input type="number" class="form-control" v-model.number="recForm.node_count" min="1" placeholder="节点" title="节点数" @change="onRecScaleChange" />
@@ -102,19 +102,34 @@
             </div>
 
             <div class="form-group">
-              <label>推理负载（输入 / 输出 / 并发）</label>
-              <div class="rec-inline-3">
-                <input type="number" class="form-control" v-model.number="recForm.input_len" min="128" placeholder="输入" title="输入序列长度 (Tokens)" />
-                <input type="number" class="form-control" v-model.number="recForm.output_len" min="64" placeholder="输出" title="输出序列长度 (Tokens)" />
-                <input type="number" class="form-control" v-model.number="recForm.concurrency" min="1" placeholder="并发" title="目标并发数" />
+              <label>推理负载（输入 / 输出）</label>
+              <div class="rec-inline-2">
+                <div class="rec-sub-field">
+                  <span class="rec-sub-label">输入长度 (Tokens)</span>
+                  <input type="number" class="form-control" v-model.number="recForm.input_len" min="128" placeholder="输入" title="输入序列长度 (Tokens)" />
+                </div>
+                <div class="rec-sub-field">
+                  <span class="rec-sub-label">输出长度 (Tokens)</span>
+                  <input type="number" class="form-control" v-model.number="recForm.output_len" min="64" placeholder="输出" title="输出序列长度 (Tokens)" />
+                </div>
               </div>
             </div>
 
             <div class="form-group">
-              <label>SLA 要求（TTFT / TPOT ms）</label>
-              <div class="rec-inline-2">
-                <input type="number" class="form-control" v-model.number="recForm.target_ttft_ms" min="10" placeholder="TTFT ms" title="目标 TTFT 上限 (ms)" />
-                <input type="number" class="form-control" v-model.number="recForm.target_tpot_ms" min="1" step="0.5" placeholder="TPOT ms" title="目标 TPOT 上限 (ms)" />
+              <label>SLA 要求（TTFT / TPOT / QPS）</label>
+              <div class="rec-inline-3">
+                <div class="rec-sub-field">
+                  <span class="rec-sub-label">TTFT (ms)</span>
+                  <input type="number" class="form-control" v-model.number="recForm.target_ttft_ms" min="10" placeholder="如 150" title="目标 TTFT 上限 (ms)" />
+                </div>
+                <div class="rec-sub-field">
+                  <span class="rec-sub-label">TPOT (ms)</span>
+                  <input type="number" class="form-control" v-model.number="recForm.target_tpot_ms" min="1" step="0.5" placeholder="如 10" title="目标 TPOT 上限 (ms)" />
+                </div>
+                <div class="rec-sub-field">
+                  <span class="rec-sub-label">QPS (req/s)</span>
+                  <input type="number" class="form-control" v-model.number="recForm.target_qps" min="0" step="0.5" placeholder="如 10" title="目标吞吐 QPS 下限 (req/s)" />
+                </div>
               </div>
             </div>
           </div>
@@ -155,7 +170,7 @@
                 </label>
               </div>
             </div>
-            <div class="grid-3" style="align-items:end; margin-top:10px; padding-top:10px; border-top:1px dashed #cbd5e1;">
+            <div class="grid-2" style="align-items:end; margin-top:10px; padding-top:10px; border-top:1px dashed #cbd5e1;">
               <div class="form-group">
                 <label>仿真寻优模式</label>
                 <select class="form-control" v-model="recForm.sim_mode">
@@ -169,10 +184,6 @@
               <div class="form-group">
                 <label>前缀缓存命中率 (0~0.99)</label>
                 <input type="number" class="form-control" v-model.number="recForm.prefix_cache_hit_ratio" min="0" max="0.99" step="0.05" placeholder="如 0.5" />
-              </div>
-              <div class="form-group">
-                <label>目标 QPS（容量规划 req/s）</label>
-                <input type="number" class="form-control" v-model.number="recForm.target_qps" min="0" step="0.5" placeholder="如 20" />
               </div>
             </div>
             <div style="display:flex; gap:18px; align-items:center; flex-wrap:wrap; margin-top:10px;">
@@ -298,6 +309,7 @@
                          :disabled="selectedRecCompareIds.length >= 3 && !selectedRecCompareIds.includes(c.cand_key)"
                          title="最多勾选 3 个方案进行对比" />
                   <a href="javascript:void(0)" class="mono" style="font-weight:700; font-size:12.5px; color:#2563eb; text-decoration:none; word-break:break-all;" title="点击查看基线详情" @click.stop="openBaselineDetail(c.baseline.id)">{{ c.baseline.code }}</a>
+                  <span v-if="c.match_tier" class="badge" :class="c.match_tier === 'T0' ? 'badge-green' : (c.match_tier === 'T1' ? 'badge-blue' : 'badge-amber')">{{ c.match_tier === 'T0' ? 'T0 直接复用' : (c.match_tier === 'T1' ? 'T1 可迁移适配' : 'T2 风险参考') }}</span>
                   <span v-if="c.baseline.reuse_scope === 'customer_specific'" class="badge badge-amber" title="含客户受限镜像或权重，跨客户交付需替换">⚠️ 客户定制<span v-if="c.baseline.customer_name"> · {{ c.baseline.customer_name }}</span></span>
                   <span v-if="c.total_score < 100 && c.sim_optimizable" class="badge badge-amber" :title="c.sim_reason">可仿真寻优</span>
                 </div>
@@ -2744,6 +2756,6 @@
 <script src="/assets/model-registry-store.js?v=20261228-02"></script>
 <script src="/assets/model-registry.js?v=20261228-09"></script>
 <script src="/assets/hardware-registry.js?v=20261229-01"></script>
-<script src="/assets/app.js?v=20261228-20"></script>
+<script src="/assets/app.js?v=20261229-01"></script>
 </body>
 </html>

@@ -187,14 +187,217 @@ func cardSupportsPrecision(card *model.AICardProfile, targetQuant string) bool {
 	return false
 }
 
-// MatchBaselines ranks historical scenario baselines against the user's target scenario.
-// Returns candidates, resolved targetModel, matchNote, and whether cold-start fallback was triggered.
+// asymDecay applies an asymmetric exponential penalty on ratio (> 0).
+// When safe == true, decay uses lambdaSafe (mild); otherwise lambdaRisk (steep).
+func asymDecay(ratio, lambdaSafe, lambdaRisk float64) float64 {
+	if ratio <= 0 {
+		return 0
+	}
+	dist := math.Abs(math.Log2(ratio))
+	if ratio <= 1.0 {
+		return math.Exp(-lambdaSafe * dist)
+	}
+	return math.Exp(-lambdaRisk * dist)
+}
+
+func resolveBaselineCard(b model.ScenarioBaseline, cardByID map[int64]model.AICardProfile, cards []model.AICardProfile) *model.AICardProfile {
+	if b.CardID != nil && *b.CardID > 0 {
+		if c, ok := cardByID[*b.CardID]; ok {
+			cc := c
+			return &cc
+		}
+	}
+	qName := normalizeChip(b.CardName)
+	qChip := normalizeChip(b.ChipModel)
+	for i := range cards {
+		if qName != "" && normalizeChip(cards[i].CardName) == qName {
+			return &cards[i]
+		}
+	}
+	for i := range cards {
+		if qChip != "" && normalizeChip(cards[i].ChipModel) == qChip {
+			return &cards[i]
+		}
+	}
+	return nil
+}
+
+func effectiveCardTFLOPS(card *model.AICardProfile, quant string) float64 {
+	if card == nil {
+		return 0
+	}
+	q := strings.ToUpper(strings.TrimSpace(quant))
+	switch {
+	case (strings.Contains(q, "MXFP4") || strings.Contains(q, "W4")) && card.MXFP4TFLOPS != nil && *card.MXFP4TFLOPS > 0:
+		return *card.MXFP4TFLOPS
+	case (strings.Contains(q, "FP8") || strings.Contains(q, "MXFP8")) && card.FP8TFLOPS != nil && *card.FP8TFLOPS > 0:
+		return *card.FP8TFLOPS
+	case (strings.Contains(q, "INT8") || strings.Contains(q, "W8")) && card.INT8TOPS != nil && *card.INT8TOPS > 0:
+		return *card.INT8TOPS
+	case card.FP16BF16TFLOPS != nil && *card.FP16BF16TFLOPS > 0:
+		return *card.FP16BF16TFLOPS
+	case card.FP8TFLOPS != nil && *card.FP8TFLOPS > 0:
+		return *card.FP8TFLOPS
+	default:
+		return 0
+	}
+}
+
+func sameHardwareSKU(reqCard, blCard *model.AICardProfile, reqChip, blChip string) bool {
+	if reqCard != nil && blCard != nil {
+		if reqCard.ID > 0 && blCard.ID > 0 && reqCard.ID == blCard.ID {
+			return true
+		}
+		sameHBM := math.Abs(reqCard.HBMCapacityGB-blCard.HBMCapacityGB) < 1.0
+		sameCube := (reqCard.CubeCoreCount == nil && blCard.CubeCoreCount == nil) ||
+			(reqCard.CubeCoreCount != nil && blCard.CubeCoreCount != nil && *reqCard.CubeCoreCount == *blCard.CubeCoreCount)
+		return normalizeChip(reqCard.ChipModel) == normalizeChip(blCard.ChipModel) && sameHBM && sameCube
+	}
+	return reqChip != "" && reqChip == blChip
+}
+
+func estimateBaselinePhysicalBlock(req model.RecommendRequest, b model.ScenarioBaseline, targetModel *model.ModelSpec, targetCard *model.AICardProfile, reqTotalCards int) bool {
+	if targetCard == nil || reqTotalCards <= 0 {
+		return false
+	}
+	targetQuant := strings.TrimSpace(req.Quantization)
+	if targetQuant == "" {
+		targetQuant = b.Quantization
+	}
+	if targetQuant != "" && !cardSupportsPrecision(targetCard, targetQuant) {
+		return true
+	}
+	totalHBM := targetCard.HBMCapacityGB * float64(reqTotalCards)
+	minVRAM := 0.0
+	if targetModel != nil {
+		for _, v := range targetModel.Variants {
+			if v.MinVRAMGB > 0 {
+				if targetQuant != "" && strings.Contains(strings.ToUpper(v.QuantFormat), strings.ToUpper(targetQuant)) {
+					minVRAM = v.MinVRAMGB
+					break
+				}
+				if minVRAM == 0 || v.MinVRAMGB < minVRAM {
+					minVRAM = v.MinVRAMGB
+				}
+			}
+		}
+		if minVRAM == 0 && targetModel.TotalParamsB > 0 {
+			weightGB := targetModel.TotalParamsB * quantBytesPerParam(targetQuant)
+			inLen := req.InputLen
+			if inLen <= 0 {
+				inLen = b.InputLenAvg
+			}
+			outLen := req.OutputLen
+			if outLen <= 0 {
+				outLen = b.OutputLenAvg
+			}
+			conc := req.Concurrency
+			if conc <= 0 {
+				conc = b.Concurrency
+			}
+			kvScale := 1.0
+			kvD := strings.ToLower(b.KVCacheDtype)
+			if strings.Contains(kvD, "fp8") || strings.Contains(kvD, "int8") {
+				kvScale = 0.55
+			}
+			kvGB := float64(targetModel.KVBytesPerToken) * float64(inLen+outLen) * float64(conc) * kvScale / 1e9
+			minVRAM = (weightGB + kvGB) * 1.15
+		}
+	}
+	if minVRAM == 0 && b.HBMPeakGB > 0 && b.TotalNPUs > 0 {
+		minVRAM = b.HBMPeakGB * float64(b.TotalNPUs) * 0.85
+	}
+	return minVRAM > 0 && totalHBM < minVRAM
+}
+
+func estimateScaledSLA(req model.RecommendRequest, b model.ScenarioBaseline, reqCard, blCard *model.AICardProfile, reqTotalCards int) (float64, float64) {
+	estTTFT := b.TTFTP90MS
+	estTPOT := b.TPOTP90MS
+	if estTTFT > 0 {
+		inRatio := 1.0
+		if req.InputLen > 0 && b.InputLenAvg > 0 {
+			inRatio = math.Pow(float64(req.InputLen)/float64(b.InputLenAvg), 1.05)
+		}
+		flopsRatio := 1.0
+		rFlops := effectiveCardTFLOPS(reqCard, b.Quantization)
+		bFlops := effectiveCardTFLOPS(blCard, b.Quantization)
+		if rFlops > 0 && bFlops > 0 {
+			flopsRatio = bFlops / rFlops
+		}
+		cacheFactor := 1.0
+		if req.PrefixCacheHitRatio > 0 && b.PrefixCacheHitRatio > 0 {
+			rEff := math.Max(0.2, 1.0-0.65*req.PrefixCacheHitRatio)
+			bEff := math.Max(0.2, 1.0-0.65*b.PrefixCacheHitRatio)
+			cacheFactor = rEff / bEff
+		}
+		rCards := math.Max(1, float64(reqTotalCards))
+		bCards := math.Max(1, float64(b.TotalNPUs))
+		scaleFactor := 1.0
+		if reqTotalCards > 0 && b.TotalNPUs > 0 {
+			scaleFactor = math.Pow(bCards/rCards, 0.85)
+		}
+		estTTFT = estTTFT * inRatio * flopsRatio * cacheFactor * scaleFactor
+	}
+	if estTPOT > 0 {
+		bwRatio := 1.0
+		if reqCard != nil && blCard != nil && reqCard.HBMBandwidthGBs > 0 && blCard.HBMBandwidthGBs > 0 {
+			bwRatio = blCard.HBMBandwidthGBs / reqCard.HBMBandwidthGBs
+		}
+		concRatio := 1.0
+		if req.Concurrency > 0 && b.Concurrency > 0 {
+			rCards := math.Max(1, float64(reqTotalCards))
+			bCards := math.Max(1, float64(b.TotalNPUs))
+			rPerCard := float64(req.Concurrency) / rCards
+			bPerCard := float64(b.Concurrency) / bCards
+			if bPerCard > 0 {
+				concRatio = math.Pow(rPerCard/bPerCard, 0.30)
+			}
+		}
+		estTPOT = estTPOT * bwRatio * concRatio
+	}
+	return estTTFT, estTPOT
+}
+
+func tierRank(t string) int {
+	switch t {
+	case "T0":
+		return 0
+	case "T1":
+		return 1
+	default:
+		return 2
+	}
+}
+
+func maturityRank(m string) int {
+	switch m {
+	case "Verified-Prod":
+		return 0
+	case "Verified-Lab":
+		return 1
+	default:
+		return 2
+	}
+}
+
+// MatchBaselines ranks historical scenario baselines using first-principles hard gates
+// (same model + same hardware architecture), strict T0/T1/T2 bucketing, asymmetric
+// workload/hardware coverage scoring, and Roofline-scaled SLA estimation.
 func MatchBaselines(req model.RecommendRequest, models []model.ModelSpec, baselines []model.ScenarioBaseline, cards []model.AICardProfile) ([]model.MatchCandidate, *model.ModelSpec, string, bool) {
 	targetModel, matchNote := ResolveTargetModel(req, models)
 	targetCard := ResolveTargetCard(req, cards)
-	modelByID := make(map[int64]model.ModelSpec, len(models))
-	for _, m := range models {
-		modelByID[m.ID] = m
+	cardByID := make(map[int64]model.AICardProfile, len(cards))
+	for _, c := range cards {
+		cardByID[c.ID] = c
+	}
+
+	// Mandatory Hard Gate 1: Target model must match an existing model profile.
+	if targetModel == nil {
+		if matchNote != "" {
+			matchNote += "；"
+		}
+		matchNote += "未命中强制准入条件（模型相同），已停止匹配。请在模型档案库录入该模型并补齐对应基线后再寻优。"
+		return []model.MatchCandidate{}, nil, matchNote, false
 	}
 
 	reqChipStr := req.ChipModel
@@ -209,6 +412,7 @@ func MatchBaselines(req model.RecommendRequest, models []model.ModelSpec, baseli
 
 	reqTotalCards := req.TotalNPUs
 	reqNodes := req.NodeCount
+	reqPerNode := 0
 	if req.DeployHardwareConfig != nil {
 		if req.DeployHardwareConfig.TotalCards > 0 {
 			reqTotalCards = req.DeployHardwareConfig.TotalCards
@@ -216,238 +420,342 @@ func MatchBaselines(req model.RecommendRequest, models []model.ModelSpec, baseli
 		if req.DeployHardwareConfig.Nodes > 0 {
 			reqNodes = req.DeployHardwareConfig.Nodes
 		}
+		if req.DeployHardwareConfig.CardsPerNode > 0 {
+			reqPerNode = req.DeployHardwareConfig.CardsPerNode
+		}
+	}
+	if reqPerNode <= 0 && reqNodes > 0 && reqTotalCards > 0 {
+		reqPerNode = reqTotalCards / reqNodes
 	}
 
-	scoreAll := func(allowCrossModel bool) []model.MatchCandidate {
-		var list []model.MatchCandidate
-		for _, b := range baselines {
-			bm := modelByID[b.ModelID]
+	var candidates []model.MatchCandidate
+	sameModelCount := 0
+	for _, b := range baselines {
+		// Mandatory Hard Gate 1: Exact same model.
+		if b.ModelID != targetModel.ID {
+			continue
+		}
+		sameModelCount++
 
-			// 1. Model dimension (max 30)
-			modelScore := 0.0
-			if targetModel != nil {
-				if b.ModelID == targetModel.ID {
-					modelScore = 30.0
-				} else if strings.EqualFold(bm.Family, targetModel.Family) && strings.EqualFold(bm.ArchType, targetModel.ArchType) {
-					if !allowCrossModel {
-						modelScore = 16.0
-					} else {
-						modelScore = 18.0
-					}
-				} else if strings.EqualFold(bm.ArchType, targetModel.ArchType) {
-					modelScore = 10.0
-				} else {
-					modelScore = 4.0
+		blCard := resolveBaselineCard(b, cardByID, cards)
+		blChip := normalizeChip(b.ChipModel)
+		blSeries := chipSeries(b.ChipModel)
+		if blCard != nil && blCard.ArchGeneration != "" {
+			blSeries = chipSeries(blCard.ArchGeneration + " " + blCard.ChipModel)
+		}
+
+		// Mandatory Hard Gate 2: Exact same hardware architecture generation (A2/A3/A5).
+		if reqSeries != "" && reqSeries != "OTHER" && blSeries != "" && blSeries != "OTHER" && reqSeries != blSeries {
+			continue
+		}
+
+		// 1. Model dimension (guaranteed exact after Hard Gate 1 -> 30)
+		modelScore := 30.0
+
+		// 2. Hardware SKU & physical affinity (max 20)
+		skuExact := sameHardwareSKU(targetCard, blCard, reqChip, blChip)
+		hwScore := 20.0
+		if !skuExact {
+			if targetCard != nil && blCard != nil && blCard.HBMCapacityGB > 0 {
+				hbmFactor := asymDecay(blCard.HBMCapacityGB/targetCard.HBMCapacityGB, 0.25, 0.85)
+				rFlops := effectiveCardTFLOPS(targetCard, b.Quantization)
+				bFlops := effectiveCardTFLOPS(blCard, b.Quantization)
+				flopsFactor := 1.0
+				if rFlops > 0 && bFlops > 0 {
+					flopsFactor = asymDecay(bFlops/rFlops, 0.20, 0.70)
 				}
+				hwScore = 10.0 + 9.0*(0.6*hbmFactor+0.4*flopsFactor)
+				if reqChip != blChip {
+					hwScore -= 1.5
+				}
+				hwScore = math.Max(6.0, math.Min(19.0, hwScore))
+			} else if reqChip != "" && reqChip == blChip {
+				hwScore = 18.0
 			} else {
-				modelScore = 25.0
+				hwScore = 14.0
 			}
+		}
 
-			// Filter out unrelated models unless cross-model fallback is active
-			if targetModel != nil && b.ModelID != targetModel.ID && !allowCrossModel && modelScore < 15.0 {
-				continue
-			}
-
-			// 2. Hardware chip affinity (max 20)
-			hwScore := 20.0
-			blChip := normalizeChip(b.ChipModel)
-			blSeries := chipSeries(b.ChipModel)
-			if reqChip != "" {
-				if blChip == reqChip {
-					hwScore = 20.0
-				} else if blSeries == reqSeries && reqSeries != "OTHER" {
-					hwScore = 17.0
-				} else if (reqSeries == "A5" && blSeries == "A3") || (reqSeries == "A3" && blSeries == "A5") {
-					hwScore = 10.5
-				} else {
-					hwScore = 6.5
-				}
-			}
-
-			// 3. Scale & Topology (max 15)
-			scaleScore := 15.0
-			if reqTotalCards > 0 {
-				if b.TotalNPUs == reqTotalCards && (reqNodes == 0 || b.NodeCount == reqNodes) {
-					scaleScore = 15.0
-				} else if b.TotalNPUs == reqTotalCards {
-					scaleScore = 12.0
-				} else {
-					ratio := math.Abs(math.Log2(float64(reqTotalCards) / math.Max(1, float64(b.TotalNPUs))))
-					scaleScore = 15.0 * math.Exp(-ratio*0.55)
-				}
-			}
-
-			// 4. Workload similarity (max 15: input 9 + output 6)
-			workloadScore := 15.0
-			if req.InputLen > 0 || req.OutputLen > 0 {
-				inScore := 9.0
-				outScore := 6.0
-				if req.InputLen > 0 && b.InputLenAvg > 0 {
-					diff := math.Abs(math.Log2(float64(req.InputLen+1) / float64(b.InputLenAvg+1)))
-					inScore = 9.0 * math.Exp(-diff*0.6)
-				}
-				if req.OutputLen > 0 && b.OutputLenAvg > 0 {
-					diff := math.Abs(math.Log2(float64(req.OutputLen+1) / float64(b.OutputLenAvg+1)))
-					outScore = 6.0 * math.Exp(-diff*0.6)
-				}
-				workloadScore = inScore + outScore
-			}
-
-			// 5. SLA feasibility (max 15: TTFT 7.5 + TPOT 7.5)
-			slaScore := 15.0
-			ttftFeasible := true
-			tpotFeasible := true
-			ttftTight := false
-			tpotTight := false
-
-			if req.TargetTTFTMS > 0 && b.TTFTP90MS > 0 {
-				if b.TTFTP90MS <= req.TargetTTFTMS {
-					slaScore = 7.5
-				} else if b.TTFTP90MS <= req.TargetTTFTMS*1.35 {
-					ratio := (b.TTFTP90MS - req.TargetTTFTMS) / (req.TargetTTFTMS * 0.35)
-					slaScore = 7.5 - 3.5*ratio
-					ttftTight = true
-				} else {
-					slaScore = 2.0
-					ttftFeasible = false
-				}
+		// 3. Scale & Topology (max 15, asymmetric coverage)
+		blPerNode := b.NPUsPerNode
+		if blPerNode <= 0 && b.NodeCount > 0 && b.TotalNPUs > 0 {
+			blPerNode = b.TotalNPUs / b.NodeCount
+		}
+		quotaExact := true
+		scaleScore := 15.0
+		if reqTotalCards > 0 {
+			nodesMatch := reqNodes == 0 || b.NodeCount == reqNodes
+			perNodeMatch := reqPerNode == 0 || blPerNode == reqPerNode
+			if b.TotalNPUs == reqTotalCards && nodesMatch && perNodeMatch {
+				scaleScore = 15.0
+				quotaExact = true
 			} else {
-				slaScore = 7.5
-			}
-
-			tpotScore := 7.5
-			if req.TargetTPOTMS > 0 && b.TPOTP90MS > 0 {
-				if b.TPOTP90MS <= req.TargetTPOTMS {
-					tpotScore = 7.5
-				} else if b.TPOTP90MS <= req.TargetTPOTMS*1.35 {
-					ratio := (b.TPOTP90MS - req.TargetTPOTMS) / (req.TargetTPOTMS * 0.35)
-					tpotScore = 7.5 - 3.5*ratio
-					tpotTight = true
+				quotaExact = false
+				if b.TotalNPUs == reqTotalCards {
+					scaleScore = 12.5
 				} else {
-					tpotScore = 2.0
-					tpotFeasible = false
+					// safe if target >= baseline (scale-up); risky if target < baseline (deficit)
+					scaleScore = 15.0 * asymDecay(float64(b.TotalNPUs)/math.Max(1, float64(reqTotalCards)), 0.22, 0.75)
 				}
 			}
-			slaScore += tpotScore
+		}
 
-			// 6. Optional preferences & maturity (max 5)
-			prefScore := 0.0
-			if req.EngineName == "" || strings.EqualFold(req.EngineName, b.EngineName) {
-				prefScore += 2.0
+		// 4. Workload coverage & similarity (max 15: In 8 + Out 4 + Prefix/Topo 2 + Multimodal 1; concurrency excluded from matching)
+		inCovered := true
+		outCovered := true
+		mmCovered := true
+		inScore, outScore, prefixScore, mmScore := 8.0, 4.0, 2.0, 1.0
+		if req.InputLen > 0 && b.InputLenAvg > 0 {
+			ratio := float64(req.InputLen) / float64(b.InputLenAvg)
+			inScore = 8.0 * asymDecay(ratio, 0.18, 0.85)
+			inCovered = ratio <= 1.10
+		}
+		if req.OutputLen > 0 && b.OutputLenAvg > 0 {
+			ratio := float64(req.OutputLen) / float64(b.OutputLenAvg)
+			outScore = 4.0 * asymDecay(ratio, 0.18, 0.80)
+			outCovered = ratio <= 1.10
+		}
+		if req.PrefixCacheHitRatio >= 0.4 {
+			if strings.Contains(strings.ToLower(b.DeployMode), "memcache") {
+				prefixScore = 2.0
+			} else if strings.Contains(strings.ToLower(b.DeployMode), "pd-") {
+				prefixScore = 1.4
+			} else {
+				prefixScore = 1.0
 			}
-			if req.DeployMode == "" || strings.EqualFold(req.DeployMode, b.DeployMode) {
-				prefScore += 1.0
-			}
-			switch b.Maturity {
-			case "Verified-Prod":
-				prefScore += 2.0
-			case "Verified-Lab":
-				prefScore += 1.2
-			default:
-				prefScore += 0.4
-			}
+		}
+		if req.MultimodalEnabled && !b.MultimodalEnabled {
+			mmScore = 0.0
+			mmCovered = false
+		}
+		workloadScore := inScore + outScore + prefixScore + mmScore
+		workloadCovered := inCovered && outCovered && mmCovered
 
-			total := math.Round((modelScore+hwScore+scaleScore+workloadScore+slaScore+prefScore)*10) / 10
-			isCustSpec := b.ReuseScope == "customer_specific"
-			if isCustSpec {
-				total = math.Round((total-6.0)*10) / 10
-				if total < 0 {
-					total = 0
+		// 5. SLA check (max 15: TTFT + TPOT, plus optional QPS capacity constraint when req.TargetQPS > 0)
+		directSLAPass := true
+		if req.TargetTTFTMS > 0 && b.TTFTP90MS > 0 && b.TTFTP90MS > req.TargetTTFTMS {
+			directSLAPass = false
+		}
+		if req.TargetTPOTMS > 0 && b.TPOTP90MS > 0 && b.TPOTP90MS > req.TargetTPOTMS {
+			directSLAPass = false
+		}
+		evalQPS := 0.0
+		if b.TotalThroughputTPS > 0 && b.OutputLenAvg > 0 {
+			evalQPS = b.TotalThroughputTPS / float64(b.OutputLenAvg)
+			if reqTotalCards > 0 && b.TotalNPUs > 0 && reqTotalCards != b.TotalNPUs {
+				evalQPS = evalQPS * (float64(reqTotalCards) / float64(b.TotalNPUs))
+			}
+		}
+		evalTTFT, evalTPOT := b.TTFTP90MS, b.TPOTP90MS
+		if !(skuExact && quotaExact && workloadCovered) {
+			evalTTFT, evalTPOT = estimateScaledSLA(req, b, targetCard, blCard, reqTotalCards)
+		}
+
+		ttftWeight, tpotWeight, qpsWeight := 7.5, 7.5, 0.0
+		if req.TargetQPS > 0 {
+			ttftWeight, tpotWeight, qpsWeight = 5.0, 5.0, 5.0
+		}
+		ttftScore, tpotScore, qpsScore := ttftWeight, tpotWeight, qpsWeight
+		ttftFeasible, tpotFeasible, qpsFeasible := true, true, true
+		ttftTight, tpotTight, qpsTight := false, false, false
+		if req.TargetTTFTMS > 0 && evalTTFT > 0 {
+			if evalTTFT <= req.TargetTTFTMS {
+				ttftScore = ttftWeight
+			} else if evalTTFT <= req.TargetTTFTMS*1.35 {
+				ratio := (evalTTFT - req.TargetTTFTMS) / (req.TargetTTFTMS * 0.35)
+				ttftScore = ttftWeight - (ttftWeight*0.47)*ratio
+				ttftTight = true
+			} else {
+				ttftScore = ttftWeight * 0.25
+				ttftFeasible = false
+			}
+		}
+		if req.TargetTPOTMS > 0 && evalTPOT > 0 {
+			if evalTPOT <= req.TargetTPOTMS {
+				tpotScore = tpotWeight
+			} else if evalTPOT <= req.TargetTPOTMS*1.35 {
+				ratio := (evalTPOT - req.TargetTPOTMS) / (req.TargetTPOTMS * 0.35)
+				tpotScore = tpotWeight - (tpotWeight*0.47)*ratio
+				tpotTight = true
+			} else {
+				tpotScore = tpotWeight * 0.25
+				tpotFeasible = false
+			}
+		}
+		if req.TargetQPS > 0 && evalQPS > 0 {
+			if evalQPS >= req.TargetQPS {
+				qpsScore = qpsWeight
+			} else {
+				directSLAPass = false
+				if evalQPS >= req.TargetQPS*0.75 {
+					ratio := (req.TargetQPS - evalQPS) / (req.TargetQPS * 0.25)
+					qpsScore = qpsWeight - (qpsWeight*0.47)*ratio
+					qpsTight = true
+				} else {
+					qpsScore = qpsWeight * 0.25
+					qpsFeasible = false
 				}
 			}
-			if total > 100 {
-				total = 100
-			}
+		}
+		slaScore := ttftScore + tpotScore + qpsScore
 
-			grade := "Reference"
-			switch {
-			case total >= 90:
-				grade = "Exact"
-			case total >= 78:
-				grade = "High"
-			case total >= 65:
-				grade = "Medium"
+		// 6. Software preferences & maturity (max 5)
+		engineMatch := req.EngineName == "" || strings.EqualFold(req.EngineName, b.EngineName)
+		engineVerMatch := strings.TrimSpace(req.EngineVersion) == "" || strings.EqualFold(strings.TrimSpace(req.EngineVersion), strings.TrimSpace(b.EngineVersion))
+		deployModeMatch := req.DeployMode == "" || strings.EqualFold(req.DeployMode, b.DeployMode)
+		proxyMatch := true
+		if strings.TrimSpace(req.ProxyMode) != "" && len(b.ProfileJSON) > 0 {
+			var pMeta struct {
+				Practice struct {
+					ProxyMode string `json:"proxy_mode"`
+				} `json:"practice"`
 			}
-
-			feasibility := "LIKELY_PASS"
-			if !ttftFeasible || !tpotFeasible {
-				feasibility = "AT_RISK"
-			} else if ttftTight || tpotTight {
-				feasibility = "NEEDS_TUNING"
-			}
-
-			gaps, hints, l1Blocked := analyzeGapsAndHints(req, b, targetModel, targetCard, reqTotalCards, reqNodes)
-			if isCustSpec {
-				custLabel := b.CustomerName
-				if custLabel == "" {
-					custLabel = "客户私有"
+			if json.Unmarshal(b.ProfileJSON, &pMeta) == nil {
+				bmProxy := strings.ToLower(strings.TrimSpace(pMeta.Practice.ProxyMode))
+				if bmProxy == "" {
+					bmProxy = "bundled"
 				}
-				action := "导出部署包前请将受限镜像/权重替换为通用镜像与公共权重制品"
-				if len(b.ProfileJSON) > 0 {
-					var prof struct {
-						Practice struct {
-							ReplacementGuide string `json:"replacement_guide"`
-						} `json:"practice"`
-					}
-					if json.Unmarshal(b.ProfileJSON, &prof) == nil && strings.TrimSpace(prof.Practice.ReplacementGuide) != "" {
-						action = strings.TrimSpace(prof.Practice.ReplacementGuide)
-					}
-				}
-				gaps = append(gaps, model.GapItem{
-					Dimension:   "reuse_scope",
-					Severity:    "warning",
-					Requested:   "通用可复用交付件",
-					BaselineVal: fmt.Sprintf("客户定制（%s）", custLabel),
-					Impact:      "含客户受限镜像或特制权重，不可直接原样交付至其它客户",
-					Action:      action,
-				})
+				proxyMatch = strings.EqualFold(bmProxy, strings.TrimSpace(req.ProxyMode))
 			}
-			if l1Blocked {
-				feasibility = "AT_RISK"
-			}
+		}
 
-			list = append(list, model.MatchCandidate{
-				Baseline:   b,
-				TotalScore: total,
-				MatchGrade: grade,
-				Breakdown: model.ScoreBreakdown{
-					ModelScore:    round1(modelScore),
-					HardwareScore: round1(hwScore),
-					ScaleScore:    round1(scaleScore),
-					WorkloadScore: round1(workloadScore),
-					SLAScore:      round1(slaScore),
-					PrefScore:     round1(prefScore),
-				},
-				SLAFeasibility: feasibility,
-				Gaps:           gaps,
-				TuningHints:    hints,
+		prefScore := 0.0
+		if engineMatch && engineVerMatch {
+			prefScore += 2.0
+		} else if engineMatch {
+			prefScore += 1.0
+		}
+		if deployModeMatch && proxyMatch {
+			prefScore += 1.0
+		} else if deployModeMatch {
+			prefScore += 0.5
+		}
+		switch b.Maturity {
+		case "Verified-Prod":
+			prefScore += 2.0
+		case "Verified-Lab":
+			prefScore += 1.2
+		default:
+			prefScore += 0.4
+		}
+
+		total := math.Round((modelScore+hwScore+scaleScore+workloadScore+slaScore+prefScore)*10) / 10
+		isCustSpec := b.ReuseScope == "customer_specific"
+		if isCustSpec {
+			total = math.Round((total-6.0)*10) / 10
+			if total < 0 {
+				total = 0
+			}
+		}
+		if total > 100 {
+			total = 100
+		}
+
+		gaps, hints, l1Blocked := analyzeGapsAndHints(req, b, targetModel, targetCard, blCard, reqTotalCards, reqNodes)
+		if isCustSpec {
+			custLabel := b.CustomerName
+			if custLabel == "" {
+				custLabel = "客户私有"
+			}
+			action := "导出部署包前请将受限镜像/权重替换为通用镜像与公共权重制品"
+			if len(b.ProfileJSON) > 0 {
+				var prof struct {
+					Practice struct {
+						ReplacementGuide string `json:"replacement_guide"`
+					} `json:"practice"`
+				}
+				if json.Unmarshal(b.ProfileJSON, &prof) == nil && strings.TrimSpace(prof.Practice.ReplacementGuide) != "" {
+					action = strings.TrimSpace(prof.Practice.ReplacementGuide)
+				}
+			}
+			gaps = append(gaps, model.GapItem{
+				Dimension:   "reuse_scope",
+				Severity:    "warning",
+				Requested:   "通用可复用交付件",
+				BaselineVal: fmt.Sprintf("客户定制（%s）", custLabel),
+				Impact:      "含客户受限镜像或特制权重，不可直接原样交付至其它客户",
+				Action:      action,
 			})
 		}
-		return list
+
+		// Strict T0 / T1 / T2 bucketing (all already passed Hard Gates: same model + same architecture)
+		isT0 := skuExact && quotaExact && workloadCovered && directSLAPass &&
+			engineMatch && engineVerMatch && proxyMatch &&
+			!isCustSpec && b.Maturity != "Draft" && !l1Blocked
+
+		// Guarantee exact clean score for T0 direct reuse when fully matched
+		if isT0 && req.InputLen == b.InputLenAvg && req.OutputLen == b.OutputLenAvg &&
+			(req.DeployMode == "" || deployModeMatch) && b.Maturity == "Verified-Prod" {
+			total = 100.0
+		}
+
+		matchTier := "T1"
+		grade := "High"
+		feasibility := "LIKELY_PASS"
+		switch {
+		case isT0:
+			matchTier = "T0"
+			grade = "Exact"
+			feasibility = "LIKELY_PASS"
+		case l1Blocked || b.Maturity == "Draft" || !ttftFeasible || !tpotFeasible || !qpsFeasible:
+			matchTier = "T2"
+			grade = "Reference"
+			feasibility = "AT_RISK"
+		default:
+			matchTier = "T1"
+			if total >= 78 {
+				grade = "High"
+			} else {
+				grade = "Medium"
+			}
+			if ttftTight || tpotTight || qpsTight {
+				feasibility = "NEEDS_TUNING"
+			} else {
+				feasibility = "LIKELY_PASS"
+			}
+		}
+
+		candidates = append(candidates, model.MatchCandidate{
+			Baseline:   b,
+			TotalScore: total,
+			MatchTier:  matchTier,
+			MatchGrade: grade,
+			Breakdown: model.ScoreBreakdown{
+				ModelScore:    round1(modelScore),
+				HardwareScore: round1(hwScore),
+				ScaleScore:    round1(scaleScore),
+				WorkloadScore: round1(workloadScore),
+				SLAScore:      round1(slaScore),
+				PrefScore:     round1(prefScore),
+			},
+			SLAFeasibility: feasibility,
+			Gaps:           gaps,
+			TuningHints:    hints,
+		})
 	}
 
-	candidates := scoreAll(req.IncludeCrossModel)
-	fallbackUsed := false
-	// Cold-start graceful fallback: never return empty candidates if baselines exist
-	if len(candidates) == 0 && len(baselines) > 0 {
-		fallbackUsed = true
-		candidates = scoreAll(true)
+	if len(candidates) == 0 {
 		if matchNote != "" {
 			matchNote += "；"
 		}
-		if targetModel != nil {
-			matchNote += fmt.Sprintf("基线库暂无「%s」精确历史基线，已触发冷启动降级推荐同架构（%s）参考基线", targetModel.Name, targetModel.ArchType)
+		if sameModelCount == 0 {
+			matchNote += fmt.Sprintf("未命中强制准入条件：基线库暂无「%s」历史基线（同模型约束）。若模型与设备均支持仿真，可启动仿真寻优或提交 FDE 适配。", targetModel.Name)
 		} else {
-			matchNote += "已触发跨模型参考推荐，请重点核对下方差距分析与 L1 预检结果"
+			matchNote += fmt.Sprintf("未命中强制准入条件：「%s」暂无 %s 架构代际的历史基线（同硬件架构约束）。若模型与设备均支持仿真，可启动仿真寻优或提交 FDE 适配。", targetModel.Name, reqSeries)
 		}
+		return []model.MatchCandidate{}, targetModel, matchNote, false
 	}
 
+	// Strict tier-first sorting: T0 > T1 > T2; never allow a lower tier to outrank a higher tier.
 	sort.Slice(candidates, func(i, j int) bool {
-		if targetModel != nil {
-			iSame := candidates[i].Baseline.ModelID == targetModel.ID
-			jSame := candidates[j].Baseline.ModelID == targetModel.ID
-			if iSame != jSame {
-				return iSame
+		ti, tj := tierRank(candidates[i].MatchTier), tierRank(candidates[j].MatchTier)
+		if ti != tj {
+			return ti < tj
+		}
+		if candidates[i].MatchTier == "T0" {
+			mi, mj := maturityRank(candidates[i].Baseline.Maturity), maturityRank(candidates[j].Baseline.Maturity)
+			if mi != mj {
+				return mi < mj
 			}
 		}
 		iCust := candidates[i].Baseline.ReuseScope == "customer_specific"
@@ -465,7 +773,7 @@ func MatchBaselines(req model.RecommendRequest, models []model.ModelSpec, baseli
 		candidates = candidates[:6]
 	}
 
-	return candidates, targetModel, matchNote, fallbackUsed
+	return candidates, targetModel, matchNote, false
 }
 
 func quantBytesPerParam(quant string) float64 {
@@ -728,7 +1036,7 @@ func round1(v float64) float64 {
 	return math.Round(v*10) / 10
 }
 
-func analyzeGapsAndHints(req model.RecommendRequest, b model.ScenarioBaseline, targetModel *model.ModelSpec, targetCard *model.AICardProfile, reqTotalCards, reqNodes int) ([]model.GapItem, []string, bool) {
+func analyzeGapsAndHints(req model.RecommendRequest, b model.ScenarioBaseline, targetModel *model.ModelSpec, targetCard *model.AICardProfile, blCard *model.AICardProfile, reqTotalCards, reqNodes int) ([]model.GapItem, []string, bool) {
 	var gaps []model.GapItem
 	var hints []string
 	l1Blocked := false
@@ -808,20 +1116,28 @@ func analyzeGapsAndHints(req model.RecommendRequest, b model.ScenarioBaseline, t
 	}
 	reqChip := normalizeChip(reqChipStr)
 	blChip := normalizeChip(b.ChipModel)
-	if reqChip != "" && reqChip != blChip {
+	if !sameHardwareSKU(targetCard, blCard, reqChip, blChip) {
 		sev := "warning"
-		impact := "芯片型号存在差异，需校验算子库与量化权重格式兼容性。"
-		action := fmt.Sprintf("确认 %s 对应 CANN 版本与镜像标签，并重新执行烟测与精度回归。", reqChipStr)
+		reqLabel := reqChipStr
+		blLabel := b.ChipModel
+		if targetCard != nil && targetCard.CardName != "" {
+			reqLabel = targetCard.CardName
+		}
+		if blCard != nil && blCard.CardName != "" {
+			blLabel = blCard.CardName
+		}
+		impact := "芯片型号或显存/核数档位存在差异，需校验算子库与量化权重格式兼容性。"
+		action := fmt.Sprintf("确认 %s 对应 CANN 版本与镜像标签，并重新执行烟测与精度回归。", reqLabel)
 		if chipSeries(reqChipStr) == chipSeries(b.ChipModel) {
 			sev = "info"
-			impact = fmt.Sprintf("同属 %s 代际架构（%s ↔ %s），核心镜像、FP8/MXFP4 算子与 PD 分离拓扑高度兼容。", chipSeries(reqChipStr), reqChipStr, b.ChipModel)
-			action = "核验实际卡型 Cube Core 数量（36 vs 28 Core）与节点形态（Atlas 850 用 deep_gemm_mega_moe，SuperPoD 可用 deep_gemm_mega_moe_opt）。"
+			impact = fmt.Sprintf("同属 %s 代际架构（%s ↔ %s），但型号或 SKU 档位不同（显存/算力/Cube核数）。", chipSeries(reqChipStr), reqLabel, blLabel)
+			action = "核验实际卡型 Cube Core 数量与显存容量，必要时通过仿真寻优重新确定并行与 batch 参数。"
 		}
 		gaps = append(gaps, model.GapItem{
 			Dimension:   "hardware",
 			Severity:    sev,
-			Requested:   reqChipStr,
-			BaselineVal: b.ChipModel,
+			Requested:   reqLabel,
+			BaselineVal: blLabel,
 			Impact:      impact,
 			Action:      action,
 		})
@@ -882,6 +1198,38 @@ func analyzeGapsAndHints(req model.RecommendRequest, b model.ScenarioBaseline, t
 		hints = append(hints, "降 TPOT 关键手段：开启 DSpark/MTP 投机解码、Decode 侧启用 ACLGraph/FULL_DECODE_ONLY、限制并发 Batch 规模并启用 EPLB 负载均衡。")
 	}
 
+	if req.TargetQPS > 0 && b.TotalThroughputTPS > 0 && b.OutputLenAvg > 0 {
+		estQPS := b.TotalThroughputTPS / float64(b.OutputLenAvg)
+		if reqTotalCards > 0 && b.TotalNPUs > 0 && reqTotalCards != b.TotalNPUs {
+			estQPS = estQPS * (float64(reqTotalCards) / float64(b.TotalNPUs))
+		}
+		if estQPS < req.TargetQPS {
+			sev := "warning"
+			if estQPS < req.TargetQPS*0.75 {
+				sev = "critical"
+			}
+			gaps = append(gaps, model.GapItem{
+				Dimension:   "sla",
+				Severity:    sev,
+				Requested:   fmt.Sprintf("QPS ≥ %.1f req/s", req.TargetQPS),
+				BaselineVal: fmt.Sprintf("预估 %.1f req/s", estQPS),
+				Impact:      "当前规模下基线预估吞吐 QPS 低于目标要求，可能无法满足业务峰值流量。",
+				Action:      "建议通过仿真寻优进行容量规划（估算所需最小集群卡数）或横向扩容实例数。",
+			})
+		}
+	}
+
+	if req.MultimodalEnabled && !b.MultimodalEnabled {
+		gaps = append(gaps, model.GapItem{
+			Dimension:   "workload",
+			Severity:    "warning",
+			Requested:   "多模态（含视觉塔）",
+			BaselineVal: "纯文本验证",
+			Impact:      "多模态会引入额外视觉塔显存与图像编码时延，纯文本基线未覆盖该开销。",
+			Action:      "请确认镜像支持多模态并在部署后补测图文请求 TTFT/TPOT。",
+		})
+	}
+
 	if req.EngineName != "" && !strings.EqualFold(req.EngineName, b.EngineName) {
 		gaps = append(gaps, model.GapItem{
 			Dimension:   "engine",
@@ -890,6 +1238,15 @@ func analyzeGapsAndHints(req model.RecommendRequest, b model.ScenarioBaseline, t
 			BaselineVal: b.EngineName,
 			Impact:      "用户偏好引擎与历史基线引擎不同，CLI 参数名与配置文件格式需对应转换。",
 			Action:      fmt.Sprintf("当前配方基于已验证的 %s (%s) 生成，如需切换至 %s 请参照对应引擎映射表二次验证。", b.EngineName, b.EngineVersion, req.EngineName),
+		})
+	} else if strings.TrimSpace(req.EngineVersion) != "" && !strings.EqualFold(strings.TrimSpace(req.EngineVersion), strings.TrimSpace(b.EngineVersion)) {
+		gaps = append(gaps, model.GapItem{
+			Dimension:   "engine",
+			Severity:    "info",
+			Requested:   fmt.Sprintf("%s %s", req.EngineName, req.EngineVersion),
+			BaselineVal: fmt.Sprintf("%s %s", b.EngineName, b.EngineVersion),
+			Impact:      "推理框架版本不一致，部分算子或 CLI 参数行为可能存在差异。",
+			Action:      "请在部署前核验目标镜像版本的参数兼容性并执行烟测验证。",
 		})
 	}
 

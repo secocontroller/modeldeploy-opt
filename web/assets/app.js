@@ -41,7 +41,7 @@ const app = createApp({
         total_npus: 16,
         input_len: 16384,
         output_len: 1024,
-        concurrency: 64,
+        concurrency: 0,
         prefix_cache_hit_ratio: 0,
         target_qps: 0,
         sim_mode: '',
@@ -540,7 +540,8 @@ const app = createApp({
       return [];
     },
     selectedRecCard() {
-      return (this.hardwareList || []).find(h => h.chip_model === this.recForm.chip_model || h.id === this.recForm.card_id) || null;
+      return (this.hardwareList || []).find(h => h.id === this.recForm.card_id) ||
+        (this.hardwareList || []).find(h => h.chip_model === this.recForm.chip_model) || null;
     },
     newBlHardwareSummary() {
       const card = (this.hardwareList || []).find(h => h.id === this.newBlForm.card_id);
@@ -723,6 +724,14 @@ const app = createApp({
       this.models = models;
       this.baselines = baselines;
       this.allBaselines = baselines;
+      if (this.hardwareList && this.hardwareList.length) {
+        const exists = this.hardwareList.some(h => h.id === this.recForm.card_id);
+        if (!exists) {
+          const match = this.hardwareList.find(h => h.chip_model === this.recForm.chip_model) || this.hardwareList[0];
+          this.recForm.card_id = match.id;
+          this.recForm.chip_model = match.chip_model;
+        }
+      }
     },
 
     openHardwareCreate() {
@@ -745,9 +754,11 @@ const app = createApp({
     },
 
     onRecCardChange() {
-      const card = (this.hardwareList || []).find(h => h.chip_model === this.recForm.chip_model);
+      const card = (this.hardwareList || []).find(h => h.id === this.recForm.card_id) ||
+        (this.hardwareList || []).find(h => h.chip_model === this.recForm.chip_model);
       if (card) {
         this.recForm.card_id = card.id;
+        this.recForm.chip_model = card.chip_model;
         this.recForm.interconnect_type = this.cardInterconnectLabel(card);
         const ff = String(card.form_factor || '');
         if (ff.includes('PCIe')) {
