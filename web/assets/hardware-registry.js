@@ -107,6 +107,7 @@ window.HardwareRegistryComponent = {
       },
 
       inspectCard: null,
+      linkedBaselinesExpanded: false,
       showFormModal: false,
       saving: false,
       formErrors: {},
@@ -535,6 +536,14 @@ window.HardwareRegistryComponent = {
     resetFilters() {
       this.filter = { keyword: '', chipModel: '', formFactor: '', operatorProfile: '' };
     },
+    openCardDetail(card) {
+      this.inspectCard = card;
+      this.linkedBaselinesExpanded = false;
+    },
+    closeCardDetail() {
+      this.inspectCard = null;
+      this.linkedBaselinesExpanded = false;
+    },
     deployFormBadge(b) {
       const form = (b.deploy_hardware_config && b.deploy_hardware_config.deploy_form) || 'node';
       if (form === 'card') return '单卡交付';
@@ -544,6 +553,8 @@ window.HardwareRegistryComponent = {
   },
   template: `
 <div class="mr-root">
+  <!-- ==================== LIST VIEW ==================== -->
+  <div v-if="!inspectCard">
   <!-- KPI Summary -->
   <div class="summary-grid" style="grid-template-columns: repeat(3, minmax(0, 1fr));">
     <div class="kpi-card">
@@ -602,7 +613,7 @@ window.HardwareRegistryComponent = {
           </tr>
           <tr v-for="c in filteredCards" :key="c.id">
             <td>
-              <a href="javascript:void(0)" class="mr-link" @click="inspectCard = c">{{ displayName(c) }}</a>
+              <a href="javascript:void(0)" class="mr-link" @click="openCardDetail(c)">{{ displayName(c) }}</a>
             </td>
             <td>
               <div class="mono" style="font-weight:600; font-size:12.5px;">{{ c.chip_model }}</div>
@@ -637,7 +648,7 @@ window.HardwareRegistryComponent = {
             <td class="mono muted" style="font-size:12px; white-space:nowrap;">{{ formatDate(c.updated_at) }}</td>
             <td>
               <div style="display:flex; gap:4px; flex-wrap:wrap;">
-                <button class="btn btn-xs btn-primary" @click="inspectCard = c">详情</button>
+                <button class="btn btn-xs btn-primary" @click="openCardDetail(c)">查看</button>
                 <button class="btn btn-xs btn-outline" @click="openEditModal(c)">编辑</button>
                 <button
                   class="btn btn-xs btn-danger"
@@ -652,118 +663,121 @@ window.HardwareRegistryComponent = {
       </table>
     </div>
   </div>
+  </div>
 
-  <!-- Device Detail Drawer (4 Grouped Cards) -->
-  <div v-if="inspectCard" class="drawer-backdrop" @click.self="inspectCard = null">
-    <div class="drawer" style="width:720px;">
-      <div class="drawer-header">
-        <div>
-          <span class="badge badge-blue">{{ inspectCard.arch_generation }}</span>
-          <span class="badge badge-gray" style="margin-left:6px;">{{ inspectCard.form_factor }}</span>
-          <span class="badge" :class="inspectCard.has_operator_profile ? 'badge-green' : 'badge-gray'" style="margin-left:6px;">
-            {{ inspectCard.has_operator_profile ? '支持仿真' : '暂不支持仿真' }}
-          </span>
-          <h3 style="margin:6px 0 0;">{{ displayName(inspectCard) }}</h3>
-          <div class="muted mono" style="font-size:12px;">
-            {{ inspectCard.chip_model }} · {{ inspectCard.hbm_capacity_gb }} GB HBM
-          </div>
+  <!-- ==================== FULL-PAGE DEVICE DETAIL (Aligned with Model Registry Style) ==================== -->
+  <div v-if="inspectCard">
+    <div class="mr-subheader">
+      <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+        <div class="mr-breadcrumb">
+          <a href="javascript:void(0)" class="mr-bc-link" @click="closeCardDetail">设备档案库</a>
+          <span class="mr-bc-sep">/</span>
+          <a href="javascript:void(0)" class="mr-bc-link" @click="closeCardDetail">设备列表</a>
+          <span class="mr-bc-sep">/</span>
+          <span class="mr-bc-current">{{ displayName(inspectCard) }}</span>
         </div>
-        <div style="display:flex; gap:6px;">
-          <button class="btn btn-sm btn-outline" @click="openEditModal(inspectCard)">编辑</button>
-          <button class="btn btn-sm btn-outline" @click="inspectCard = null">关闭</button>
+      </div>
+      <button class="btn btn-sm btn-outline" @click="closeCardDetail">← 返回设备列表</button>
+    </div>
+
+    <div class="card">
+      <div class="card-header" style="align-items:flex-start;">
+        <div>
+          <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+            <h2 style="margin:0; font-size:20px;">{{ displayName(inspectCard) }}</h2>
+            <span class="badge badge-blue">{{ inspectCard.arch_generation }}</span>
+            <span class="badge badge-gray">{{ inspectCard.form_factor }}</span>
+            <span class="badge" :class="inspectCard.has_operator_profile ? 'badge-green' : 'badge-gray'">
+              {{ inspectCard.has_operator_profile ? '支持仿真' : '暂不支持' }}
+            </span>
+          </div>
+          <div class="muted" style="margin-top:4px;">{{ inspectCard.description || '暂无设备说明' }}</div>
+        </div>
+        <div style="display:flex; gap:8px;">
+          <button class="btn btn-sm btn-outline" @click="openEditModal(inspectCard)">编辑设备</button>
+          <button
+            class="btn btn-sm btn-danger"
+            :disabled="isDeleteLocked(inspectCard)"
+            :title="isDeleteLocked(inspectCard) ? '该设备正被场景基线引用，禁止删除' : '删除该设备档案'"
+            @click="askDeleteCard(inspectCard)"
+          >删除设备</button>
         </div>
       </div>
 
-      <div class="drawer-body">
-        <!-- Group 1: 基本信息 -->
-        <div class="card" style="box-shadow:none; margin-bottom:12px;">
-          <h4 style="margin:0 0 10px;">1. 基本信息</h4>
-          <div class="grid-2" style="font-size:12.5px;">
-            <div><span class="muted">型号名称</span><br/><b>{{ inspectCard.card_name }}</b></div>
-            <div><span class="muted">芯片型号</span><br/><b class="mono">{{ inspectCard.chip_model }}</b></div>
-            <div><span class="muted">架构代际</span><br/><b>{{ inspectCard.arch_generation }}</b></div>
-            <div><span class="muted">硬件形态</span><br/><b>{{ inspectCard.form_factor }}</b></div>
-          </div>
-        </div>
+      <div class="detail-meta-strip">
+        <div><span class="muted">芯片型号</span><b class="mono">{{ inspectCard.chip_model }}</b></div>
+        <div><span class="muted">架构代际</span><b>{{ inspectCard.arch_generation }}</b></div>
+        <div><span class="muted">硬件形态</span><b>{{ inspectCard.form_factor }}</b></div>
+        <div><span class="muted">HBM 容量 / 带宽</span><b class="mono">{{ inspectCard.hbm_capacity_gb }} GB / {{ inspectCard.hbm_bandwidth_gbs ? inspectCard.hbm_bandwidth_gbs + ' GB/s' : '—' }}</b></div>
+        <div><span class="muted">Cube / Vector</span><b class="mono">{{ inspectCard.cube_core_count || inspectCard.ai_core_count || '—' }} / {{ inspectCard.vector_core_count || '—' }}</b></div>
+        <div><span class="muted">卡间互联</span><b class="mono">{{ formatInterconnect(inspectCard) }}</b></div>
+        <div><span class="muted">关联基线数</span><b class="mono">{{ inspectLinkedBaselines.length }}</b></div>
+      </div>
 
-        <!-- Group 2: 计算与显存 -->
-        <div class="card" style="box-shadow:none; margin-bottom:12px;">
-          <h4 style="margin:0 0 10px;">2. 计算与显存</h4>
-          <div class="grid-3" style="font-size:12.5px; gap:10px;">
-            <div><span class="muted">HBM 容量</span><br/><b class="mono" style="color:var(--primary);">{{ inspectCard.hbm_capacity_gb }} GB</b></div>
-            <div><span class="muted">HBM 带宽</span><br/><b class="mono">{{ inspectCard.hbm_bandwidth_gbs ? inspectCard.hbm_bandwidth_gbs + ' GB/s' : '—' }}</b></div>
-            <div><span class="muted">Cube Core 数量</span><br/><b class="mono">{{ (inspectCard.cube_core_count || inspectCard.ai_core_count) ? (inspectCard.cube_core_count || inspectCard.ai_core_count) + ' 核' : '—' }}</b></div>
-            <div><span class="muted">Vector Core 数量</span><br/><b class="mono">{{ inspectCard.vector_core_count ? inspectCard.vector_core_count + ' 核' : '—' }}</b></div>
-            <div><span class="muted">MXFP4 算力</span><br/><b class="mono">{{ formatPeak(inspectCard.mxfp4_tflops, 'TFLOPS') }}</b></div>
-            <div><span class="muted">FP8/MXFP8 算力</span><br/><b class="mono">{{ formatPeak(inspectCard.fp8_tflops, 'TFLOPS') }}</b></div>
-            <div><span class="muted">BF16/FP16 算力</span><br/><b class="mono">{{ formatPeak(inspectCard.fp16_bf16_tflops, 'TFLOPS') }}</b></div>
-            <div><span class="muted">FP32 算力</span><br/><b class="mono">{{ formatPeak(inspectCard.fp32_tflops, 'TFLOPS') }}</b></div>
-            <div><span class="muted">INT8 算力</span><br/><b class="mono">{{ formatPeak(inspectCard.int8_tops, 'TOPS') }}</b></div>
-          </div>
-        </div>
+      <div class="table-wrap" style="margin-top:14px;">
+        <table class="kv-table">
+          <tbody>
+            <tr><th>型号名称</th><td><b>{{ inspectCard.card_name }}</b></td><th>芯片型号</th><td class="mono">{{ inspectCard.chip_model }}</td></tr>
+            <tr><th>架构代际</th><td>{{ inspectCard.arch_generation }}</td><th>硬件形态</th><td>{{ inspectCard.form_factor }}</td></tr>
+            <tr><th>HBM 容量</th><td class="mono"><b style="color:var(--primary);">{{ inspectCard.hbm_capacity_gb }} GB</b></td><th>HBM 带宽</th><td class="mono">{{ inspectCard.hbm_bandwidth_gbs ? inspectCard.hbm_bandwidth_gbs + ' GB/s' : '—' }}</td></tr>
+            <tr><th>Cube Core 数量</th><td class="mono">{{ (inspectCard.cube_core_count || inspectCard.ai_core_count) ? (inspectCard.cube_core_count || inspectCard.ai_core_count) + ' 核' : '—' }}</td><th>Vector Core 数量</th><td class="mono">{{ inspectCard.vector_core_count ? inspectCard.vector_core_count + ' 核' : '—' }}</td></tr>
+            <tr><th>MXFP4 算力</th><td class="mono">{{ formatPeak(inspectCard.mxfp4_tflops, 'TFLOPS') }}</td><th>FP8/MXFP8 算力</th><td class="mono">{{ formatPeak(inspectCard.fp8_tflops, 'TFLOPS') }}</td></tr>
+            <tr><th>BF16/FP16 算力</th><td class="mono">{{ formatPeak(inspectCard.fp16_bf16_tflops, 'TFLOPS') }}</td><th>FP32 算力</th><td class="mono">{{ formatPeak(inspectCard.fp32_tflops, 'TFLOPS') }}</td></tr>
+            <tr><th>INT8 算力</th><td class="mono">{{ formatPeak(inspectCard.int8_tops, 'TOPS') }}</td><th>卡间互联协议与带宽</th><td class="mono">{{ formatInterconnect(inspectCard) }}</td></tr>
+            <tr><th>主机接口</th><td class="mono">{{ inspectCard.host_interface || '—' }}</td><th>仿真平台硬件名称</th><td class="mono">{{ (inspectCard.has_operator_profile && inspectCard.sim_hardware_name) ? inspectCard.sim_hardware_name : '—' }}</td></tr>
+            <tr>
+              <th>仿真支持状态</th>
+              <td>
+                <span class="badge" :class="inspectCard.has_operator_profile ? 'badge-green' : 'badge-gray'">
+                  {{ inspectCard.has_operator_profile ? '支持仿真' : '暂不支持' }}
+                </span>
+              </td>
+              <th>更新时间</th>
+              <td class="mono">{{ formatDate(inspectCard.updated_at) }}</td>
+            </tr>
+            <tr><th>描述说明</th><td colspan="3">{{ inspectCard.description || '—' }}</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
 
-        <!-- Group 3: 互联与接口 -->
-        <div class="card" style="box-shadow:none; margin-bottom:12px;">
-          <h4 style="margin:0 0 10px;">3. 互联与接口</h4>
-          <div class="grid-2" style="font-size:12.5px;">
-            <div><span class="muted">卡间互联协议与带宽</span><br/><b class="mono">{{ formatInterconnect(inspectCard) }}</b></div>
-            <div><span class="muted">主机接口</span><br/><b class="mono">{{ inspectCard.host_interface || '—' }}</b></div>
-          </div>
+    <!-- Collapsible Linked Baselines Card -->
+    <div class="card" style="margin-top:14px;">
+      <div class="card-header" style="margin-bottom:0; cursor:pointer;" @click="linkedBaselinesExpanded = !linkedBaselinesExpanded">
+        <h4 style="margin:0; font-size:14px;">已关联的场景基线 ({{ inspectLinkedBaselines.length }})</h4>
+        <button type="button" class="btn btn-xs btn-outline" @click.stop="linkedBaselinesExpanded = !linkedBaselinesExpanded">
+          {{ linkedBaselinesExpanded ? '收起 ▾' : '展开 ▸' }}
+        </button>
+      </div>
+      <div v-if="linkedBaselinesExpanded" style="margin-top:12px;">
+        <div v-if="inspectLinkedBaselines.length === 0" class="muted" style="font-size:12.5px;">
+          当前尚无绑定设备「{{ inspectCard.card_name }}」的场景基线。
         </div>
-
-        <!-- Group 4: 仿真适配 -->
-        <div class="card" style="box-shadow:none; margin-bottom:14px;">
-          <h4 style="margin:0 0 10px;">4. 仿真适配</h4>
-          <div class="grid-2" style="font-size:12.5px;">
-            <div>
-              <span class="muted">仿真支持状态</span><br/>
-              <span class="badge" :class="inspectCard.has_operator_profile ? 'badge-green' : 'badge-gray'" style="margin-top:4px;">
-                {{ inspectCard.has_operator_profile ? '支持仿真' : '暂不支持' }}
-              </span>
-            </div>
-            <div>
-              <span class="muted">仿真平台硬件名称</span><br/>
-              <b class="mono">{{ (inspectCard.has_operator_profile && inspectCard.sim_hardware_name) ? inspectCard.sim_hardware_name : '—' }}</b>
-            </div>
-          </div>
-          <div class="alert alert-info" style="margin-top:10px; margin-bottom:0;">
-            <b>描述说明：</b><br/>
-            {{ inspectCard.description || '暂无描述' }}
-          </div>
-        </div>
-
-        <!-- Linked Baselines -->
-        <div>
-          <h4 style="margin:0 0 8px;">已关联的场景基线 ({{ inspectLinkedBaselines.length }})</h4>
-          <div v-if="inspectLinkedBaselines.length === 0" class="muted" style="font-size:12.5px;">
-            当前尚无绑定设备「{{ inspectCard.card_name }}」的场景基线。
-          </div>
-          <div v-else class="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>基线编号 / 标题</th>
-                  <th>模型</th>
-                  <th>交付形态 / 规模</th>
-                  <th>实测 SLA (P90)</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr v-for="b in inspectLinkedBaselines" :key="b.id">
-                  <td>
-                    <div class="mono" style="font-size:11.5px; color:var(--primary);">{{ b.code }}</div>
-                    <div style="font-size:12px; font-weight:600;">{{ b.title }}</div>
-                  </td>
-                  <td style="font-size:12px;">{{ b.model_name }}<div class="muted">{{ b.quantization }}</div></td>
-                  <td style="font-size:12px;">
-                    <span class="badge badge-gray">{{ deployFormBadge(b) }}</span>
-                    <div class="muted">{{ b.node_count }}N/{{ b.total_npus }}C · {{ b.deploy_mode }}</div>
-                  </td>
-                  <td class="mono" style="font-size:11.5px;">TTFT {{ b.ttft_p90_ms }}ms<br/>TPOT {{ b.tpot_p90_ms }}ms</td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
+        <div v-else class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>基线编号 / 标题</th>
+                <th>模型</th>
+                <th>交付形态 / 规模</th>
+                <th>实测 SLA (P90)</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="b in inspectLinkedBaselines" :key="b.id">
+                <td>
+                  <div class="mono" style="font-size:11.5px; color:var(--primary);">{{ b.code }}</div>
+                  <div style="font-size:12px; font-weight:600;">{{ b.title }}</div>
+                </td>
+                <td style="font-size:12px;">{{ b.model_name }}<div class="muted">{{ b.quantization }}</div></td>
+                <td style="font-size:12px;">
+                  <span class="badge badge-gray">{{ deployFormBadge(b) }}</span>
+                  <div class="muted">{{ b.node_count }}N/{{ b.total_npus }}C · {{ b.deploy_mode }}</div>
+                </td>
+                <td class="mono" style="font-size:11.5px;">TTFT {{ b.ttft_p90_ms }}ms<br/>TPOT {{ b.tpot_p90_ms }}ms</td>
+              </tr>
+            </tbody>
+          </table>
         </div>
       </div>
     </div>

@@ -18,6 +18,7 @@ window.ModelRegistryComponent = {
       db,
       page: this.initialPage || 'list', // 'list' | 'families' | 'create' | 'detail'
       detailTab: 'basic', // 'basic' | 'artifacts'
+      linkedBaselinesExpanded: false,
       editTab: 'basic', // 'basic' | 'artifacts'
       selectedModelId: null,
 
@@ -207,6 +208,13 @@ window.ModelRegistryComponent = {
     },
     currentModel() {
       return (this.db.models || []).find(m => m.id === this.selectedModelId) || null;
+    },
+    currentModelBaselines() {
+      if (!this.currentModel) return [];
+      const target = String(this.currentModel.name || '').trim().toLowerCase();
+      return (this.baselines || []).filter(
+        b => b && String(b.model_name || '').trim().toLowerCase() === target
+      );
     },
     currentModelArtifacts() {
       if (!this.currentModel) return [];
@@ -727,6 +735,7 @@ window.ModelRegistryComponent = {
     openModelDetail(modelId) {
       this.selectedModelId = modelId;
       this.detailTab = 'basic';
+      this.linkedBaselinesExpanded = false;
       this.artifactFilter = { versionTag: '', origin: '', dtype: '' };
       this.page = 'detail';
     },
@@ -1454,6 +1463,66 @@ window.ModelRegistryComponent = {
               </tr>
               <tr v-if="filteredCurrentArtifacts.length === 0">
                 <td colspan="7" style="text-align:center; padding:24px;" class="muted">暂无匹配的权重制品。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <!-- Collapsible Linked Baselines Card (collapsed by default) -->
+    <div class="card" style="margin-top:14px;">
+      <div class="card-header" style="margin-bottom:0; cursor:pointer;" @click="linkedBaselinesExpanded = !linkedBaselinesExpanded">
+        <h4 style="margin:0; font-size:14px;">已关联的场景基线 ({{ currentModelBaselines.length }})</h4>
+        <button type="button" class="btn btn-xs btn-outline" @click.stop="linkedBaselinesExpanded = !linkedBaselinesExpanded">
+          {{ linkedBaselinesExpanded ? '收起 ▾' : '展开 ▸' }}
+        </button>
+      </div>
+      <div v-if="linkedBaselinesExpanded" style="margin-top:12px;">
+        <div v-if="currentModelBaselines.length === 0" class="muted" style="font-size:12.5px;">
+          当前尚无关联模型「{{ currentModel.name }}」的场景基线。
+        </div>
+        <div v-else class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>基线编号 / 标题</th>
+                <th>设备与规模</th>
+                <th>部署模式 / 精度</th>
+                <th>实测 SLA (P90)</th>
+                <th>成熟度 / 状态</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="b in currentModelBaselines" :key="b.id">
+                <td>
+                  <div class="mono" style="font-size:11.5px; color:var(--primary);">{{ b.code }}</div>
+                  <div style="font-size:12px; font-weight:600;">{{ b.title }}</div>
+                </td>
+                <td style="font-size:12px;">
+                  <div><b>{{ b.card_name || b.chip_model }}</b></div>
+                  <div class="muted">{{ b.node_count }}节点 × {{ b.npus_per_node }}卡 = {{ b.total_npus }}卡</div>
+                </td>
+                <td style="font-size:12px;">
+                  <div>{{ b.deploy_mode }}</div>
+                  <div class="muted mono">{{ b.quantization || '—' }}</div>
+                </td>
+                <td class="mono" style="font-size:11.5px;">
+                  <template v-if="b.ttft_p90_ms > 0 || b.tpot_p90_ms > 0">
+                    TTFT {{ b.ttft_p90_ms || '—' }}ms<br/>TPOT {{ b.tpot_p90_ms || '—' }}ms
+                  </template>
+                  <span v-else class="muted">—</span>
+                </td>
+                <td style="font-size:12px;">
+                  <span class="badge" :class="b.maturity === 'Verified-Prod' ? 'badge-green' : (b.maturity === 'Verified-Lab' ? 'badge-blue' : 'badge-amber')">
+                    {{ b.maturity === 'Verified-Prod' ? '商用验证' : (b.maturity === 'Verified-Lab' ? 'POC验证' : (b.maturity === 'Draft' ? '调优中' : b.maturity)) }}
+                  </span>
+                  <div style="margin-top:3px;">
+                    <span class="badge" :class="b.publish_status === 'published' ? 'badge-green' : 'badge-gray'">
+                      {{ b.publish_status === 'published' ? '已发布' : '未发布' }}
+                    </span>
+                  </div>
+                </td>
               </tr>
             </tbody>
           </table>
