@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"regexp"
@@ -565,6 +566,98 @@ func BuildRecipeV2(recipe *model.DeploymentRecipe, baseline *model.ScenarioBasel
 				TimeoutSec:  600,
 				IntervalSec: 5,
 			},
+		}
+	}
+
+	// Apply structured role_specs from baseline.ProfileJSON if present (Phase 2 declarative entry)
+	if baseline != nil && len(baseline.ProfileJSON) > 0 {
+		var profSpecs struct {
+			Practice struct {
+				RoleSpecs map[string]struct {
+					StartMode            string  `json:"start_mode"`
+					ShmSize              string  `json:"shm_size"`
+					NetMode              string  `json:"net_mode"`
+					MountsText           string  `json:"mounts_text"`
+					MaxModelLen          int     `json:"max_model_len"`
+					MaxNumSeqs           int     `json:"max_num_seqs"`
+					GPUMemoryUtilization float64 `json:"gpu_memory_utilization"`
+					EnablePrefixCache    bool    `json:"enable_prefix_cache"`
+					EnableChunkedPrefill bool    `json:"enable_chunked_prefill"`
+					EnableSpecDecode     bool    `json:"enable_spec_decode"`
+					SpecTokens           int     `json:"spec_tokens"`
+					EnableEPLB           bool    `json:"enable_eplb"`
+					EngineArgsText       string  `json:"engine_args_text"`
+					RoleEnvText          string  `json:"role_env_text"`
+				} `json:"role_specs"`
+			} `json:"practice"`
+		}
+		if json.Unmarshal(baseline.ProfileJSON, &profSpecs) == nil {
+			for roleKey, rs := range profSpecs.Practice.RoleSpecs {
+				r, ok := roles[roleKey]
+				if !ok {
+					continue
+				}
+				if strings.TrimSpace(rs.ShmSize) != "" {
+					r.Container.ShmSize = sanitizeRecipeV2Vars(strings.TrimSpace(rs.ShmSize))
+				}
+				if strings.TrimSpace(rs.NetMode) != "" {
+					r.Container.NetMode = strings.TrimSpace(rs.NetMode)
+				}
+				if strings.TrimSpace(rs.MountsText) != "" {
+					var mounts []string
+					for _, ln := range strings.Split(rs.MountsText, "\n") {
+						if t := strings.TrimSpace(ln); t != "" {
+							mounts = append(mounts, sanitizeRecipeV2Vars(t))
+						}
+					}
+					if len(mounts) > 0 {
+						r.Container.Mounts = mounts
+					}
+				}
+				if rs.StartMode == "structured" {
+					r.Engine.ScriptOverride = ""
+					if r.Scheduler == nil && (rs.MaxModelLen > 0 || rs.MaxNumSeqs > 0 || rs.GPUMemoryUtilization > 0) {
+						r.Scheduler = &model.RecipeV2Scheduler{}
+					}
+					if r.Scheduler != nil {
+						if rs.MaxModelLen > 0 {
+							r.Scheduler.MaxModelLen = rs.MaxModelLen
+						}
+						if rs.MaxNumSeqs > 0 {
+							r.Scheduler.MaxNumSeqs = rs.MaxNumSeqs
+						}
+						if rs.GPUMemoryUtilization > 0 {
+							r.Scheduler.GPUMemoryUtilization = rs.GPUMemoryUtilization
+						}
+					}
+					if r.Features == nil {
+						r.Features = &model.RecipeV2Features{}
+					}
+					r.Features.EnablePrefixCache = rs.EnablePrefixCache
+					r.Features.EnableEPLB = rs.EnableEPLB
+					if rs.EnableChunkedPrefill {
+						r.Features.ChunkedPrefill = &model.RecipeV2ChunkedPrefill{Enabled: true}
+					}
+					if rs.EnableSpecDecode {
+						r.Features.SpeculativeDecode = &model.RecipeV2SpecDecode{Enabled: true, NumTokens: rs.SpecTokens}
+					}
+					var args []string
+					for _, ln := range strings.Split(rs.EngineArgsText, "\n") {
+						t := strings.TrimSpace(ln)
+						if t == "" {
+							continue
+						}
+						args = append(args, strings.Fields(t)...)
+					}
+					if len(args) > 0 {
+						r.Engine.Args = args
+					}
+					if strings.TrimSpace(rs.RoleEnvText) != "" {
+						r.Env = parseEnvMapFromDeployConfig(rs.RoleEnvText)
+					}
+				}
+				roles[roleKey] = r
+			}
 		}
 	}
 

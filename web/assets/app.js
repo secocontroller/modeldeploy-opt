@@ -207,6 +207,56 @@ const app = createApp({
           memcache_docker_args: 'docker run -itd --net=host --shm-size={{SHM_SIZE}} -v /usr/local/Ascend/driver:/usr/local/Ascend/driver {{IMAGE_URI}} bash',
           colocated_docker_args: 'docker run -itd --net=host --shm-size={{SHM_SIZE}} -v /usr/local/Ascend/driver:/usr/local/Ascend/driver -v {{WEIGHT_DIR}}:/models {{IMAGE_URI}} bash',
           deploy_config: '', prefill_node_config: '', decode_node_config: '', proxy_node_config: '', colocated_node_config: '', memcache_node_config: '',
+          role_specs: {
+            prefill: {
+              start_mode: 'structured',
+              shm_size: '${SHM_SIZE}',
+              net_mode: 'host',
+              mounts_text: '/usr/local/Ascend/driver:/usr/local/Ascend/driver\n${WEIGHT_DIR}:/models',
+              max_model_len: 32768,
+              max_num_seqs: 64,
+              gpu_memory_utilization: 0.90,
+              enable_prefix_cache: true,
+              enable_chunked_prefill: true,
+              enable_spec_decode: false,
+              spec_tokens: 5,
+              enable_eplb: false,
+              engine_args_text: '--trust-remote-code',
+              role_env_text: ''
+            },
+            decode: {
+              start_mode: 'structured',
+              shm_size: '${SHM_SIZE}',
+              net_mode: 'host',
+              mounts_text: '/usr/local/Ascend/driver:/usr/local/Ascend/driver\n${WEIGHT_DIR}:/models',
+              max_model_len: 32768,
+              max_num_seqs: 64,
+              gpu_memory_utilization: 0.92,
+              enable_prefix_cache: false,
+              enable_chunked_prefill: false,
+              enable_spec_decode: true,
+              spec_tokens: 5,
+              enable_eplb: false,
+              engine_args_text: '--trust-remote-code',
+              role_env_text: ''
+            },
+            colocated: {
+              start_mode: 'structured',
+              shm_size: '${SHM_SIZE}',
+              net_mode: 'host',
+              mounts_text: '/usr/local/Ascend/driver:/usr/local/Ascend/driver\n${WEIGHT_DIR}:/models',
+              max_model_len: 32768,
+              max_num_seqs: 64,
+              gpu_memory_utilization: 0.90,
+              enable_prefix_cache: true,
+              enable_chunked_prefill: false,
+              enable_spec_decode: false,
+              spec_tokens: 5,
+              enable_eplb: false,
+              engine_args_text: '--trust-remote-code',
+              role_env_text: ''
+            }
+          },
           preflight_script: '',
           risk_notes: '',
           host_requirements: {
@@ -299,9 +349,13 @@ const app = createApp({
         const proxyFilled = p.proxy_mode === 'custom'
           ? (hasText(p.proxy_orchestration_api) || hasText(p.proxy_interface_doc_url) || (Array.isArray(p.proxy_interface_docs) && p.proxy_interface_docs.length > 0))
           : (hasText(p.proxy_image) || hasText(p.proxy_node_config));
+        const roleFilled = (r) => {
+          const rs = (p.role_specs && p.role_specs[r]) || {};
+          return hasText(p[r + '_image']) || hasText(p[r + '_weight_uri']) || hasText(p[r + '_node_config']) || (rs.start_mode === 'structured' && hasText(rs.engine_args_text));
+        };
         const tabs = [
-          { key: 'prefill', label: 'Prefill (P)', sub: '镜像 / 权重 / 启动', filled: hasText(p.prefill_image) || hasText(p.prefill_weight_uri) || hasText(p.prefill_node_config) },
-          { key: 'decode', label: 'Decode (D)', sub: '镜像 / 权重 / 启动', filled: hasText(p.decode_image) || hasText(p.decode_weight_uri) || hasText(p.decode_node_config) },
+          { key: 'prefill', label: 'Prefill (P)', sub: '镜像 / 权重 / 启动', filled: roleFilled('prefill') },
+          { key: 'decode', label: 'Decode (D)', sub: '镜像 / 权重 / 启动', filled: roleFilled('decode') },
           { key: 'proxy', label: 'Proxy', sub: p.proxy_mode === 'custom' ? '客户自定义接口' : '镜像 / 路由配置', filled: proxyFilled }
         ];
         if (this.isNewBlMemcache) {
@@ -311,8 +365,9 @@ const app = createApp({
         tabs.push({ key: 'verify_docs', label: '验收测试与手册', sub: '测试附件 / 手册 / 脚本', filled: hasText(p.manual_doc_url) || (Array.isArray(p.verify_attachments) && p.verify_attachments.length > 0) || (Array.isArray(p.manual_attachments) && p.manual_attachments.length > 0) });
         return tabs;
       }
+      const rsCol = (p.role_specs && p.role_specs.colocated) || {};
       const colocatedTabs = [
-        { key: 'colocated', label: '推理服务节点', sub: '镜像 / 权重 / 启动', filled: hasText(p.colocated_image) || hasText(p.colocated_weight_uri) || hasText(p.colocated_node_config) }
+        { key: 'colocated', label: '推理服务节点', sub: '镜像 / 权重 / 启动', filled: hasText(p.colocated_image) || hasText(p.colocated_weight_uri) || hasText(p.colocated_node_config) || (rsCol.start_mode === 'structured' && hasText(rsCol.engine_args_text)) }
       ];
       if (this.isNewBlMemcache) {
         colocatedTabs.push({ key: 'kv_pool', label: 'KV池化 (Memcache)', sub: '池化镜像 / 启动', filled: hasText(p.memcache_image) || hasText(p.memcache_node_config) });
@@ -1995,7 +2050,12 @@ const app = createApp({
           manual_attachments: Array.isArray(profile.practice && profile.practice.manual_attachments) ? [...profile.practice.manual_attachments] : [],
           manual_doc_url: (profile.practice && profile.practice.manual_doc_url) || '',
           proxy_interface_docs: Array.isArray(profile.practice && profile.practice.proxy_interface_docs) ? [...profile.practice.proxy_interface_docs] : [],
-          proxy_interface_doc_url: (profile.practice && profile.practice.proxy_interface_doc_url) || ''
+          proxy_interface_doc_url: (profile.practice && profile.practice.proxy_interface_doc_url) || '',
+          role_specs: {
+            prefill: this.hydrateRoleSpec('prefill', profile.practice, pc),
+            decode: this.hydrateRoleSpec('decode', profile.practice, pc),
+            colocated: this.hydrateRoleSpec('colocated', profile.practice, pc)
+          }
         }
       };
       ['prefill_docker_args', 'decode_docker_args', 'proxy_docker_args', 'memcache_docker_args', 'colocated_docker_args'].forEach(k => {
@@ -2212,6 +2272,204 @@ const app = createApp({
       this.openForkModal(parent, v);
     },
 
+    defaultRoleSpec(role) {
+      return {
+        start_mode: 'structured',
+        shm_size: '${SHM_SIZE}',
+        net_mode: 'host',
+        mounts_text: '/usr/local/Ascend/driver:/usr/local/Ascend/driver\n${WEIGHT_DIR}:/models',
+        max_model_len: 32768,
+        max_num_seqs: 64,
+        gpu_memory_utilization: role === 'decode' ? 0.92 : 0.90,
+        enable_prefix_cache: role !== 'decode',
+        enable_chunked_prefill: role === 'prefill',
+        enable_spec_decode: role === 'decode',
+        spec_tokens: 5,
+        enable_eplb: false,
+        engine_args_text: '--trust-remote-code',
+        role_env_text: ''
+      };
+    },
+    hydrateRoleSpec(role, practice, pc) {
+      const def = this.defaultRoleSpec(role);
+      const saved = (practice && practice.role_specs && practice.role_specs[role]) || null;
+      const rc = (pc && pc[role]) || {};
+      if (saved) {
+        return { ...def, ...saved };
+      }
+      const hasLegacyScript = !!(practice && String(practice[role + '_node_config'] || '').trim());
+      return {
+        ...def,
+        start_mode: hasLegacyScript ? 'script' : 'structured',
+        max_model_len: rc.max_model_len || def.max_model_len,
+        max_num_seqs: rc.max_num_seqs || def.max_num_seqs,
+        gpu_memory_utilization: rc.gpu_memory_utilization || def.gpu_memory_utilization,
+        enable_spec_decode: rc.enable_spec_decode !== undefined ? !!rc.enable_spec_decode : def.enable_spec_decode,
+        spec_tokens: rc.spec_tokens || def.spec_tokens,
+        enable_eplb: !!rc.enable_eplb,
+        enable_prefix_cache: (pc && pc.enable_prefix_cache !== undefined) ? !!pc.enable_prefix_cache : def.enable_prefix_cache
+      };
+    },
+    roleSpec(role) {
+      if (!this.newBlForm.practice.role_specs) {
+        this.newBlForm.practice.role_specs = {
+          prefill: this.defaultRoleSpec('prefill'),
+          decode: this.defaultRoleSpec('decode'),
+          colocated: this.defaultRoleSpec('colocated')
+        };
+      }
+      if (!this.newBlForm.practice.role_specs[role]) {
+        this.newBlForm.practice.role_specs[role] = this.defaultRoleSpec(role);
+      }
+      return this.newBlForm.practice.role_specs[role];
+    },
+    roleParallelBadge(role) {
+      const ts = (this.newBlForm && this.newBlForm.topology_spec) || {};
+      if (role === 'prefill') {
+        return `TP=${ts.p_tp || 1} · DP=${ts.p_dp || 1} · PP=${ts.p_pp || 1} · EP=${ts.p_ep || 1}${ts.p_pcp > 1 ? ' · PCP=' + ts.p_pcp : ''}`;
+      }
+      if (role === 'decode') {
+        return `TP=${ts.d_tp || 1} · DP=${ts.d_dp || 1} · PP=${ts.d_pp || 1} · EP=${ts.d_ep || 1}`;
+      }
+      return `TP=${ts.c_tp || 1} · DP=${ts.c_dp || 1} · PP=${ts.c_pp || 1} · EP=${ts.c_ep || 1}`;
+    },
+    buildRoleDockerCmd(role) {
+      const rs = this.roleSpec(role);
+      const net = (rs.net_mode || 'host').trim();
+      const shm = (rs.shm_size || '${SHM_SIZE}').trim();
+      const mounts = String(rs.mounts_text || '').split('\n').map(s => s.trim()).filter(Boolean);
+      const parts = ['docker run -itd', `--net=${net}`];
+      if (shm) parts.push(`--shm-size=${shm}`);
+      mounts.forEach(m => parts.push(`-v ${m}`));
+      parts.push('{{IMAGE_URI}} bash');
+      return parts.join(' ');
+    },
+    renderRoleStartupScriptPreview(role) {
+      const rs = this.roleSpec(role);
+      const ts = (this.newBlForm && this.newBlForm.topology_spec) || {};
+      const eng = String(this.newBlForm.engine_name || 'vLLM').toLowerCase();
+      const quant = String(this.newBlForm.quantization || '').toLowerCase();
+      const tp = role === 'prefill' ? (ts.p_tp || 1) : (role === 'decode' ? (ts.d_tp || 1) : (ts.c_tp || 1));
+      const dp = role === 'prefill' ? (ts.p_dp || 1) : (role === 'decode' ? (ts.d_dp || 1) : (ts.c_dp || 1));
+      const pp = role === 'prefill' ? (ts.p_pp || 1) : (role === 'decode' ? (ts.d_pp || 1) : (ts.c_pp || 1));
+      const ep = role === 'prefill' ? (ts.p_ep || 1) : (role === 'decode' ? (ts.d_ep || 1) : (ts.c_ep || 1));
+      const served = (this.newBlForm.model_name || 'model').toLowerCase().replace(/[^a-z0-9.-]+/g, '-');
+      const lines = ['#!/usr/bin/env bash', 'set -euo pipefail', ''];
+      String(rs.role_env_text || '').split('\n').map(s => s.trim()).filter(Boolean).forEach(line => {
+        lines.push(line.startsWith('export ') ? line : `export ${line}`);
+      });
+      if (String(rs.role_env_text || '').trim()) lines.push('');
+      const extraArgs = String(rs.engine_args_text || '').split('\n').map(s => s.trim()).filter(Boolean);
+      if (eng.includes('sglang')) {
+        const flags = [
+          '--model-path "${WEIGHT_DIR}"',
+          `--served-model-name "${served}"`,
+          '--host 0.0.0.0 --port ${SERVICE_PORT}',
+          `--tp-size ${tp}`
+        ];
+        if (dp > 1) flags.push(`--dp-size ${dp}`);
+        if (ep > 1) flags.push(`--ep-size ${ep}`);
+        if (rs.max_model_len) flags.push(`--context-length ${rs.max_model_len}`);
+        if (rs.max_num_seqs) flags.push(`--max-running-requests ${rs.max_num_seqs}`);
+        if (rs.gpu_memory_utilization) flags.push(`--mem-fraction-static ${rs.gpu_memory_utilization}`);
+        if (quant && !quant.includes('bf16') && !quant.includes('fp16')) flags.push(`--quantization "${quant}"`);
+        flags.push(rs.enable_prefix_cache ? '--enable-radix-cache' : '--disable-radix-cache');
+        extraArgs.forEach(a => flags.push(a));
+        lines.push('python3 -m sglang.launch_server \\\n  ' + flags.join(' \\\n  '));
+      } else if (eng.includes('mindie')) {
+        lines.push('export MINDIE_MODEL_PATH="${WEIGHT_DIR}"');
+        lines.push(`export MINDIE_MODEL_NAME="${served}"`);
+        lines.push(`export MINDIE_TP_SIZE=${tp}`);
+        lines.push(`export MINDIE_DP_SIZE=${dp}`);
+        lines.push('mindieservice_daemon' + (extraArgs.length ? ' \\\n  ' + extraArgs.join(' \\\n  ') : ''));
+      } else {
+        const flags = [
+          '"${WEIGHT_DIR}"',
+          `--served-model-name "${served}"`,
+          '--host 0.0.0.0 --port ${SERVICE_PORT}',
+          `--tensor-parallel-size ${tp}`
+        ];
+        if (dp > 1) flags.push(`--data-parallel-size ${dp} --data-parallel-size-local ${dp}`);
+        if (pp > 1) flags.push(`--pipeline-parallel-size ${pp}`);
+        if (ep > 1) flags.push('--enable-expert-parallel');
+        if (rs.max_model_len) flags.push(`--max-model-len ${rs.max_model_len}`);
+        if (rs.max_num_seqs) flags.push(`--max-num-seqs ${rs.max_num_seqs}`);
+        if (rs.gpu_memory_utilization) flags.push(`--gpu-memory-utilization ${rs.gpu_memory_utilization}`);
+        if (quant && !quant.includes('bf16') && !quant.includes('fp16')) flags.push(`--quantization "${quant}"`);
+        if (rs.enable_prefix_cache) flags.push('--enable-prefix-caching');
+        if (rs.enable_chunked_prefill) flags.push('--enable-chunked-prefill');
+        if (rs.enable_spec_decode && rs.spec_tokens > 0) {
+          flags.push(`--speculative-config '{"method":"mtp","num_speculative_tokens":${rs.spec_tokens}}'`);
+        }
+        extraArgs.forEach(a => flags.push(a));
+        lines.push('vllm serve \\\n  ' + flags.join(' \\\n  '));
+      }
+      return lines.join('\n');
+    },
+    parseScriptIntoRoleSpec(role) {
+      const raw = String(this.newBlForm.practice[role + '_node_config'] || '');
+      if (!raw.trim()) {
+        this.showToast('脚本内容为空，请先粘贴启动脚本');
+        return;
+      }
+      const rs = this.roleSpec(role);
+      const envLines = [];
+      const cleaned = raw.replace(/\\\r?\n/g, ' ');
+      const lines = cleaned.split('\n');
+      const argLines = [];
+      const skipSemantic = new Set([
+        '--tensor-parallel-size', '-tp', '--data-parallel-size', '-dp', '--data-parallel-size-local',
+        '--pipeline-parallel-size', '-pp', '--enable-expert-parallel', '--served-model-name', '--host', '--port'
+      ]);
+      lines.forEach(l => {
+        const t = l.trim();
+        if (!t || t.startsWith('#') || t.startsWith('set ') || t.startsWith('source ')) return;
+        if (t.startsWith('export ')) {
+          envLines.push(t.replace(/^export\s+/, ''));
+          return;
+        }
+        const mml = t.match(/--max-model-len\s+(\d+)/);
+        if (mml) rs.max_model_len = Number(mml[1]);
+        const mns = t.match(/--max-num-seqs\s+(\d+)/);
+        if (mns) rs.max_num_seqs = Number(mns[1]);
+        const gmu = t.match(/--gpu-memory-utilization\s+([\d.]+)/);
+        if (gmu) rs.gpu_memory_utilization = Number(gmu[1]);
+        if (/--enable-prefix-caching\b/.test(t)) rs.enable_prefix_cache = true;
+        if (/--enable-chunked-prefill\b/.test(t)) rs.enable_chunked_prefill = true;
+        const specM = t.match(/--speculative-config\s+'([^']+)'/);
+        if (specM) {
+          rs.enable_spec_decode = true;
+          const nt = specM[1].match(/"num_speculative_tokens"\s*:\s*(\d+)/);
+          if (nt) rs.spec_tokens = Number(nt[1]);
+        }
+        const tokens = t.match(/(?:[^\s'"]+|'[^']*'|"[^"]*")+/g) || [];
+        let startIdx = 0;
+        if (tokens[0] === 'vllm' && tokens[1] === 'serve') startIdx = 3;
+        else if (tokens[0] === 'python3' && t.includes('sglang.launch_server')) startIdx = 3;
+        for (let i = startIdx; i < tokens.length; i++) {
+          const tok = tokens[i];
+          if (skipSemantic.has(tok)) {
+            if (tok !== '--enable-expert-parallel' && i + 1 < tokens.length && !tokens[i + 1].startsWith('-')) i++;
+            continue;
+          }
+          if (['--max-model-len', '--max-num-seqs', '--gpu-memory-utilization', '--speculative-config'].includes(tok)) {
+            if (i + 1 < tokens.length) i++;
+            continue;
+          }
+          if (['--enable-prefix-caching', '--enable-chunked-prefill'].includes(tok)) continue;
+          if (tok.startsWith('--') && i + 1 < tokens.length && !tokens[i + 1].startsWith('-')) {
+            argLines.push(`${tok} ${tokens[i + 1]}`);
+            i++;
+          } else if (tok.startsWith('-')) {
+            argLines.push(tok);
+          }
+        }
+      });
+      if (envLines.length) rs.role_env_text = envLines.join('\n');
+      if (argLines.length) rs.engine_args_text = argLines.join('\n');
+      rs.start_mode = 'structured';
+      this.showToast('已解析脚本至结构化配置（并行参数沿用第 2 步）');
+    },
     emptyNewBlForm() {
       return {
         code: '', title: '', model_id: 0, model_name: '', artifact_key: '', model_variant: '', weight_uri: '',
@@ -2274,6 +2532,56 @@ const app = createApp({
           memcache_docker_args: 'docker run -itd --net=host --shm-size={{SHM_SIZE}} -v /usr/local/Ascend/driver:/usr/local/Ascend/driver {{IMAGE_URI}} bash',
           colocated_docker_args: 'docker run -itd --net=host --shm-size={{SHM_SIZE}} -v /usr/local/Ascend/driver:/usr/local/Ascend/driver -v {{WEIGHT_DIR}}:/models {{IMAGE_URI}} bash',
           deploy_config: '', prefill_node_config: '', decode_node_config: '', proxy_node_config: '', colocated_node_config: '', memcache_node_config: '',
+          role_specs: {
+            prefill: {
+              start_mode: 'structured',
+              shm_size: '${SHM_SIZE}',
+              net_mode: 'host',
+              mounts_text: '/usr/local/Ascend/driver:/usr/local/Ascend/driver\n${WEIGHT_DIR}:/models',
+              max_model_len: 32768,
+              max_num_seqs: 64,
+              gpu_memory_utilization: 0.90,
+              enable_prefix_cache: true,
+              enable_chunked_prefill: true,
+              enable_spec_decode: false,
+              spec_tokens: 5,
+              enable_eplb: false,
+              engine_args_text: '--trust-remote-code',
+              role_env_text: ''
+            },
+            decode: {
+              start_mode: 'structured',
+              shm_size: '${SHM_SIZE}',
+              net_mode: 'host',
+              mounts_text: '/usr/local/Ascend/driver:/usr/local/Ascend/driver\n${WEIGHT_DIR}:/models',
+              max_model_len: 32768,
+              max_num_seqs: 64,
+              gpu_memory_utilization: 0.92,
+              enable_prefix_cache: false,
+              enable_chunked_prefill: false,
+              enable_spec_decode: true,
+              spec_tokens: 5,
+              enable_eplb: false,
+              engine_args_text: '--trust-remote-code',
+              role_env_text: ''
+            },
+            colocated: {
+              start_mode: 'structured',
+              shm_size: '${SHM_SIZE}',
+              net_mode: 'host',
+              mounts_text: '/usr/local/Ascend/driver:/usr/local/Ascend/driver\n${WEIGHT_DIR}:/models',
+              max_model_len: 32768,
+              max_num_seqs: 64,
+              gpu_memory_utilization: 0.90,
+              enable_prefix_cache: true,
+              enable_chunked_prefill: false,
+              enable_spec_decode: false,
+              spec_tokens: 5,
+              enable_eplb: false,
+              engine_args_text: '--trust-remote-code',
+              role_env_text: ''
+            }
+          },
           preflight_script: '',
           risk_notes: '',
           host_requirements: {
@@ -2647,8 +2955,15 @@ const app = createApp({
         pushItem('startup_prefill', 'Prefill 模型权重制品', 'prefill_weight.txt', 'text', p.prefill_weight_uri, 40);
         pushItem('startup_decode', 'Decode 模型权重制品', 'decode_weight.txt', 'text', p.decode_weight_uri, 50);
         pushItem('env', '全局部署配置', 'deploy_config.yaml', 'yaml', p.deploy_config, 60);
-        pushItem('startup_prefill', 'Prefill 服务启动配置', 'prefill_node.yaml', 'yaml', p.prefill_node_config, 70);
-        pushItem('startup_decode', 'Decode 服务启动配置', 'decode_node.yaml', 'yaml', p.decode_node_config, 80);
+        const roleStartupContent = (r) => {
+          const rs = (p.role_specs && p.role_specs[r]) || null;
+          if (rs && rs.start_mode === 'structured') {
+            return this.renderRoleStartupScriptPreview(r);
+          }
+          return p[r + '_node_config'];
+        };
+        pushItem('startup_prefill', 'Prefill 服务启动配置', '02_start_prefill.sh', 'bash', roleStartupContent('prefill'), 70);
+        pushItem('startup_decode', 'Decode 服务启动配置', '03_start_decode.sh', 'bash', roleStartupContent('decode'), 80);
         if (proxyMode === 'bundled') {
           pushItem('proxy_router', 'Proxy 服务启动配置', 'proxy_node.yaml', 'yaml', p.proxy_node_config, 90);
         }
@@ -2664,7 +2979,9 @@ const app = createApp({
         }
         pushItem('startup_colocated', '模型权重制品', 'colocated_weight.txt', 'text', p.colocated_weight_uri, 20);
         pushItem('env', '部署配置', 'deploy_config.yaml', 'yaml', p.deploy_config, 30);
-        pushItem('startup_colocated', '服务节点配置', 'colocated_node.yaml', 'yaml', p.colocated_node_config, 40);
+        const rsCol = (p.role_specs && p.role_specs.colocated) || null;
+        const colContent = (rsCol && rsCol.start_mode === 'structured') ? this.renderRoleStartupScriptPreview('colocated') : p.colocated_node_config;
+        pushItem('startup_colocated', '服务节点配置', '02_start_service.sh', 'bash', colContent, 40);
         if (this.isNewBlMemcache) {
           pushItem('kv_pool', 'KV池化 (Memcache) 启动配置', 'memcache_node.yaml', 'yaml', p.memcache_node_config, 50);
         }
@@ -3031,6 +3348,9 @@ const app = createApp({
         }
         this.newBlForm.topology_summary = this.computedTopologySummary;
         const ts = this.newBlForm.topology_spec || {};
+        const rsP = this.roleSpec('prefill');
+        const rsD = this.roleSpec('decode');
+        const rsC = this.roleSpec('colocated');
         const parallelConfig = this.isNewBlPDDisagg
           ? {
               prefill: {
@@ -3040,7 +3360,13 @@ const app = createApp({
                 dp: Math.max(1, Number(ts.p_dp) || 1),
                 pcp: Math.max(1, Number(ts.p_pcp) || 1),
                 pp: Math.max(1, Number(ts.p_pp) || 1),
-                ep: Math.max(1, Number(ts.p_ep) || 1)
+                ep: Math.max(1, Number(ts.p_ep) || 1),
+                max_model_len: Number(rsP.max_model_len) || 0,
+                max_num_seqs: Number(rsP.max_num_seqs) || 0,
+                gpu_memory_utilization: Number(rsP.gpu_memory_utilization) || 0,
+                enable_eplb: !!rsP.enable_eplb,
+                enable_spec_decode: !!rsP.enable_spec_decode,
+                spec_tokens: Number(rsP.spec_tokens) || 0
               },
               decode: {
                 nodes: Math.max(1, Number(ts.d_instances) || 1),
@@ -3048,9 +3374,16 @@ const app = createApp({
                 tp: Math.max(1, Number(ts.d_tp) || 1),
                 dp: Math.max(1, Number(ts.d_dp) || 1),
                 pp: Math.max(1, Number(ts.d_pp) || 1),
-                ep: Math.max(1, Number(ts.d_ep) || 1)
+                ep: Math.max(1, Number(ts.d_ep) || 1),
+                max_model_len: Number(rsD.max_model_len) || 0,
+                max_num_seqs: Number(rsD.max_num_seqs) || 0,
+                gpu_memory_utilization: Number(rsD.gpu_memory_utilization) || 0,
+                enable_eplb: !!rsD.enable_eplb,
+                enable_spec_decode: !!rsD.enable_spec_decode,
+                spec_tokens: Number(rsD.spec_tokens) || 0
               },
-              kv_pool_enabled: this.isNewBlMemcache
+              kv_pool_enabled: this.isNewBlMemcache,
+              enable_prefix_cache: !!rsP.enable_prefix_cache
             }
           : {
               colocated: {
@@ -3059,9 +3392,16 @@ const app = createApp({
                 tp: Math.max(1, Number(ts.c_tp) || 1),
                 dp: Math.max(1, Number(ts.c_dp) || 1),
                 pp: Math.max(1, Number(ts.c_pp) || 1),
-                ep: Math.max(1, Number(ts.c_ep) || 1)
+                ep: Math.max(1, Number(ts.c_ep) || 1),
+                max_model_len: Number(rsC.max_model_len) || 0,
+                max_num_seqs: Number(rsC.max_num_seqs) || 0,
+                gpu_memory_utilization: Number(rsC.gpu_memory_utilization) || 0,
+                enable_eplb: !!rsC.enable_eplb,
+                enable_spec_decode: !!rsC.enable_spec_decode,
+                spec_tokens: Number(rsC.spec_tokens) || 0
               },
-              kv_pool_enabled: this.isNewBlMemcache
+              kv_pool_enabled: this.isNewBlMemcache,
+              enable_prefix_cache: !!rsC.enable_prefix_cache
             };
         this.newBlForm.summary = this.newBlForm.title || this.newBlForm.summary || '';
         const bt = this.newBlForm.business_type || 'text_gen';
