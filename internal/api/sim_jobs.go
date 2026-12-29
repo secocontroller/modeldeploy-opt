@@ -106,6 +106,13 @@ func (h *Handler) handleCreateSimJob(w http.ResponseWriter, r *http.Request) {
 	// Fast path: reuse cached simulation result immediately.
 	cacheKey := simulationCacheKey(req, *b)
 	if cached := h.lookupSimCache(cacheKey); cached != nil {
+		inputParams := cached.InputParams
+		if inputParams == nil {
+			if optSpec, specErr := engine.BuildThroughputOptimizerSpec(req, *b, spec, card); specErr == nil {
+				inputParams = engine.BuildThroughputOptimizerWebParams(optSpec)
+				cached.InputParams = inputParams
+			}
+		}
 		recipe := h.buildRecipeWithSim(req, *b, models, cards, cached)
 		rec := h.simJobs.create(b.ID, nil)
 		rec.update(func(st *model.SimulationJobStatus) {
@@ -115,6 +122,7 @@ func (h *Handler) handleCreateSimJob(w http.ResponseWriter, r *http.Request) {
 			st.Progress = 1.0
 			st.ProgressText = "命中仿真缓存，已即时生成优化配方"
 			st.ElapsedSec = 0
+			st.InputParams = inputParams
 			st.Simulation = cached
 			st.Recipe = recipe
 		})
@@ -123,27 +131,42 @@ func (h *Handler) handleCreateSimJob(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Validate model/scenario spec eagerly so bad requests return 400 right away.
-	if _, err := engine.BuildThroughputOptimizerSpec(req, *b, spec, card); err != nil {
+	optSpec, err := engine.BuildThroughputOptimizerSpec(req, *b, spec, card)
+	if err != nil {
 		writeErr(w, recipeErrorStatus(err), err.Error())
 		return
 	}
+	inputParams := engine.BuildThroughputOptimizerWebParams(optSpec)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	rec := h.simJobs.create(b.ID, cancel)
+	rec.update(func(st *model.SimulationJobStatus) {
+		st.InputParams = inputParams
+	})
 
 	go func() {
 		defer cancel()
-		statusInfo := engine.CheckMSModelingStatus(ctx)
-		rec.update(func(st *model.SimulationJobStatus) {
-			st.Status = "running"
-			st.BackendMode = statusInfo.Mode
-			st.Progress = 0.05
-			if statusInfo.Mode == "http" {
-				st.ProgressText = fmt.Sprintf("已连接 msModeling HTTP (%s)，正在提交任务...", statusInfo.Endpoint)
-			} else if statusInfo.Mode == "cli" {
-				st.ProgressText = "正在通过本地 msmodeling CLI 执行寻优..."
-			}
-		})
+		isMock := req.FastSimMode || engine.MSModelingMockMode()
+		if isMock {
+			rec.update(func(st *model.SimulationJobStatus) {
+				st.Status = "running"
+				st.BackendMode = "mock"
+				st.Progress = 0.05
+				st.ProgressText = "已启用快速仿真模式（Mock），正在准备标准输入参数..."
+			})
+		} else {
+			statusInfo := engine.CheckMSModelingStatus(ctx)
+			rec.update(func(st *model.SimulationJobStatus) {
+				st.Status = "running"
+				st.BackendMode = statusInfo.Mode
+				st.Progress = 0.05
+				if statusInfo.Mode == "http" {
+					st.ProgressText = fmt.Sprintf("已连接 msModeling HTTP (%s)，正在提交任务...", statusInfo.Endpoint)
+				} else if statusInfo.Mode == "cli" {
+					st.ProgressText = "正在通过本地 msmodeling CLI 执行寻优..."
+				}
+			})
+		}
 
 		sim, runErr := engine.RunThroughputOptimizerWithProgress(ctx, req, *b, spec, card, func(progress float64, text string, remoteJobID string) {
 			rec.update(func(st *model.SimulationJobStatus) {
@@ -173,10 +196,16 @@ func (h *Handler) handleCreateSimJob(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if runErr != nil {
+			if sim != nil && sim.InputParams == nil {
+				sim.InputParams = inputParams
+			}
 			rec.update(func(st *model.SimulationJobStatus) {
 				st.Status = "failed"
 				st.ProgressText = "仿真寻优失败"
 				st.ElapsedSec = time.Since(rec.startedAt).Seconds()
+				if sim != nil && sim.InputParams != nil {
+					st.InputParams = sim.InputParams
+				}
 				st.Simulation = sim
 				st.Error = runErr.Error()
 			})
@@ -184,6 +213,9 @@ func (h *Handler) handleCreateSimJob(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
+		if sim.InputParams == nil {
+			sim.InputParams = inputParams
+		}
 		h.storeSimCache(cacheKey, sim)
 		recipe := h.buildRecipeWithSim(req, *b, models, cards, sim)
 		rec.update(func(st *model.SimulationJobStatus) {
@@ -193,6 +225,7 @@ func (h *Handler) handleCreateSimJob(w http.ResponseWriter, r *http.Request) {
 			st.Progress = 1.0
 			st.ProgressText = "仿真寻优已完成并生成推荐配方"
 			st.ElapsedSec = time.Since(rec.startedAt).Seconds()
+			st.InputParams = sim.InputParams
 			st.Simulation = sim
 			st.Recipe = recipe
 		})

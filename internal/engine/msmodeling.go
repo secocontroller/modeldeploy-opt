@@ -125,8 +125,20 @@ func MSModelingBaseURL() string {
 	}
 }
 
+// MSModelingMockMode reports whether server-wide fast mock simulation mode is enabled via env.
+func MSModelingMockMode() bool {
+	return strings.EqualFold(strings.TrimSpace(os.Getenv("MODBASELIB_MSMODELING_MODE")), "mock")
+}
+
 // CheckMSModelingStatus probes the msModeling HTTP backend first, then falls back to local CLI detection.
 func CheckMSModelingStatus(ctx context.Context) MSModelingBackendInfo {
+	if MSModelingMockMode() {
+		return MSModelingBackendInfo{
+			Available: true,
+			Mode:      "mock",
+			Endpoint:  "mock://local-fast-sim",
+		}
+	}
 	baseURL := MSModelingBaseURL()
 	httpErr := ""
 	if baseURL != "" {
@@ -813,6 +825,9 @@ func RunThroughputOptimizerWithProgress(ctx context.Context, req model.Recommend
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	if req.FastSimMode || MSModelingMockMode() {
+		return RunThroughputOptimizerMock(ctx, req, baseline, spec, card, onProgress)
+	}
 	status := CheckMSModelingStatus(ctx)
 	switch status.Mode {
 	case "http":
@@ -826,6 +841,321 @@ func RunThroughputOptimizerWithProgress(ctx context.Context, req model.Recommend
 		}
 		return nil, fmt.Errorf("未检测到可用的 msModeling 服务（HTTP %s 不可达且本地未找到 msmodeling CLI）。请确认 msModeling 后端已启动，或通过环境变量 MODBASELIB_MSMODELING_URL / MODBASELIB_MSMODELING_BIN 指定地址。", urlHint)
 	}
+}
+
+// RunThroughputOptimizerMock runs the real input builder, synthesizes schema-identical
+// msModeling result records grounded in baseline/card physics, and feeds them through
+// the real output parser and recipe pipeline for fast end-to-end integration testing.
+func RunThroughputOptimizerMock(ctx context.Context, req model.RecommendRequest, baseline model.ScenarioBaseline, spec *model.ModelSpec, card *model.AICardProfile, onProgress SimProgressFunc) (*model.SimulationOptimizeResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	start := time.Now()
+	optSpec, err := BuildThroughputOptimizerSpec(req, baseline, spec, card)
+	if err != nil {
+		return nil, err
+	}
+	webParams := BuildThroughputOptimizerWebParams(optSpec)
+	remoteJobID := fmt.Sprintf("mock-%d", time.Now().UnixMilli())
+
+	stages := []struct {
+		progress float64
+		text     string
+		delay    time.Duration
+	}{
+		{0.15, fmt.Sprintf("快速模拟：已校验并构造 msModeling 标准输入 (%s)...", optSpec.Mode), 150 * time.Millisecond},
+		{0.45, "快速模拟：正在生成候选并行策略与 Batch 组合...", 180 * time.Millisecond},
+		{0.80, "快速模拟：正在按 SLA 约束筛选最优吞吐方案...", 180 * time.Millisecond},
+		{0.95, "快速模拟：正在解析标准输出并写入配方...", 120 * time.Millisecond},
+	}
+	for _, st := range stages {
+		if onProgress != nil {
+			onProgress(st.progress, st.text, remoteJobID)
+		}
+		if err := mockWaitStep(ctx, st.delay); err != nil {
+			return nil, err
+		}
+	}
+
+	records := buildMockMSModelingRecords(optSpec, req, baseline, card)
+	parsed := ParseThroughputOptimizerRecords(records, optSpec.Mode, optSpec, req, baseline)
+	parsed.BackendMode = "mock"
+	parsed.RemoteJobID = remoteJobID
+	parsed.Engine = msmodelingEngineName
+	parsed.MetricKind = msmodelingMetricKind
+	parsed.ModelID = optSpec.ModelID
+	parsed.Device = optSpec.Device
+	parsed.InputParams = webParams
+	parsed.ElapsedSec = time.Since(start).Seconds()
+	finalizeSimResult(parsed, optSpec, req, baseline)
+	if parsed.SummaryNote != "" {
+		parsed.SummaryNote = "[快速模拟模式 · 输入/输出与真实 msModeling 一致] " + parsed.SummaryNote
+	} else {
+		parsed.SummaryNote = "[快速模拟模式 · 输入/输出与真实 msModeling 一致]"
+	}
+	if onProgress != nil {
+		onProgress(1.0, "快速模拟完成，已按标准结构解析并生成配方", remoteJobID)
+	}
+	return parsed, nil
+}
+
+func mockWaitStep(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return ctx.Err()
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+func mockRound2(v float64) float64 {
+	return math.Round(v*100) / 100
+}
+
+func mockParallelOptions(n int) []string {
+	if n <= 1 {
+		return []string{"tp1 pp1 dp1"}
+	}
+	if n == 2 {
+		return []string{"tp1 pp1 dp2", "tp2 pp1 dp1"}
+	}
+	if n == 4 {
+		return []string{"tp2 pp1 dp2", "tp1 pp1 dp4", "tp4 pp1 dp1"}
+	}
+	if n >= 8 && n%8 == 0 {
+		pp := n / 8
+		if pp <= 1 {
+			return []string{"tp2 pp1 dp4", "tp1 pp1 dp8", "tp4 pp1 dp2"}
+		}
+		return []string{
+			fmt.Sprintf("tp2 pp%d dp4", pp),
+			fmt.Sprintf("tp1 pp%d dp8", pp),
+			fmt.Sprintf("tp4 pp%d dp2", pp),
+		}
+	}
+	if n%2 == 0 {
+		return []string{
+			fmt.Sprintf("tp2 pp1 dp%d", n/2),
+			fmt.Sprintf("tp1 pp1 dp%d", n),
+			fmt.Sprintf("tp%d pp1 dp1", n),
+		}
+	}
+	return []string{fmt.Sprintf("tp1 pp1 dp%d", n), fmt.Sprintf("tp%d pp1 dp1", n)}
+}
+
+func buildMockMSModelingRecords(optSpec *ThroughputOptimizerSpec, req model.RecommendRequest, baseline model.ScenarioBaseline, card *model.AICardProfile) []msmodelingResultRecord {
+	totalDev := maxInt(optSpec.NumDevices, 1)
+	baseDev := maxInt(baseline.TotalNPUs, 1)
+	inLen := maxInt(optSpec.InputLen, 4096)
+	outLen := maxInt(optSpec.OutputLen, 1024)
+	baseIn := maxInt(baseline.InputLenAvg, 4096)
+	baseOut := maxInt(baseline.OutputLenAvg, 1024)
+
+	baseTTFT := baseline.TTFTP90MS
+	if baseTTFT <= 0 {
+		baseTTFT = 140.0
+	}
+	baseTPOT := baseline.TPOTP90MS
+	if baseTPOT <= 0 {
+		baseTPOT = 10.0
+	}
+	baseTPS := baseline.TotalThroughputTPS
+	if baseTPS <= 0 {
+		baseTPS = float64(totalDev) * 180.0
+	}
+	cardHBM := 128.0
+	if card != nil && card.HBMCapacityGB > 0 {
+		cardHBM = float64(card.HBMCapacityGB)
+	}
+	computeScale := 1.0
+	if card != nil && card.FP16BF16TFLOPS != nil && *card.FP16BF16TFLOPS > 0 {
+		computeScale = math.Max(0.6, math.Min(1.6, 500.0/(*card.FP16BF16TFLOPS)))
+	}
+
+	devScale := math.Pow(float64(baseDev)/float64(totalDev), 0.72)
+	inScale := math.Pow(float64(inLen)/float64(baseIn), 0.75)
+	outScale := math.Pow(float64(outLen)/float64(baseOut), 0.25)
+
+	estTTFT := baseTTFT * devScale * inScale * computeScale
+	estTPOT := baseTPOT * math.Pow(float64(baseDev)/float64(totalDev), 0.35) * outScale * computeScale
+	if optSpec.TTFTLimit > 0 {
+		// Anchor best mock candidate cleanly inside SLA when reasonably close
+		if estTTFT > optSpec.TTFTLimit*0.95 {
+			estTTFT = optSpec.TTFTLimit * 0.86
+		}
+		if estTTFT < optSpec.TTFTLimit*0.40 {
+			estTTFT = optSpec.TTFTLimit * 0.62
+		}
+	}
+	if optSpec.TPOTLimit > 0 {
+		if estTPOT > optSpec.TPOTLimit*0.95 {
+			estTPOT = optSpec.TPOTLimit * 0.84
+		}
+		if estTPOT < optSpec.TPOTLimit*0.40 {
+			estTPOT = optSpec.TPOTLimit * 0.65
+		}
+	}
+	if estTTFT < 25 {
+		estTTFT = 25
+	}
+	if estTPOT < 3 {
+		estTPOT = 3
+	}
+
+	tpsScale := (float64(totalDev) / float64(baseDev)) / math.Max(0.5, computeScale)
+	baseEstTPS := baseTPS * tpsScale
+	if baseEstTPS < 200 {
+		baseEstTPS = float64(totalDev) * 150.0
+	}
+
+	if optSpec.Mode == "pd_ratio" {
+		pDev := maxInt(optSpec.PrefillDevices, 1)
+		dDev := maxInt(optSpec.DecodeDevices, 1)
+		pOpts := mockParallelOptions(pDev)
+		dOpts := mockParallelOptions(dDev)
+		pInst, dInst := derivePDInstanceCounts(1.0, pDev, dDev, totalDev)
+		if pInst <= 0 {
+			pInst = 1
+		}
+		if dInst <= 0 {
+			dInst = 1
+		}
+		pRatio := mockRound2(float64(pInst) / float64(dInst))
+		baseQPS := baseEstTPS / float64(maxInt(outLen, 1))
+		if optSpec.TargetQPS > 0 && baseQPS < optSpec.TargetQPS*0.6 {
+			baseQPS = optSpec.TargetQPS * 0.92
+		}
+		baseConc := maxInt(optSpec.MaxConcurrency, maxInt(baseline.Concurrency, 32))
+
+		candidates := []struct {
+			pPar     string
+			dPar     string
+			ttftMult float64
+			tpotMult float64
+			qpsMult  float64
+			pBatch   int
+			dBatch   int
+			pConc    int
+			dConc    int
+			pInst    int
+			dInst    int
+		}{
+			{
+				pPar: pOpts[0], dPar: dOpts[0],
+				ttftMult: 0.94, tpotMult: 0.93, qpsMult: 1.08,
+				pBatch: maxInt(8, baseConc/2), dBatch: maxInt(16, baseConc),
+				pConc: maxInt(16, baseConc), dConc: maxInt(24, int(math.Round(float64(baseConc)*1.25))),
+				pInst: pInst, dInst: dInst,
+			},
+			{
+				pPar: pOpts[min(1, len(pOpts)-1)], dPar: dOpts[min(1, len(dOpts)-1)],
+				ttftMult: 0.85, tpotMult: 0.88, qpsMult: 0.96,
+				pBatch: maxInt(8, baseConc/2), dBatch: maxInt(12, baseConc*3/4),
+				pConc: maxInt(12, baseConc*3/4), dConc: maxInt(16, baseConc),
+				pInst: pInst, dInst: dInst,
+			},
+			{
+				pPar: pOpts[min(2, len(pOpts)-1)], dPar: dOpts[min(2, len(dOpts)-1)],
+				ttftMult: 1.12, tpotMult: 1.09, qpsMult: 1.24,
+				pBatch: maxInt(16, baseConc), dBatch: maxInt(32, baseConc*3/2),
+				pConc: maxInt(24, baseConc*3/2), dConc: maxInt(48, baseConc*2),
+				pInst: pInst, dInst: dInst,
+			},
+		}
+
+		records := make([]msmodelingResultRecord, 0, len(candidates))
+		for i, cand := range candidates {
+			balQPS := mockRound2(baseQPS * cand.qpsMult)
+			pQPS := mockRound2(balQPS * 1.12)
+			dQPS := mockRound2(balQPS * 1.28)
+			records = append(records, msmodelingResultRecord{
+				Seq:  i + 1,
+				Rank: i + 1,
+				Config: map[string]any{
+					"parallel_p":             cand.pPar,
+					"parallel_d":             cand.dPar,
+					"p_devices_per_instance": pDev,
+					"d_devices_per_instance": dDev,
+					"p_batch_size":           cand.pBatch,
+					"d_batch_size":           cand.dBatch,
+					"p_concurrency":          cand.pConc,
+					"d_concurrency":          cand.dConc,
+					"p_instances":            cand.pInst,
+					"d_instances":            cand.dInst,
+				},
+				Summary: map[string]any{
+					"balanced_qps": balQPS,
+					"pd_ratio":     pRatio,
+					"p_qps":        pQPS,
+					"d_qps":        dQPS,
+					"ttft_ms":      mockRound2(estTTFT * cand.ttftMult),
+					"tpot_ms":      mockRound2(estTPOT * cand.tpotMult),
+				},
+				CaseLog: fmt.Sprintf("[mock] pd_ratio seq=%d p=%s d=%s balanced_qps=%.2f", i+1, cand.pPar, cand.dPar, balQPS),
+			})
+		}
+		return records
+	}
+
+	// aggregation | disagg_prefill | disagg_decode
+	parOpts := mockParallelOptions(totalDev)
+	baseConc := maxInt(optSpec.MaxConcurrency, maxInt(baseline.Concurrency, 32))
+	weightGB := mockRound2(math.Min(cardHBM*0.58, cardHBM*0.42*float64(8)/float64(maxInt(totalDev, 1))))
+	if weightGB < 18 {
+		weightGB = 18
+	}
+	actGB := mockRound2(math.Max(4.0, cardHBM*0.07))
+	kvGB := mockRound2(math.Max(12.0, cardHBM*0.82-weightGB-actGB))
+	availGB := mockRound2(math.Max(8.0, cardHBM-weightGB-kvGB-actGB))
+
+	variants := []struct {
+		par      string
+		ttftMult float64
+		tpotMult float64
+		tpsMult  float64
+		concMult float64
+	}{
+		{par: parOpts[0], ttftMult: 0.92, tpotMult: 0.91, tpsMult: 1.12, concMult: 1.0},
+		{par: parOpts[min(1, len(parOpts)-1)], ttftMult: 0.84, tpotMult: 0.86, tpsMult: 0.98, concMult: 0.75},
+		{par: parOpts[min(2, len(parOpts)-1)], ttftMult: 1.14, tpotMult: 1.11, tpsMult: 1.26, concMult: 1.5},
+	}
+
+	records := make([]msmodelingResultRecord, 0, len(variants))
+	for i, v := range variants {
+		tps := mockRound2(baseEstTPS * v.tpsMult)
+		qps := mockRound2(tps / float64(maxInt(outLen, 1)))
+		conc := maxInt(8, int(math.Round(float64(baseConc)*v.concMult)))
+		batch := maxInt(4, conc/2)
+		records = append(records, msmodelingResultRecord{
+			Seq:  i + 1,
+			Rank: i + 1,
+			Config: map[string]any{
+				"parallel":    v.par,
+				"concurrency": conc,
+				"num_devices": totalDev,
+				"batch_size":  batch,
+			},
+			Summary: map[string]any{
+				"mode":                               optSpec.Mode,
+				"throughput_token_s":                 tps,
+				"qps":                                qps,
+				"per_card_output_throughput_token_s": mockRound2(tps / float64(totalDev)),
+				"ttft_ms":                            mockRound2(estTTFT * v.ttftMult),
+				"tpot_ms":                            mockRound2(estTPOT * v.tpotMult),
+				"device_memory_available_gb":         availGB,
+				"model_weight_size_gb":               weightGB,
+				"kv_cache_size_gb":                   kvGB,
+				"model_activation_size_gb":           actGB,
+			},
+			CaseLog: fmt.Sprintf("[mock] %s seq=%d parallel=%s tps=%.2f", optSpec.Mode, i+1, v.par, tps),
+		})
+	}
+	return records
 }
 
 type msmodelingJobSubmitResponse struct {
@@ -1029,6 +1359,7 @@ DONE:
 
 	parsed.BackendMode = "http"
 	parsed.RemoteJobID = remoteJobID
+	parsed.InputParams = params
 	parsed.Engine = msmodelingEngineName
 	parsed.MetricKind = msmodelingMetricKind
 	parsed.ModelID = optSpec.ModelID
@@ -1190,6 +1521,7 @@ func runThroughputOptimizerCLI(ctx context.Context, bin string, req model.Recomm
 	parsed.ModelID = optSpec.ModelID
 	parsed.Device = optSpec.Device
 	parsed.Mode = optSpec.Mode
+	parsed.InputParams = BuildThroughputOptimizerWebParams(optSpec)
 	parsed.Command = append([]string{bin}, args...)
 	parsed.ElapsedSec = elapsed
 	if parsed.ElapsedSec <= 0 {

@@ -46,6 +46,7 @@ const app = createApp({
         prefix_cache_hit_ratio: 0,
         target_qps: 0,
         sim_mode: '',
+        fast_mode: false,
         enable_decode_kv_offload: false,
         compile_enabled: false,
         target_ttft_ms: 150,
@@ -673,6 +674,7 @@ const app = createApp({
     msmodelingStatusLabel() {
       if (!this.msmodelingStatus) return 'msModeling 检测中';
       if (this.msmodelingStatus.msmodeling_available) {
+        if (this.msmodelingStatus.msmodeling_mode === 'mock') return '⚡ msModeling 快速模拟';
         if (this.msmodelingStatus.msmodeling_mode === 'http') return '● msModeling HTTP 已连接';
         return '● msModeling CLI 已就绪';
       }
@@ -680,6 +682,7 @@ const app = createApp({
     },
     msmodelingStatusTooltip() {
       if (!this.msmodelingStatus) return '';
+      if (this.msmodelingStatus.msmodeling_mode === 'mock') return '服务端已启用快速模拟模式 (MODBASELIB_MSMODELING_MODE=mock)';
       if (this.msmodelingStatus.msmodeling_mode === 'http') return '已连接: ' + (this.msmodelingStatus.msmodeling_url || 'http://127.0.0.1:8000');
       if (this.msmodelingStatus.msmodeling_mode === 'cli') return 'CLI: ' + (this.msmodelingStatus.msmodeling_bin || 'msmodeling');
       return this.msmodelingStatus.msmodeling_error || '请确认 msModeling 后端已启动，或配置 MODBASELIB_MSMODELING_URL / MODBASELIB_MSMODELING_BIN';
@@ -856,8 +859,12 @@ const app = createApp({
     async fetchMSModelingHealth() {
       try {
         this.msmodelingStatus = await this.apiFetch('/api/v1/health');
+        if (!this.msmodelingStatus.msmodeling_available || this.msmodelingStatus.msmodeling_mode === 'mock') {
+          this.recForm.fast_mode = true;
+        }
       } catch (e) {
         this.msmodelingStatus = { msmodeling_available: false, msmodeling_mode: 'unavailable', msmodeling_error: e.message };
+        this.recForm.fast_mode = true;
       }
     },
 
@@ -874,6 +881,160 @@ const app = createApp({
       if (mode === 'disagg_prefill') return 'Prefill单阶段';
       if (mode === 'disagg_decode') return 'Decode单阶段';
       return 'PD混部';
+    },
+
+    simBackendLabel(backendMode) {
+      if (backendMode === 'mock') return 'msModeling 快速模拟';
+      if (backendMode === 'http') return 'msModeling HTTP';
+      if (backendMode === 'cli') return 'msModeling CLI';
+      return 'msModeling';
+    },
+
+    formatSimInputParams(params) {
+      if (!params || typeof params !== 'object') return [];
+      const order = [
+        'model-id',
+        'device',
+        'num-devices',
+        'input-length',
+        'output-length',
+        'ttft-limits',
+        'tpot-limits',
+        'target-qps',
+        'prefix-cache-hit-rate',
+        'quantize-linear-action',
+        'quantize-attention-action',
+        'enable-optimize-prefill-decode-ratio',
+        'prefill-devices-per-instance',
+        'decode-devices-per-instance',
+        'prefill-only',
+        'decode-only',
+        'enable-kv-cache-offload',
+        'compile'
+      ];
+      const meta = {
+        'model-id': { label: '仿真模型' },
+        'device': { label: '设备画像' },
+        'num-devices': { label: '总卡数', fmt: v => `${v} 卡` },
+        'input-length': { label: '输入长度', fmt: v => `${v} tokens` },
+        'output-length': { label: '输出长度', fmt: v => `${v} tokens` },
+        'ttft-limits': { label: 'TTFT 上限', fmt: v => `${v} ms` },
+        'tpot-limits': { label: 'TPOT 上限', fmt: v => `${v} ms` },
+        'target-qps': { label: '目标 QPS', fmt: v => `${v} req/s` },
+        'prefix-cache-hit-rate': { label: '前缀缓存命中率', fmt: v => {
+          const n = Number(v);
+          if (!Number.isFinite(n) || n <= 0) return '0%';
+          return `${(n <= 1 ? n * 100 : n).toFixed(0)}%`;
+        }},
+        'quantize-linear-action': { label: '线性层量化' },
+        'quantize-attention-action': { label: 'Attention 量化' },
+        'enable-optimize-prefill-decode-ratio': { label: 'PD 分离配比寻优', fmt: v => v ? '启用' : '关闭' },
+        'prefill-devices-per-instance': { label: '单 P 实例卡数', fmt: v => `${v} 卡` },
+        'decode-devices-per-instance': { label: '单 D 实例卡数', fmt: v => `${v} 卡` },
+        'prefill-only': { label: '单阶段寻优', fmt: v => v ? '仅 Prefill' : '' },
+        'decode-only': { label: '单阶段寻优', fmt: v => v ? '仅 Decode' : '' },
+        'enable-kv-cache-offload': { label: 'KV Cache Offload', fmt: v => v ? '启用' : '' },
+        'compile': { label: '图编译加速', fmt: v => v ? '启用' : '' }
+      };
+
+      const isEmptyVal = v => v === null || v === undefined || v === '' || (Array.isArray(v) && v.length === 0);
+      const items = [];
+      const seen = new Set();
+
+      const pushKey = k => {
+        if (seen.has(k) || !Object.prototype.hasOwnProperty.call(params, k)) return;
+        seen.add(k);
+        const raw = params[k];
+        if (isEmptyVal(raw)) return;
+        const m = meta[k];
+        let value = '';
+        if (m && m.fmt) {
+          value = m.fmt(raw);
+        } else if (typeof raw === 'boolean') {
+          value = raw ? '启用' : '关闭';
+        } else if (typeof raw === 'object') {
+          value = JSON.stringify(raw);
+        } else {
+          value = String(raw);
+        }
+        if (value === '') return;
+        items.push({
+          key: k,
+          label: m ? m.label : k,
+          value
+        });
+      };
+
+      order.forEach(pushKey);
+      Object.keys(params).sort().forEach(pushKey);
+      return items;
+    },
+
+    formatSimResultSummary(sim) {
+      if (!sim || typeof sim !== 'object') return [];
+      const items = [];
+      if (sim.model_id) items.push({ label: '映射模型', value: sim.model_id, mono: true });
+      if (sim.device) {
+        const devText = sim.num_devices > 0 ? `${sim.device} · ${sim.num_devices} 卡` : sim.device;
+        items.push({ label: '设备画像与卡数', value: devText, mono: true });
+      }
+      if (sim.mode === 'pd_ratio') {
+        const pInst = sim.p_instances || 0;
+        const dInst = sim.d_instances || 0;
+        let ratioText = '';
+        if (pInst > 0 && dInst > 0) {
+          ratioText = `P:D = ${pInst}:${dInst}`;
+          if (sim.pd_ratio > 0) ratioText += `（比值 ${Number(sim.pd_ratio).toFixed(2)}）`;
+        } else if (sim.pd_ratio > 0) {
+          ratioText = `比值 ${Number(sim.pd_ratio).toFixed(2)}`;
+        }
+        if (ratioText) items.push({ label: 'PD 配比', value: ratioText, mono: true, highlight: true });
+        if (sim.prefill_parallel || sim.prefill_concurrency > 0 || sim.prefill_batch_size > 0) {
+          const pParts = [];
+          if (sim.prefill_parallel) pParts.push(sim.prefill_parallel);
+          if (sim.prefill_concurrency > 0) pParts.push(`并发 ${sim.prefill_concurrency}`);
+          if (sim.prefill_batch_size > 0) pParts.push(`Batch ${sim.prefill_batch_size}`);
+          items.push({ label: 'Prefill 并行策略', value: pParts.join(' · '), mono: true });
+        }
+        if (sim.decode_parallel || sim.decode_concurrency > 0 || sim.decode_batch_size > 0) {
+          const dParts = [];
+          if (sim.decode_parallel) dParts.push(sim.decode_parallel);
+          if (sim.decode_concurrency > 0) dParts.push(`并发 ${sim.decode_concurrency}`);
+          if (sim.decode_batch_size > 0) dParts.push(`Batch ${sim.decode_batch_size}`);
+          items.push({ label: 'Decode 并行策略', value: dParts.join(' · '), mono: true });
+        }
+      } else {
+        if (sim.parallel) {
+          items.push({ label: '最优并行策略', value: sim.parallel, mono: true, highlight: true });
+        }
+        if (sim.concurrency > 0 || sim.batch_size > 0) {
+          const cbParts = [];
+          if (sim.concurrency > 0) cbParts.push(`并发 ${sim.concurrency}`);
+          if (sim.batch_size > 0) cbParts.push(`Batch ${sim.batch_size}`);
+          items.push({ label: '最优并发 / Batch', value: cbParts.join(' · '), mono: true });
+        }
+      }
+      if (sim.ttft_ms > 0) items.push({ label: 'TTFT 均值', value: `${Number(sim.ttft_ms).toFixed(1)} ms`, mono: true });
+      if (sim.tpot_ms > 0) items.push({ label: 'TPOT 均值', value: `${Number(sim.tpot_ms).toFixed(2)} ms`, mono: true });
+      if (sim.throughput_tps > 0) items.push({ label: '总吞吐', value: `${Number(sim.throughput_tps).toFixed(0)} tok/s`, mono: true });
+      const qpsVal = sim.balanced_qps > 0 ? sim.balanced_qps : sim.qps;
+      if (qpsVal > 0) items.push({ label: '均衡 QPS', value: `${Number(qpsVal).toFixed(2)} req/s`, mono: true });
+      if (sim.per_card_output_tps > 0) items.push({ label: '单卡输出吞吐', value: `${Number(sim.per_card_output_tps).toFixed(1)} tok/s`, mono: true });
+
+      const memParts = [];
+      if (sim.weight_memory_gb > 0) memParts.push(`权重 ${Number(sim.weight_memory_gb).toFixed(1)}G`);
+      if (sim.kv_cache_memory_gb > 0) memParts.push(`KV ${Number(sim.kv_cache_memory_gb).toFixed(1)}G`);
+      if (sim.activation_memory_gb > 0) memParts.push(`激活 ${Number(sim.activation_memory_gb).toFixed(1)}G`);
+      if (sim.memory_available_gb > 0) memParts.push(`可用 ${Number(sim.memory_available_gb).toFixed(1)}G`);
+      if (memParts.length > 0) {
+        items.push({ label: '显存分解', value: memParts.join(' / '), mono: true, wide: true });
+      }
+      if (sim.recommended_total_devices > 0) {
+        let capText = `建议 ${sim.recommended_total_devices} 卡`;
+        if (sim.target_qps > 0) capText += `（目标 ${Number(sim.target_qps).toFixed(2)} req/s）`;
+        items.push({ label: '容量规划建议', value: capText, mono: true, highlight: true });
+      }
+      return items;
     },
 
     stopSimPolling() {
@@ -913,6 +1074,7 @@ const app = createApp({
     applyCompletedRecipe(cand, recipe, useSim) {
       this.applySceneParamsToRecipe(recipe);
       this.showClusterParams = !!(recipe && recipe.reuse_scope === 'customer_specific');
+      this.simDiffExpanded = !!(useSim && recipe && recipe.from_simulation);
       this.activeRecipe = {
         ...recipe,
         from_simulation: !!recipe.from_simulation,
@@ -956,6 +1118,7 @@ const app = createApp({
         prefix_cache_hit_ratio: Math.max(0, Math.min(0.99, Number(this.recForm.prefix_cache_hit_ratio) || 0)),
         target_qps: Math.max(0, Number(this.recForm.target_qps) || 0),
         sim_mode: (this.recForm.sim_mode || '').trim(),
+        fast_mode: !!this.recForm.fast_mode,
         enable_decode_kv_offload: !!this.recForm.enable_decode_kv_offload,
         compile_enabled: !!this.recForm.compile_enabled,
         include_unpublished: !!this.recForm.include_unpublished,
@@ -1337,7 +1500,7 @@ const app = createApp({
             this.recLoading = false;
             this.simJob = { ...(this.simJob || {}), status: 'failed', error: pollErr.message };
           }
-        }, 1200);
+        }, this.recForm.fast_mode ? 350 : 1200);
       } catch (e) {
         this.recLoading = false;
         this.simJob = { status: 'failed', progress_text: '仿真任务启动失败', error: e.message };

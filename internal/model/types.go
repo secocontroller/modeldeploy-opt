@@ -276,6 +276,7 @@ type RecommendRequest struct {
 	TargetTPOTMS         float64               `json:"target_tpot_ms"`
 	TargetThroughputTPS  float64               `json:"target_throughput_tps,omitempty"`
 	EngineName           string                `json:"engine_name,omitempty"`
+	EngineVersion        string                `json:"engine_version,omitempty"`
 	DeployMode           string                `json:"deploy_mode,omitempty"`
 	Quantization         string                `json:"quantization,omitempty"`
 	MultimodalEnabled    bool                  `json:"multimodal_enabled,omitempty"`
@@ -308,6 +309,7 @@ type RecommendRequest struct {
 	SpeculativeMethod      string  `json:"speculative_method,omitempty"`
 	NumSpeculativeTokens   int     `json:"num_speculative_tokens,omitempty"`
 	CompileEnabled         bool    `json:"compile_enabled,omitempty"`
+	FastSimMode            bool    `json:"fast_mode,omitempty"`
 }
 
 // SimConfigDiff documents one baseline-to-optimizer configuration change.
@@ -321,8 +323,9 @@ type SimConfigDiff struct {
 // SimulationOptimizeResult is the structured throughput-optimizer outcome used by recipe generation.
 type SimulationOptimizeResult struct {
 	Status                  string          `json:"status"` // OK | NO_FEASIBLE | FAILED
-	BackendMode             string          `json:"backend_mode,omitempty"` // http | cli
+	BackendMode             string          `json:"backend_mode,omitempty"` // http | cli | mock
 	RemoteJobID             string          `json:"remote_job_id,omitempty"`
+	InputParams             map[string]any  `json:"input_params,omitempty"`
 	Engine                  string          `json:"engine"`
 	Mode                    string          `json:"mode"` // aggregation | pd_ratio | disagg_prefill | disagg_decode
 	MetricKind              string          `json:"metric_kind"`
@@ -382,10 +385,11 @@ type SimulationJobStatus struct {
 	RemoteJobID  string                    `json:"remote_job_id,omitempty"`
 	BaselineID   int64                     `json:"baseline_id"`
 	Status       string                    `json:"status"` // pending | running | succeeded | failed | cancelled
-	BackendMode  string                    `json:"backend_mode,omitempty"` // http | cli
+	BackendMode  string                    `json:"backend_mode,omitempty"` // http | cli | mock
 	Progress     float64                   `json:"progress"`
 	ProgressText string                    `json:"progress_text,omitempty"`
 	ElapsedSec   float64                   `json:"elapsed_sec"`
+	InputParams  map[string]any            `json:"input_params,omitempty"`
 	Simulation   *SimulationOptimizeResult `json:"simulation,omitempty"`
 	Recipe       *DeploymentRecipe         `json:"recipe,omitempty"`
 	Error        string                    `json:"error,omitempty"`
@@ -415,7 +419,8 @@ type GapItem struct {
 type MatchCandidate struct {
 	Baseline       ScenarioBaseline `json:"baseline"`
 	TotalScore     float64          `json:"total_score"`
-	MatchGrade     string           `json:"match_grade"` // Exact/High/Medium/Reference
+	MatchTier      string           `json:"match_tier,omitempty"` // T0 (直接复用) | T1 (可迁移适配) | T2 (风险参考)
+	MatchGrade     string           `json:"match_grade"`          // Exact/High/Medium/Reference
 	Breakdown      ScoreBreakdown   `json:"breakdown"`
 	SLAFeasibility string           `json:"sla_feasibility"` // LIKELY_PASS, NEEDS_TUNING, AT_RISK
 	Gaps           []GapItem        `json:"gaps"`

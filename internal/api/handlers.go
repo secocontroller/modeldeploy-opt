@@ -817,12 +817,13 @@ func simulationCacheKey(req model.RecommendRequest, b model.ScenarioBaseline) st
 	if req.DeployHardwareConfig != nil && req.DeployHardwareConfig.TotalCards > 0 {
 		total = req.DeployHardwareConfig.TotalCards
 	}
-	return fmt.Sprintf("%d|%d|%s|%d|%d|%d|%d|%.3f|%.3f|%.3f|%.3f|%d|%v|%v|%s|%s|%d|%v|%s|%s",
+	isMock := req.FastSimMode || engine.MSModelingMockMode()
+	return fmt.Sprintf("%d|%d|%s|%d|%d|%d|%d|%.3f|%.3f|%.3f|%.3f|%d|%v|%v|%s|%s|%d|%v|%s|%s|%v",
 		b.ID, req.CardID, req.ChipModel, total, req.InputLen, req.OutputLen, req.Concurrency,
 		req.PrefixCacheHitRatio, req.TargetQPS, req.TargetTTFTMS, req.TargetTPOTMS,
 		req.MaxBatchedTokens, req.EnableDecodeKVOffload, req.EnablePrefillKVOffload,
 		req.SimMode, req.SpeculativeMethod, req.NumSpeculativeTokens, req.CompileEnabled,
-		req.Quantization, b.DeployMode)
+		req.Quantization, b.DeployMode, isMock)
 }
 
 func (h *Handler) lookupSimCache(key string) *model.SimulationOptimizeResult {

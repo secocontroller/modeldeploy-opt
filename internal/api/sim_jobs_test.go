@@ -156,6 +156,14 @@ func TestAsyncSimJobsAndBundleIntegration(t *testing.T) {
 	if job.JobID == "" {
 		t.Fatalf("missing job_id: %s", rec.Body.String())
 	}
+	if len(job.InputParams) == 0 {
+		t.Fatalf("expected input_params immediately in 202 response, got %+v", job)
+	}
+	for _, k := range []string{"model-id", "device", "num-devices", "input-length", "output-length"} {
+		if _, ok := job.InputParams[k]; !ok {
+			t.Fatalf("missing expected input_params key %q in %+v", k, job.InputParams)
+		}
+	}
 
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
@@ -171,6 +179,12 @@ func TestAsyncSimJobsAndBundleIntegration(t *testing.T) {
 	if job.Status != "succeeded" || job.Recipe == nil || !job.Recipe.FromSimulation {
 		t.Fatalf("job did not succeed cleanly: %+v", job)
 	}
+	if len(job.Simulation.InputParams) == 0 {
+		t.Fatalf("expected simulation.input_params to be populated on completion, got %+v", job.Simulation)
+	}
+	if len(job.Simulation.ConfigDiffs) == 0 {
+		t.Fatalf("expected simulation.config_diffs to be populated on completion, got %+v", job.Simulation)
+	}
 	if job.Simulation.RecommendedTotalDevices != 32 {
 		t.Fatalf("expected 32 recommended devices for 9 QPS @ 4.5 QPS/16cards, got %+v", job.Simulation)
 	}
@@ -181,6 +195,42 @@ func TestAsyncSimJobsAndBundleIntegration(t *testing.T) {
 	mux.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected cache hit HTTP 200, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	var cachedJob model.SimulationJobStatus
+	_ = json.Unmarshal(rec.Body.Bytes(), &cachedJob)
+	if len(cachedJob.InputParams) == 0 {
+		t.Fatalf("expected cache hit response to include input_params, got %+v", cachedJob)
+	}
+
+	// 3b. Verify fast/mock simulation job returns input_params immediately and populates diffs on completion
+	mockPayload := payload
+	mockPayload.InputLen = 4096
+	mockPayload.FastSimMode = true
+	rawMock, _ := json.Marshal(mockPayload)
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/recommend/simulate/jobs", bytes.NewReader(rawMock))
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("fast mock job code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var mockJob model.SimulationJobStatus
+	_ = json.Unmarshal(rec.Body.Bytes(), &mockJob)
+	if len(mockJob.InputParams) == 0 {
+		t.Fatalf("expected fast mock job 202 response to include input_params, got %+v", mockJob)
+	}
+	mockDeadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(mockDeadline) {
+		req = httptest.NewRequest(http.MethodGet, "/api/v1/recommend/simulate/jobs/"+mockJob.JobID, nil)
+		rec = httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		_ = json.Unmarshal(rec.Body.Bytes(), &mockJob)
+		if mockJob.Status == "succeeded" || mockJob.Status == "failed" {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if mockJob.Status != "succeeded" || mockJob.Simulation == nil || len(mockJob.Simulation.InputParams) == 0 || len(mockJob.Simulation.ConfigDiffs) == 0 {
+		t.Fatalf("expected fast mock job to succeed with input_params and config_diffs, got %+v", mockJob)
 	}
 
 	// 4. Download bundle with use_simulation:true and inspect packaged scripts

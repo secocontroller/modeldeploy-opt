@@ -436,3 +436,130 @@ func TestRunThroughputOptimizerHTTPScenarios(t *testing.T) {
 		t.Fatalf("expected cancel call, err=%v cancelCalled=%d", err, cancelCalled.Load())
 	}
 }
+
+func TestRunThroughputOptimizerMock(t *testing.T) {
+	spec := &model.ModelSpec{Name: "DeepSeek-V4.1-Flash", Code: "deepseek-v4.1-flash", SimulationSupported: true}
+	fp16 := 486.0
+	card := &model.AICardProfile{ChipModel: "Ascend 950PR", HBMCapacityGB: 128, FP16BF16TFLOPS: &fp16, SimHardwareName: "ATLAS_950PR_32C_128G"}
+
+	// 1. PD Ratio mode (2N16C PD baseline)
+	pdBase := model.ScenarioBaseline{
+		Code:               "BL-DSV41F-950PR-2N16C-PD-001",
+		ModelName:          "DeepSeek-V4.1-Flash",
+		DeployMode:         "PD-Disaggregated",
+		NodeCount:          2,
+		NPUsPerNode:        8,
+		TotalNPUs:          16,
+		InputLenAvg:        16384,
+		OutputLenAvg:       1024,
+		Concurrency:        64,
+		TTFTP90MS:          128.5,
+		TPOTP90MS:          8.6,
+		TotalThroughputTPS: 6800,
+		Quantization:       "FP8",
+		ParallelConfig: model.ParallelConfig{
+			Prefill: &model.RoleParallelConfig{NPUs: 8, TP: 1, PP: 1, DP: 8},
+			Decode:  &model.RoleParallelConfig{NPUs: 8, TP: 1, PP: 1, DP: 8},
+		},
+	}
+	pdReq := model.RecommendRequest{
+		TotalNPUs:    16,
+		InputLen:     16384,
+		OutputLen:    1024,
+		Concurrency:  64,
+		TargetTTFTMS: 150,
+		TargetTPOTMS: 10,
+		FastSimMode:  true,
+	}
+	var pdSteps int
+	pdRes, err := RunThroughputOptimizerMock(context.Background(), pdReq, pdBase, spec, card, func(progress float64, text string, remoteJobID string) {
+		pdSteps++
+	})
+	if err != nil {
+		t.Fatalf("mock pd_ratio failed: %v", err)
+	}
+	if pdRes.BackendMode != "mock" || pdRes.Status != "OK" || pdRes.Mode != "pd_ratio" {
+		t.Fatalf("unexpected pd_ratio mock meta: %+v", pdRes)
+	}
+	if pdRes.InputParams == nil || pdRes.InputParams["model-id"] == nil || pdRes.InputParams["device"] == nil || pdRes.InputParams["num-devices"] != 16 {
+		t.Fatalf("missing expected input_params: %+v", pdRes.InputParams)
+	}
+	if pdRes.TTFTMS <= 0 || pdRes.TPOTMS <= 0 || pdRes.ThroughputTPS <= 0 || pdRes.BalancedQPS <= 0 {
+		t.Fatalf("invalid pd_ratio mock metrics: %+v", pdRes)
+	}
+	if pdSteps < 4 {
+		t.Fatalf("expected progress callbacks, got %d", pdSteps)
+	}
+	if !strings.Contains(pdRes.SummaryNote, "快速模拟模式") {
+		t.Fatalf("expected mock note prefix, got %q", pdRes.SummaryNote)
+	}
+	pdRecipe := &model.DeploymentRecipe{}
+	ApplySimulationToRecipe(pdRecipe, pdReq, pdBase, pdRes)
+	if !pdRecipe.FromSimulation || pdRecipe.Simulation == nil || pdRecipe.Simulation.BackendMode != "mock" {
+		t.Fatalf("ApplySimulationToRecipe failed for pd mock: %+v", pdRecipe)
+	}
+
+	// 2. Aggregation mode (1N8C colocated baseline)
+	aggBase := model.ScenarioBaseline{
+		Code:               "BL-DSV41F-950PR-1N8C-COL-003",
+		ModelName:          "DeepSeek-V4.1-Flash",
+		DeployMode:         "Colocated",
+		NodeCount:          1,
+		NPUsPerNode:        8,
+		TotalNPUs:          8,
+		InputLenAvg:        8192,
+		OutputLenAvg:       1024,
+		Concurrency:        32,
+		TTFTP90MS:          175,
+		TPOTP90MS:          10.8,
+		TotalThroughputTPS: 3200,
+		Quantization:       "FP8",
+		ParallelConfig: model.ParallelConfig{
+			Colocated: &model.RoleParallelConfig{NPUs: 8, TP: 1, PP: 1, DP: 8},
+		},
+	}
+	aggReq := model.RecommendRequest{
+		TotalNPUs:    8,
+		InputLen:     8192,
+		OutputLen:    1024,
+		Concurrency:  32,
+		TargetTTFTMS: 200,
+		TargetTPOTMS: 12,
+		FastSimMode:  true,
+	}
+	aggRes, err := RunThroughputOptimizerMock(context.Background(), aggReq, aggBase, spec, card, nil)
+	if err != nil {
+		t.Fatalf("mock aggregation failed: %v", err)
+	}
+	if aggRes.BackendMode != "mock" || aggRes.Status != "OK" || aggRes.Mode != "aggregation" {
+		t.Fatalf("unexpected aggregation mock meta: %+v", aggRes)
+	}
+	if aggRes.TTFTMS <= 0 || aggRes.TPOTMS <= 0 || aggRes.ThroughputTPS <= 0 || aggRes.Parallel == "" {
+		t.Fatalf("invalid aggregation mock metrics: %+v", aggRes)
+	}
+	if aggRes.InputParams["num-devices"] != 8 {
+		t.Fatalf("expected num-devices=8, got %+v", aggRes.InputParams["num-devices"])
+	}
+	aggRecipe := &model.DeploymentRecipe{}
+	ApplySimulationToRecipe(aggRecipe, aggReq, aggBase, aggRes)
+	if !aggRecipe.FromSimulation || aggRecipe.ExpectedThroughput <= 0 {
+		t.Fatalf("ApplySimulationToRecipe failed for agg mock: %+v", aggRecipe)
+	}
+
+	// 3. Context cancellation handling
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if _, err := RunThroughputOptimizerMock(ctx, aggReq, aggBase, spec, card, nil); err == nil {
+		t.Fatal("expected context deadline exceeded error")
+	}
+
+	// 4. Env var MODBASELIB_MSMODELING_MODE=mock
+	t.Setenv("MODBASELIB_MSMODELING_MODE", "mock")
+	if !MSModelingMockMode() {
+		t.Fatal("expected MSModelingMockMode() to be true")
+	}
+	st := CheckMSModelingStatus(context.Background())
+	if !st.Available || st.Mode != "mock" {
+		t.Fatalf("expected mock status, got %+v", st)
+	}
+}

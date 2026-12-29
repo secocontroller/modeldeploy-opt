@@ -2133,6 +2133,97 @@ tr:hover td { background: #fafcff; }
   font-size: 12px;
   background: #ffffff;
 }
+.sim-param-panel {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed rgba(37, 99, 235, 0.25);
+}
+.sim-job-banner.is-failed .sim-param-panel {
+  border-top-color: rgba(220, 38, 38, 0.25);
+}
+.sim-job-banner.is-cancelled .sim-param-panel {
+  border-top-color: #cbd5e1;
+}
+.sim-param-title,
+.sim-section-subhead {
+  font-size: 12px;
+  font-weight: 700;
+  color: #334155;
+  margin-bottom: 8px;
+}
+.sim-param-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
+  gap: 6px;
+}
+.sim-param-chip {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 9px;
+  background: rgba(255, 255, 255, 0.92);
+  border: 1px solid #dbeafe;
+  border-radius: 6px;
+  min-width: 0;
+}
+.sim-diff-card .sim-param-chip {
+  border-color: #e2e8f0;
+  background: #f8fafc;
+}
+.sim-param-k {
+  font-size: 11px;
+  color: #64748b;
+  line-height: 1.2;
+}
+.sim-param-v {
+  font-size: 12px;
+  font-weight: 600;
+  color: #0f172a;
+  word-break: break-all;
+}
+.sim-result-section {
+  padding: 11px 13px;
+  background: #ffffff;
+  border-top: 1px solid #fde68a;
+}
+.sim-result-section:first-of-type {
+  border-top: none;
+}
+.sim-result-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
+  gap: 8px;
+}
+.sim-result-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 7px 10px;
+  border-radius: 7px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  min-width: 0;
+}
+.sim-result-item.is-wide {
+  grid-column: span 2;
+}
+.sim-result-item.is-highlight {
+  background: #eff6ff;
+  border-color: #bfdbfe;
+}
+.sim-result-k {
+  font-size: 11px;
+  color: #64748b;
+}
+.sim-result-v {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #0f172a;
+  word-break: break-word;
+}
+.sim-result-item.is-highlight .sim-result-v {
+  color: #1d4ed8;
+}
 .rec-dim-strip {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));

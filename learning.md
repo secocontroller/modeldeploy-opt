@@ -98,3 +98,17 @@
    - DeepSeek-V4 在 8K 输入下，即使用 `--compile` 和 DSpark，解析 TTFT 仍可能高于 250ms；CLI 此时不打印 Top 表，但 `--log-level info` 仍会留下各并行配置的 TTFT/TPOT/吞吐，配方侧应回收这些搜索行，并在无一满足 SLA 时回退到吞吐最高的配置且标记 AT_RISK。
    - 一次 DeepSeek-V4-Flash / 8 卡寻优在本机 CPU 仿真上大约需要 10–20 分钟，接口超时不能按普通推荐请求的秒级来设。
    - PD 基线的单实例卡数可能大于当前推荐场景配额（例如 8+8 对 8 卡）。此时应按目标卡数按比例收缩 Prefill/Decode 单实例卡数后继续配比寻优，不能直接 400 失败。
+   - 浏览器里点「基于仿真生成配方」会同步等待 throughput-optimizer。WSL 休眠、页面刷新或请求中断后，CLI 主进程可能退出，但 multiprocessing worker 会变成孤儿进程继续占 CPU/内存；验证中断后需要检查并清掉这些残留进程。HTTP 访问日志只在请求结束后才打印，长时间无 `POST /api/v1/recommend/recipe` 记录通常表示请求仍在跑或已被中途打断。
+19. **throughput-optimizer 可在性能上限内寻优，但原生 SLA 约束只有 TTFT 和 TPOT**：
+   - CLI/Web 用 `--ttft-limit`、`--tpot-limit` 过滤候选，再在满足约束的配置里按吞吐排序。混部和 PD 配比可同时限这两个指标；Prefill 单阶段只限 TTFT，Decode 单阶段只限 TPOT。
+   - 这两个上限比较的是解析平均 TTFT/TPOT。P50/P90、端到端时延、吞吐下限都不是该工具的原生过滤条件。
+   - ModBaseLib 会把推荐页的目标 TTFT/TPOT 传给仿真；若无一配置达标，会回退到吞吐最高的搜索行并标记 AT_RISK。目标 QPS 只用于事后容量规划换算建议卡数，`--max-concurrency` / `--max-batched-tokens` 是搜索空间约束。
+20. **目标 QPS 目前是容量规划输入，不能当作 throughput-optimizer 的硬性达标指标**：
+   - 仿真仍按给定卡数搜索最大吞吐；结束后用单实例均衡 QPS 做线性外推：`建议卡数 = ceil(目标QPS / 单实例QPS) × 当前仿真卡数`。
+   - msModeling CLI 没有 `--target-qps`，传入会报 `unrecognized arguments`。HTTP 作业参数校验只保留已知字段，多余的 `target-qps` 会被丢掉。
+   - 若要把 QPS 做成硬约束，需要平台在仿真后比较实例 QPS 与目标值，未达标则扩卡重跑或标记风险；当前实现没有这一步。
+21. **用户给出的 P50/P90 TTFT/TPOT 不能直接当作 throughput-optimizer 的均值上限**：
+   - 推荐匹配把目标 SLA 与基线实测 P90 比较；仿真却把同一组数字传给 `--ttft-limit` / `--tpot-limit`，而 optimizer 比较的是解析平均值。
+   - 若用户 SLA 是 P90，应先折算成均值预算再限定仿真：`均值上限 = P90上限 / k`，`k = 基线P90 / 基线Avg`。本库种子数据里 TTFT 的 k 大约在 1.20–1.25。
+   - 若用户 SLA 是 P50，P50 通常低于平均值，直接把 P50 当作均值上限会偏严；没有分布模型时，只能把仿真均值结果标为风险提示，最终仍以实机 P50/P90 验收。
+   - ServingCast YAML 仿真可以给出 P90，但当前「基于仿真生成配方」走的是 throughput-optimizer，拿不到分位数。
