@@ -2554,10 +2554,6 @@
                         <button type="button" class="cfg-view-seg-btn" :class="{ active: roleSpec('prefill').view_mode === 'script' }" @click="switchRoleConfigView('prefill', 'script')">脚本视图</button>
                       </div>
                       <button v-if="roleSpec('prefill').view_mode !== 'script'" type="button" class="btn btn-xs btn-outline" @click="fillRolePresetConfigItems('prefill')">填充常用项</button>
-                      <template v-else>
-                        <button type="button" class="btn btn-xs btn-outline" @click="triggerLocalFileImport('prefill_node_config')">导入本地文件</button>
-                        <button type="button" class="btn btn-xs btn-outline" @click="fillPracticeTemplate('prefill_node_config')">生成推荐脚本</button>
-                      </template>
                     </div>
                   </div>
                   <div v-if="roleSpec('prefill').view_mode !== 'script'">
@@ -2594,10 +2590,6 @@
                         <button type="button" class="cfg-view-seg-btn" :class="{ active: roleSpec('decode').view_mode === 'script' }" @click="switchRoleConfigView('decode', 'script')">脚本视图</button>
                       </div>
                       <button v-if="roleSpec('decode').view_mode !== 'script'" type="button" class="btn btn-xs btn-outline" @click="fillRolePresetConfigItems('decode')">填充常用项</button>
-                      <template v-else>
-                        <button type="button" class="btn btn-xs btn-outline" @click="triggerLocalFileImport('decode_node_config')">导入本地文件</button>
-                        <button type="button" class="btn btn-xs btn-outline" @click="fillPracticeTemplate('decode_node_config')">生成推荐脚本</button>
-                      </template>
                     </div>
                   </div>
                   <div v-if="roleSpec('decode').view_mode !== 'script'">
@@ -2675,10 +2667,6 @@
                         <button type="button" class="cfg-view-seg-btn" :class="{ active: roleSpec('colocated').view_mode === 'script' }" @click="switchRoleConfigView('colocated', 'script')">脚本视图</button>
                       </div>
                       <button v-if="roleSpec('colocated').view_mode !== 'script'" type="button" class="btn btn-xs btn-outline" @click="fillRolePresetConfigItems('colocated')">填充常用项</button>
-                      <template v-else>
-                        <button type="button" class="btn btn-xs btn-outline" @click="triggerLocalFileImport('colocated_node_config')">导入本地文件</button>
-                        <button type="button" class="btn btn-xs btn-outline" @click="fillPracticeTemplate('colocated_node_config')">生成推荐脚本</button>
-                      </template>
                     </div>
                   </div>
                   <div v-if="roleSpec('colocated').view_mode !== 'script'">
