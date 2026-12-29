@@ -1172,8 +1172,8 @@
         <button type="button" class="bl-step-item" :class="{ active: detailStep === 2, done: detailStep > 2 }" @click="detailStep = 2">
           <span class="bl-step-num">{{ detailStep > 2 ? '✓' : '2' }}</span>
           <div>
-            <div class="bl-step-title">部署架构与实测指标</div>
-            <div class="bl-step-sub">部署模式、并行策略与实测 SLA</div>
+            <div class="bl-step-title">部署架构</div>
+            <div class="bl-step-sub">部署模式与并行策略</div>
           </div>
         </button>
         <button type="button" class="bl-step-item" :class="{ active: detailStep === 3 }" @click="detailStep = 3">
@@ -1269,7 +1269,7 @@
             </div>
           </div>
 
-          <div class="bl-section" style="margin-bottom:0;">
+          <div class="bl-section">
             <h4>推理负载特征与 SLA 目标要求（{{ businessTypeLabel(detailBaseline.business_type) }}）</h4>
             <div v-if="detailBaseline.business_type === 'image_gen'" class="grid-3">
               <div class="bl-ro-field"><div class="bl-ro-label">分辨率</div><div class="bl-ro-val mono">{{ (detailBaseline.workload_profile && detailBaseline.workload_profile.resolution) || '—' }}</div></div>
@@ -1337,59 +1337,9 @@
               </div>
             </div>
           </div>
-        </div>
-
-        <!-- ========== STEP 2: 部署架构与实测指标 ========== -->
-        <div v-show="detailStep === 2">
-          <div class="bl-section">
-            <h4>部署模式与推理框架</h4>
-            <div class="grid-3" style="margin-bottom:12px;">
-              <div class="bl-ro-field">
-                <div class="bl-ro-label">部署模式</div>
-                <div class="bl-ro-val"><b>{{ deployModeLabel(detailBaseline.deploy_mode) }}</b></div>
-              </div>
-              <div class="bl-ro-field">
-                <div class="bl-ro-label">推理框架</div>
-                <div class="bl-ro-val"><b>{{ detailNormEngine }}</b></div>
-              </div>
-              <div class="bl-ro-field">
-                <div class="bl-ro-label">框架版本</div>
-                <div class="bl-ro-val mono">{{ detailBaseline.engine_version || '—' }}</div>
-              </div>
-            </div>
-            <div class="grid-2">
-              <div class="bl-ro-field">
-                <div class="bl-ro-label">精度策略</div>
-                <div class="bl-ro-val mono">{{ detailBaseline.quantization || '—' }}</div>
-              </div>
-              <div class="bl-ro-field">
-                <div class="bl-ro-label">拓扑摘要</div>
-                <div class="bl-ro-val mono">{{ detailBaseline.topology_summary || '—' }}</div>
-              </div>
-            </div>
-          </div>
-
-          <div class="bl-section">
-            <h4>并行策略配置</h4>
-            <div v-if="!detailParallelRoles.length" class="muted" style="font-size:12.5px;">暂无详细并行策略配置</div>
-            <div v-else class="role-grid">
-              <div v-for="r in detailParallelRoles" :key="r.label" class="role-card">
-                <div class="role-card-title">
-                  <span>{{ r.label }}</span>
-                  <span class="mono muted">{{ r.cfg.nodes }}N / {{ r.cfg.npus }}C</span>
-                </div>
-                <div class="mono" style="font-size:12.5px;">
-                  TP={{ r.cfg.tp }} · DP={{ r.cfg.dp }}<span v-if="r.cfg.pp"> · PP={{ r.cfg.pp }}</span> · EP={{ r.cfg.ep }}<span v-if="r.cfg.pcp"> · PCP={{ r.cfg.pcp }}</span>
-                </div>
-                <div class="muted" style="margin-top:4px; font-size:12px;">max_seqs={{ r.cfg.max_num_seqs }} · max_len={{ r.cfg.max_model_len }}</div>
-                <div v-if="r.cfg.moe_backend" class="muted" style="font-size:12px;">MoE: <span class="mono">{{ r.cfg.moe_backend }}</span></div>
-                <div v-if="r.cfg.enable_spec_decode" class="muted" style="font-size:12px;">投机解码: ON ({{ r.cfg.spec_tokens }} tokens)</div>
-              </div>
-            </div>
-          </div>
 
           <div class="bl-section" style="margin-bottom:0;">
-            <h4>实测 SLA 指标</h4>
+            <h4>实测SLA数据</h4>
             <div v-if="detailBaseline.business_type && detailBaseline.business_type !== 'text_gen'" class="grid-3">
               <div v-for="(line, li) in formatBaselineSLA(detailBaseline)" :key="'det-bsla-' + li" class="bl-ro-field">
                 <div class="bl-ro-label">实测 {{ line.label }}</div>
@@ -1431,6 +1381,57 @@
               </div>
             </div>
           </div>
+        </div>
+
+        <!-- ========== STEP 2: 部署架构 ========== -->
+        <div v-show="detailStep === 2">
+          <div class="bl-section">
+            <h4>部署模式与推理框架</h4>
+            <div class="grid-3" style="margin-bottom:12px;">
+              <div class="bl-ro-field">
+                <div class="bl-ro-label">部署模式</div>
+                <div class="bl-ro-val"><b>{{ deployModeLabel(detailBaseline.deploy_mode) }}</b></div>
+              </div>
+              <div class="bl-ro-field">
+                <div class="bl-ro-label">推理框架</div>
+                <div class="bl-ro-val"><b>{{ detailNormEngine }}</b></div>
+              </div>
+              <div class="bl-ro-field">
+                <div class="bl-ro-label">框架版本</div>
+                <div class="bl-ro-val mono">{{ detailBaseline.engine_version || '—' }}</div>
+              </div>
+            </div>
+            <div class="grid-2">
+              <div class="bl-ro-field">
+                <div class="bl-ro-label">精度策略</div>
+                <div class="bl-ro-val mono">{{ detailBaseline.quantization || '—' }}</div>
+              </div>
+              <div class="bl-ro-field">
+                <div class="bl-ro-label">拓扑摘要</div>
+                <div class="bl-ro-val mono">{{ detailBaseline.topology_summary || '—' }}</div>
+              </div>
+            </div>
+          </div>
+
+          <div class="bl-section" style="margin-bottom:0;">
+            <h4>并行策略配置</h4>
+            <div v-if="!detailParallelRoles.length" class="muted" style="font-size:12.5px;">暂无详细并行策略配置</div>
+            <div v-else class="role-grid">
+              <div v-for="r in detailParallelRoles" :key="r.label" class="role-card">
+                <div class="role-card-title">
+                  <span>{{ r.label }}</span>
+                  <span class="mono muted">{{ r.cfg.nodes }}N / {{ r.cfg.npus }}C</span>
+                </div>
+                <div class="mono" style="font-size:12.5px;">
+                  TP={{ r.cfg.tp }} · DP={{ r.cfg.dp }}<span v-if="r.cfg.pp"> · PP={{ r.cfg.pp }}</span> · EP={{ r.cfg.ep }}<span v-if="r.cfg.pcp"> · PCP={{ r.cfg.pcp }}</span>
+                </div>
+                <div class="muted" style="margin-top:4px; font-size:12px;">max_seqs={{ r.cfg.max_num_seqs }} · max_len={{ r.cfg.max_model_len }}</div>
+                <div v-if="r.cfg.moe_backend" class="muted" style="font-size:12px;">MoE: <span class="mono">{{ r.cfg.moe_backend }}</span></div>
+                <div v-if="r.cfg.enable_spec_decode" class="muted" style="font-size:12px;">投机解码: ON ({{ r.cfg.spec_tokens }} tokens)</div>
+              </div>
+            </div>
+          </div>
+
         </div>
 
         <!-- ========== STEP 3: 交付件 ========== -->
@@ -2105,8 +2106,8 @@
         <button type="button" class="bl-step-item" :class="{ active: newBlStep === 2, done: newBlStep > 2 }" @click="goNewBlStep(2)">
           <span class="bl-step-num">{{ newBlStep > 2 ? '✓' : '2' }}</span>
           <div>
-            <div class="bl-step-title">部署架构与实测指标</div>
-            <div class="bl-step-sub">选择部署模式、并行策略与实测 SLA</div>
+            <div class="bl-step-title">部署架构</div>
+            <div class="bl-step-sub">选择部署模式与并行策略</div>
           </div>
         </button>
         <button type="button" class="bl-step-item" :class="{ active: newBlStep === 3 }" @click="goNewBlStep(3)">
@@ -2211,7 +2212,7 @@
             </div>
           </div>
 
-          <div class="bl-section" style="margin-bottom:0;">
+          <div class="bl-section">
             <div style="display:flex; justify-content:space-between; align-items:center; gap:12px; margin-bottom:10px; flex-wrap:wrap;">
               <h4 style="margin:0;">推理负载与 SLA 目标</h4>
               <div style="display:flex; align-items:center; gap:8px;">
@@ -2317,7 +2318,7 @@
                   <span>{{ m.name }}<span v-if="m.unit"> ({{ m.unit }})</span></span>
                   <button type="button" class="sla-del-btn" @click="removeNewBlSlaReqMetric(idx)">删除</button>
                 </label>
-                <input class="form-control" v-model="m.target" placeholder="目标值" />
+                <input class="form-control" v-model="m.target" @input="syncInheritedSlaMetrics" placeholder="目标值" />
               </div>
             </div>
             <div v-else-if="newBlForm.business_type === 'image_gen'" class="grid-2">
@@ -2355,11 +2356,86 @@
               </div>
             </div>
           </div>
+
+          <div class="bl-section" style="margin-bottom:0;">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:12px; margin-bottom:10px; flex-wrap:wrap;">
+              <h4 style="margin:0;">实测SLA数据</h4>
+              <button type="button" class="btn btn-xs btn-outline" @click="addNewBlSlaResMetric">+ 添加自定义指标</button>
+            </div>
+
+            <div v-if="showAddSlaRes" class="sla-add-inline">
+              <input class="form-control" v-model="newSlaResDraft.name" placeholder="指标名，如 HBM峰值 / QPS" @keyup.enter="confirmAddSlaResMetric" />
+              <input class="form-control" v-model="newSlaResDraft.unit" placeholder="单位，如 GB" @keyup.enter="confirmAddSlaResMetric" />
+              <button type="button" class="btn btn-sm btn-primary" @click="confirmAddSlaResMetric">确认添加</button>
+              <button type="button" class="btn btn-sm btn-outline" @click="showAddSlaRes = false">取消</button>
+            </div>
+
+            <div v-if="(newBlForm.business_type || 'text_gen') === 'text_gen'" class="grid-2">
+              <div class="form-group">
+                <label>
+                  实测 TTFT P90 (ms)
+                  <span v-if="newBlForm.target_ttft_ms > 0" class="sla-target-hint">目标 ≤ {{ newBlForm.target_ttft_ms }}</span>
+                </label>
+                <input type="number" step="0.1" class="form-control" v-model.number="newBlForm.ttft_p90_ms" min="0" placeholder="如 128.5" />
+              </div>
+              <div class="form-group">
+                <label>
+                  实测 TPOT P90 (ms)
+                  <span v-if="newBlForm.target_tpot_ms > 0" class="sla-target-hint">目标 ≤ {{ newBlForm.target_tpot_ms }}</span>
+                </label>
+                <input type="number" step="0.1" class="form-control" v-model.number="newBlForm.tpot_p90_ms" min="0" placeholder="如 8.6" />
+              </div>
+              <div v-for="(m, idx) in newBlForm.sla_res_custom" :key="'sla-res-'+idx" class="form-group">
+                <label class="sla-label-row">
+                  <span>
+                    {{ m.name }}<span v-if="m.unit"> ({{ m.unit }})</span>
+                    <span v-if="m.target_ref" class="sla-target-hint">目标: {{ m.target_ref }}</span>
+                  </span>
+                  <button v-if="!m.inherited" type="button" class="sla-del-btn" @click="removeNewBlSlaResMetric(idx)">删除</button>
+                </label>
+                <input class="form-control" v-model="m.measured" placeholder="实测值" />
+              </div>
+            </div>
+            <div v-else-if="newBlForm.business_type === 'image_gen'" class="grid-2">
+              <div class="form-group">
+                <label>实测 E2E 时延 (s)</label>
+                <input type="number" step="0.1" class="form-control" v-model.number="newBlForm.sla_achieved.e2e_latency_s" min="0" placeholder="如 3.2" />
+              </div>
+              <div class="form-group">
+                <label>实测吞吐 (img/min)</label>
+                <input type="number" step="0.5" class="form-control" v-model.number="newBlForm.sla_achieved.images_per_min" min="0" placeholder="如 18.5" />
+              </div>
+            </div>
+            <div v-else-if="newBlForm.business_type === 'audio_interactive'" class="grid-3">
+              <div class="form-group">
+                <label>实测首包 TTFA (ms)</label>
+                <input type="number" step="10" class="form-control" v-model.number="newBlForm.sla_achieved.ttfa_ms" min="0" placeholder="如 240" />
+              </div>
+              <div class="form-group">
+                <label>实测实时率 RTF</label>
+                <input type="number" step="0.01" class="form-control" v-model.number="newBlForm.sla_achieved.rtf" min="0" placeholder="如 0.25" />
+              </div>
+              <div class="form-group">
+                <label>实测 QPS (req/s)</label>
+                <input type="number" step="0.5" class="form-control" v-model.number="newBlForm.sla_achieved.qps" min="0" placeholder="如 16" />
+              </div>
+            </div>
+            <div v-else-if="newBlForm.business_type === 'video_gen'" class="grid-2">
+              <div class="form-group">
+                <label>实测 E2E 时延 (s)</label>
+                <input type="number" step="0.5" class="form-control" v-model.number="newBlForm.sla_achieved.e2e_latency_s" min="0" placeholder="如 28" />
+              </div>
+              <div class="form-group">
+                <label>实测吞吐 (vid/min)</label>
+                <input type="number" step="0.1" class="form-control" v-model.number="newBlForm.sla_achieved.videos_per_min" min="0" placeholder="如 2.1" />
+              </div>
+            </div>
+          </div>
         </div>
 
-        <!-- ========== STEP 2: 部署架构与实测指标 ========== -->
+        <!-- ========== STEP 2: 部署架构 ========== -->
         <div v-show="newBlStep === 2">
-          <div class="bl-section">
+          <div class="bl-section" style="margin-bottom:0;">
             <h4>选择部署模式（决定第 3 步交付件结构）</h4>
             <div class="deploy-mode-grid">
               <div class="deploy-mode-card" :class="{ active: !isNewBlPDDisagg }" @click="selectNewBlDeployMode('Colocated')">
@@ -2467,80 +2543,6 @@
             </div>
           </div>
 
-          <div class="bl-section" style="margin-bottom:0;">
-            <div class="bl-subtitle" style="margin-bottom:10px;">
-              <span>实测 SLA 指标（默认继承第 1 步目标项）</span>
-              <button type="button" class="btn btn-xs btn-outline" @click="addNewBlSlaResMetric">+ 添加自定义指标</button>
-            </div>
-
-            <div v-if="showAddSlaRes" class="sla-add-inline">
-              <input class="form-control" v-model="newSlaResDraft.name" placeholder="指标名，如 HBM峰值 / QPS" @keyup.enter="confirmAddSlaResMetric" />
-              <input class="form-control" v-model="newSlaResDraft.unit" placeholder="单位，如 GB" @keyup.enter="confirmAddSlaResMetric" />
-              <button type="button" class="btn btn-sm btn-primary" @click="confirmAddSlaResMetric">确认添加</button>
-              <button type="button" class="btn btn-sm btn-outline" @click="showAddSlaRes = false">取消</button>
-            </div>
-
-            <div v-if="(newBlForm.business_type || 'text_gen') === 'text_gen'" class="grid-2">
-              <div class="form-group">
-                <label>
-                  实测 TTFT P90 (ms)
-                  <span v-if="newBlForm.target_ttft_ms > 0" class="sla-target-hint">目标 ≤ {{ newBlForm.target_ttft_ms }}</span>
-                </label>
-                <input type="number" step="0.1" class="form-control" v-model.number="newBlForm.ttft_p90_ms" min="0" placeholder="如 128.5" />
-              </div>
-              <div class="form-group">
-                <label>
-                  实测 TPOT P90 (ms)
-                  <span v-if="newBlForm.target_tpot_ms > 0" class="sla-target-hint">目标 ≤ {{ newBlForm.target_tpot_ms }}</span>
-                </label>
-                <input type="number" step="0.1" class="form-control" v-model.number="newBlForm.tpot_p90_ms" min="0" placeholder="如 8.6" />
-              </div>
-              <div v-for="(m, idx) in newBlForm.sla_res_custom" :key="'sla-res-'+idx" class="form-group">
-                <label class="sla-label-row">
-                  <span>
-                    {{ m.name }}<span v-if="m.unit"> ({{ m.unit }})</span>
-                    <span v-if="m.target_ref" class="sla-target-hint">目标: {{ m.target_ref }}</span>
-                  </span>
-                  <button v-if="!m.inherited" type="button" class="sla-del-btn" @click="removeNewBlSlaResMetric(idx)">删除</button>
-                </label>
-                <input class="form-control" v-model="m.measured" placeholder="实测值" />
-              </div>
-            </div>
-            <div v-else-if="newBlForm.business_type === 'image_gen'" class="grid-2">
-              <div class="form-group">
-                <label>实测 E2E 时延 (s)</label>
-                <input type="number" step="0.1" class="form-control" v-model.number="newBlForm.sla_achieved.e2e_latency_s" min="0" placeholder="如 3.2" />
-              </div>
-              <div class="form-group">
-                <label>实测吞吐 (img/min)</label>
-                <input type="number" step="0.5" class="form-control" v-model.number="newBlForm.sla_achieved.images_per_min" min="0" placeholder="如 18.5" />
-              </div>
-            </div>
-            <div v-else-if="newBlForm.business_type === 'audio_interactive'" class="grid-3">
-              <div class="form-group">
-                <label>实测首包 TTFA (ms)</label>
-                <input type="number" step="10" class="form-control" v-model.number="newBlForm.sla_achieved.ttfa_ms" min="0" placeholder="如 240" />
-              </div>
-              <div class="form-group">
-                <label>实测实时率 RTF</label>
-                <input type="number" step="0.01" class="form-control" v-model.number="newBlForm.sla_achieved.rtf" min="0" placeholder="如 0.25" />
-              </div>
-              <div class="form-group">
-                <label>实测 QPS (req/s)</label>
-                <input type="number" step="0.5" class="form-control" v-model.number="newBlForm.sla_achieved.qps" min="0" placeholder="如 16" />
-              </div>
-            </div>
-            <div v-else-if="newBlForm.business_type === 'video_gen'" class="grid-2">
-              <div class="form-group">
-                <label>实测 E2E 时延 (s)</label>
-                <input type="number" step="0.5" class="form-control" v-model.number="newBlForm.sla_achieved.e2e_latency_s" min="0" placeholder="如 28" />
-              </div>
-              <div class="form-group">
-                <label>实测吞吐 (vid/min)</label>
-                <input type="number" step="0.1" class="form-control" v-model.number="newBlForm.sla_achieved.videos_per_min" min="0" placeholder="如 2.1" />
-              </div>
-            </div>
-          </div>
         </div>
 
         <!-- ========== STEP 3: 交付件工作台 ========== -->
