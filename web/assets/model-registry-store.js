@@ -4,11 +4,10 @@ window.ModelRegistryStore = (function () {
 
   const TASK_TYPE_OPTIONS = [
     '文本生成',
-    '多模态理解',
     '图像生成',
+    '语音交互',
     '视频生成',
-    '语音识别 / 合成',
-    '向量 / 重排'
+    '其它'
   ];
 
   const ARCH_TYPE_OPTIONS = [
@@ -99,7 +98,7 @@ window.ModelRegistryStore = (function () {
           hfModelId: 'deepseek-ai/DeepSeek-V4.1-Flash-1214',
           name: 'DeepSeek-V4.1-Flash',
           vendor: 'DeepSeek',
-          taskType: ['多模态理解'],
+          taskType: ['文本生成'],
           architectureType: ['MoE'],
           modalities: ['Text', 'Image'],
           parameterCount: '552B (16B/8B)',
@@ -133,7 +132,7 @@ window.ModelRegistryStore = (function () {
           hfModelId: 'zai-org/GLM-5.3-Flash',
           name: 'GLM-5.3-Flash',
           vendor: 'Zhipu AI',
-          taskType: ['多模态理解'],
+          taskType: ['文本生成'],
           architectureType: ['混合架构 (Hybrid)'],
           modalities: ['Text', 'Image', 'Video'],
           parameterCount: '320B (18B)',
@@ -150,7 +149,7 @@ window.ModelRegistryStore = (function () {
           hfModelId: 'tencent/Hy4.1-flash',
           name: 'Hy4.1-Flash',
           vendor: 'Tencent',
-          taskType: ['多模态理解'],
+          taskType: ['文本生成'],
           architectureType: ['MoE'],
           modalities: ['Text', 'Image'],
           parameterCount: '220B (12B)',
@@ -280,9 +279,27 @@ window.ModelRegistryStore = (function () {
   }
 
   function normalize(state) {
+    const taskTypeMap = {
+      '语音识别 / 合成': '语音交互',
+      '多模态理解': '其它',
+      '向量 / 重排': '其它'
+    };
+    const allowedTasks = new Set(TASK_TYPE_OPTIONS);
     (state.models || []).forEach(m => {
       if (Array.isArray(m.architectureType) && m.architectureType.length > 1) {
         m.architectureType = [m.architectureType[0]];
+      }
+      if (Array.isArray(m.taskType)) {
+        const seen = new Set();
+        const mapped = [];
+        m.taskType.forEach(t => {
+          const val = taskTypeMap[t] || (allowedTasks.has(t) ? t : '其它');
+          if (!seen.has(val)) {
+            seen.add(val);
+            mapped.push(val);
+          }
+        });
+        m.taskType = mapped.length ? mapped : ['文本生成'];
       }
       if (typeof m.simulationSupported !== 'boolean') {
         m.simulationSupported = false;
