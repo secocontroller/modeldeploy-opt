@@ -177,6 +177,7 @@ const app = createApp({
         deploy_mode: 'PD-Disaggregated', kv_pool_enabled: false, topology_summary: '', quantization: 'FP8', kv_cache_dtype: 'fp8',
         topology_spec: {
           p_instances: 1, d_instances: 1,
+          p_nodes_per_instance: 1, d_nodes_per_instance: 1,
           p_tp: 1, p_dp: 8, p_pp: 1, p_ep: 1, p_pcp: 1,
           d_tp: 1, d_dp: 8, d_pp: 1, d_ep: 1,
           c_tp: 8, c_dp: 1, c_pp: 1, c_ep: 1
@@ -189,6 +190,9 @@ const app = createApp({
         practice: {
           pd_same_artifacts: true,
           proxy_mode: 'custom',
+          kv_transfer_backend: 'Mooncake (RDMA)',
+          multi_node_launcher: 'dp_rpc',
+          weight_distribution: 'shared_fs',
           proxy_orchestration_api: '',
           proxy_interface_doc_url: '',
           proxy_interface_docs: [],
@@ -322,6 +326,20 @@ const app = createApp({
     },
     isNewBlPDDisagg() {
       return this.newBlForm.deploy_mode === 'PD-Disaggregated' || this.newBlForm.deploy_mode === 'PD-Memcache';
+    },
+    isNewBlMultiNode() {
+      return (Number(this.newBlForm && this.newBlForm.node_count) || 1) > 1;
+    },
+    newBlNodeAllocation() {
+      const ts = (this.newBlForm && this.newBlForm.topology_spec) || {};
+      const total = Math.max(1, Number(this.newBlForm && this.newBlForm.node_count) || 1);
+      if (!this.isNewBlPDDisagg) {
+        return { pNodes: 0, dNodes: 0, used: total, total, match: true };
+      }
+      const pNodes = Math.max(1, Number(ts.p_instances) || 1) * Math.max(1, Number(ts.p_nodes_per_instance) || 1);
+      const dNodes = Math.max(1, Number(ts.d_instances) || 1) * Math.max(1, Number(ts.d_nodes_per_instance) || 1);
+      const used = pNodes + dNodes;
+      return { pNodes, dNodes, used, total, match: used === total };
     },
     isNewBlMemcache() {
       return this.isNewBlPDDisagg && (Number(this.newBlForm.node_count) || 1) > 1 && !!(this.newBlForm.kv_pool_enabled || this.newBlForm.deploy_mode === 'PD-Memcache');
@@ -2540,6 +2558,10 @@ const app = createApp({
           { key: '--tensor-parallel-size', kind: 'arg', is_flag: false, defaultVal: '8', desc: '张量并行度 (Tensor Parallel)' },
           { key: '--data-parallel-size', kind: 'arg', is_flag: false, defaultVal: '1', desc: '数据并行度 (Data Parallel)' },
           { key: '--data-parallel-size-local', kind: 'arg', is_flag: false, defaultVal: '1', desc: '本节点数据并行副本数' },
+          { key: '--data-parallel-address', kind: 'arg', is_flag: false, defaultVal: '${HEAD_NODE_IP}', desc: '多节点 DP 主节点 IP' },
+          { key: '--data-parallel-rpc-port', kind: 'arg', is_flag: false, defaultVal: '${DP_RPC_PORT}', desc: '多节点 DP RPC 协调端口' },
+          { key: '--data-parallel-start-rank', kind: 'arg', is_flag: false, defaultVal: '${DP_START_RANK}', desc: '当前节点起始 DP Rank' },
+          { key: '--headless', kind: 'arg', is_flag: true, defaultVal: '', desc: '多节点从节点 Headless 模式' },
           { key: '--pipeline-parallel-size', kind: 'arg', is_flag: false, defaultVal: '1', desc: '流水线并行度 (Pipeline Parallel)' },
           { key: '--enable-expert-parallel', kind: 'arg', is_flag: true, defaultVal: '', desc: '启用专家并行 (EP)' },
           { key: '--pcp-size', kind: 'arg', is_flag: false, defaultVal: '1', desc: 'Prefill 上下文并行度 (PCP)' },
@@ -2685,7 +2707,11 @@ const app = createApp({
         { key: 'HCCL_BUFFSIZE', value: '1600' },
         { key: 'PYTORCH_NPU_ALLOC_CONF', value: 'expandable_segments:True' }
       ];
-      if (this.isNewBlMemcache) {
+      if (this.isNewBlMultiNode) {
+        items.push({ key: 'HCCL_CONNECT_TIMEOUT', value: '1800' });
+      }
+      const kvt = String((this.newBlForm && this.newBlForm.practice && this.newBlForm.practice.kv_transfer_backend) || '');
+      if (this.isNewBlMemcache || kvt.includes('Mooncake')) {
         items.push(
           { key: 'MOONCAKE_PROTOCOL', value: 'rdma' },
           { key: 'MOONCAKE_DEVICE', value: '${NIC_NAME}' }
@@ -3242,6 +3268,7 @@ const app = createApp({
         deploy_mode: 'PD-Disaggregated', kv_pool_enabled: false, topology_summary: '', quantization: 'FP8', kv_cache_dtype: 'fp8',
         topology_spec: {
           p_instances: 1, d_instances: 1,
+          p_nodes_per_instance: 1, d_nodes_per_instance: 1,
           p_tp: 1, p_dp: 8, p_pp: 1, p_ep: 1, p_pcp: 1,
           d_tp: 1, d_dp: 8, d_pp: 1, d_ep: 1,
           c_tp: 8, c_dp: 1, c_pp: 1, c_ep: 1
@@ -3254,6 +3281,9 @@ const app = createApp({
         practice: {
           pd_same_artifacts: true,
           proxy_mode: 'custom',
+          kv_transfer_backend: 'Mooncake (RDMA)',
+          multi_node_launcher: 'dp_rpc',
+          weight_distribution: 'shared_fs',
           proxy_orchestration_api: '',
           proxy_interface_doc_url: '',
           proxy_interface_docs: [],
@@ -3447,24 +3477,33 @@ const app = createApp({
           '#!/usr/bin/env bash',
           'set -euo pipefail',
           '',
-          'echo "=== [1/5] Ascend NPU 驱动 / 固件 / 卡数检查 ==="',
+          `echo "=== [1/${this.isNewBlMultiNode ? 6 : 5}] Ascend NPU 驱动 / 固件 / 卡数检查 ==="`,
           'npu-smi info',
           '',
-          'echo "=== [2/5] Host OS 与内核版本检查 ==="',
+          `echo "=== [2/${this.isNewBlMultiNode ? 6 : 5}] Host OS 与内核版本检查 ==="`,
           'cat /etc/os-release | grep -E "^(NAME|VERSION)=" || true',
           'uname -r',
           '',
-          'echo "=== [3/5] Host DDR 容量与锁页内存 (ulimit -l) 检查 ==="',
+          `echo "=== [3/${this.isNewBlMultiNode ? 6 : 5}] Host DDR 容量与锁页内存 (ulimit -l) 检查 ==="`,
           'free -g',
           'ulimit -l',
           '',
-          'echo "=== [4/5] 互联网卡 MTU 检查 ==="',
+          `echo "=== [4/${this.isNewBlMultiNode ? 6 : 5}] 互联网卡 MTU 检查 ==="`,
           'NIC="${NIC_NAME:-{{NIC_NAME}}}"',
           'ip link show "$NIC" | grep -E "mtu|state" || echo "请确认网卡名: $NIC"',
           '',
-          'echo "=== [5/5] 权重盘空间与独立 NVMe 检查 ==="',
+          `echo "=== [5/${this.isNewBlMultiNode ? 6 : 5}] 权重盘空间与独立 NVMe 检查 ==="`,
           'df -h',
-          'lsblk -d -o NAME,SIZE,MODEL,MOUNTPOINT'
+          'lsblk -d -o NAME,SIZE,MODEL,MOUNTPOINT',
+          ...(this.isNewBlMultiNode ? [
+            '',
+            'echo "=== [6/6] 跨节点网络、SSH 互信与时钟同步检查 ==="',
+            'command -v chronyc >/dev/null && chronyc tracking | head -n 5 || timedatectl status | grep -E "synchronized|NTP" || true',
+            'command -v ibv_devinfo >/dev/null && ibv_devinfo -l || command -v hccn_tool >/dev/null && echo "hccn_tool 已就绪" || true',
+            'for peer in "${PREFILL_HOST_IP:-}" "${DECODE_HOST_IP:-}"; do',
+            '  [ -n "$peer" ] && ping -c 2 -W 1 "$peer" >/dev/null && echo "连通 OK: $peer" || ([ -n "$peer" ] && echo "连通失败: $peer")',
+            'done'
+          ] : [])
         ].join('\n'),
         verify_script: this.isNewBlPDDisagg && this.newBlForm.practice.proxy_mode === 'custom'
           ? [
@@ -3777,11 +3816,22 @@ const app = createApp({
         if (this.newBlDeliverableTab === 'kv_pool') {
           this.newBlDeliverableTab = this.isNewBlPDDisagg ? 'prefill' : 'colocated';
         }
+      } else if (!this.isNewBlPDDisagg) {
+        this.newBlForm.deploy_mode = this.newBlForm.kv_pool_enabled ? 'PD-Memcache' : 'PD-Disaggregated';
+        this.newBlDeliverableTab = 'prefill';
       }
       this.newBlForm.npus_per_node = perNode;
       this.newBlForm.total_npus = cfg.total_cards;
       this.newBlForm.interconnect = cfg.interconnect_type + (cfg.inter_node_network ? ' / ' + cfg.inter_node_network : '');
       this.newBlForm.host_dram_gb = Number(cfg.host_ddr_gb) || 0;
+    },
+    weightDistributionLabel(val) {
+      return val === 'local_sync' ? '各节点本地盘同步' : '共享存储挂载 (NFS/Lustre/SFS)';
+    },
+    multiNodeLauncherLabel(val) {
+      if (val === 'ray') return 'Ray Cluster';
+      if (val === 'ssh_script') return 'SSH 分布式脚本';
+      return 'vLLM DP-RPC (Headless)';
     },
     hasHostRequirements(hr) {
       if (!hr || typeof hr !== 'object') return false;
@@ -4109,7 +4159,7 @@ const app = createApp({
         const parallelConfig = this.isNewBlPDDisagg
           ? {
               prefill: {
-                nodes: Math.max(1, Number(ts.p_instances) || 1),
+                nodes: Math.max(1, Number(ts.p_instances) || 1) * (this.isNewBlMultiNode ? Math.max(1, Number(ts.p_nodes_per_instance) || 1) : 1),
                 npus: Math.max(1, (Number(ts.p_tp) || 1) * (Number(ts.p_dp) || 1) * (Number(ts.p_pp) || 1) * (Number(ts.p_pcp) || 1)),
                 tp: Math.max(1, Number(ts.p_tp) || 1),
                 dp: Math.max(1, Number(ts.p_dp) || 1),
@@ -4124,7 +4174,7 @@ const app = createApp({
                 spec_tokens: Number(rsP.spec_tokens) || 0
               },
               decode: {
-                nodes: Math.max(1, Number(ts.d_instances) || 1),
+                nodes: Math.max(1, Number(ts.d_instances) || 1) * (this.isNewBlMultiNode ? Math.max(1, Number(ts.d_nodes_per_instance) || 1) : 1),
                 npus: Math.max(1, (Number(ts.d_tp) || 1) * (Number(ts.d_dp) || 1) * (Number(ts.d_pp) || 1)),
                 tp: Math.max(1, Number(ts.d_tp) || 1),
                 dp: Math.max(1, Number(ts.d_dp) || 1),

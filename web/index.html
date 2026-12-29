@@ -1407,6 +1407,20 @@
                 <div class="bl-ro-val mono">{{ detailBaseline.engine_version || '—' }}</div>
               </div>
             </div>
+            <div v-if="(detailBaseline.node_count || 1) > 1 && isDetailPDDisagg" class="grid-3" style="margin-top:12px;">
+              <div class="bl-ro-field">
+                <div class="bl-ro-label">节点间网络</div>
+                <div class="bl-ro-val mono">{{ (detailBaselineProfile.deploy_hardware_config && detailBaselineProfile.deploy_hardware_config.inter_node_network) || detailBaseline.interconnect || '—' }}</div>
+              </div>
+              <div class="bl-ro-field">
+                <div class="bl-ro-label">KV 传输后端</div>
+                <div class="bl-ro-val mono">{{ detailPractice.kv_transfer_backend || 'Mooncake (RDMA)' }}</div>
+              </div>
+              <div class="bl-ro-field">
+                <div class="bl-ro-label">多节点编排方式</div>
+                <div class="bl-ro-val">{{ multiNodeLauncherLabel(detailPractice.multi_node_launcher) }}</div>
+              </div>
+            </div>
           </div>
 
           <div class="bl-section">
@@ -1642,6 +1656,7 @@
               <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
                 <h4 style="margin:0;">1. 镜像与模型权重</h4>
                 <span v-if="detailBaseline.quantization" class="badge badge-blue mono">精度：{{ detailBaseline.quantization }}</span>
+                <span v-if="(detailBaseline.node_count || 1) > 1" class="badge badge-gray">{{ weightDistributionLabel(detailPractice.weight_distribution) }}</span>
               </div>
               <span v-if="isDetailPDDisagg && detailIsPDSameArtifacts" class="badge badge-green">P/D 共用镜像与权重</span>
             </div>
@@ -2463,7 +2478,7 @@
           <div class="bl-section">
             <h4>选择部署模式</h4>
             <div class="deploy-mode-grid">
-              <div class="deploy-mode-card" :class="{ active: !isNewBlPDDisagg }" @click="selectNewBlDeployMode('Colocated')">
+              <div v-if="!isNewBlMultiNode" class="deploy-mode-card" :class="{ active: !isNewBlPDDisagg }" @click="selectNewBlDeployMode('Colocated')">
                 <div class="deploy-mode-title">
                   <span>PD混合</span>
                   <span v-if="!isNewBlPDDisagg" class="badge badge-blue">当前</span>
@@ -2513,16 +2528,56 @@
               </div>
             </div>
 
-            <div v-if="isNewBlPDDisagg" style="display:flex; align-items:center; justify-content:flex-start; gap:10px; flex-wrap:wrap; margin-top:12px; padding:8px 12px; background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px;">
-              <span style="font-size:12.5px; font-weight:700; color:#1e293b;">PD 实例配比</span>
-              <div class="topo-ratio-item">
-                <span>P 实例数</span>
-                <input type="number" class="form-control" v-model.number="newBlForm.topology_spec.p_instances" min="1" />
+            <div v-if="isNewBlPDDisagg" style="display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; margin-top:12px; padding:8px 12px; background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px;">
+              <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+                <span style="font-size:12.5px; font-weight:700; color:#1e293b;">PD 实例配比</span>
+                <div class="topo-ratio-item">
+                  <span>P 实例数</span>
+                  <input type="number" class="form-control" v-model.number="newBlForm.topology_spec.p_instances" min="1" />
+                </div>
+                <div v-if="isNewBlMultiNode" class="topo-ratio-item">
+                  <span>每P节点</span>
+                  <input type="number" class="form-control" v-model.number="newBlForm.topology_spec.p_nodes_per_instance" min="1" />
+                </div>
+                <span class="muted">×</span>
+                <div class="topo-ratio-item">
+                  <span>D 实例数</span>
+                  <input type="number" class="form-control" v-model.number="newBlForm.topology_spec.d_instances" min="1" />
+                </div>
+                <div v-if="isNewBlMultiNode" class="topo-ratio-item">
+                  <span>每D节点</span>
+                  <input type="number" class="form-control" v-model.number="newBlForm.topology_spec.d_nodes_per_instance" min="1" />
+                </div>
               </div>
-              <span class="muted">×</span>
-              <div class="topo-ratio-item">
-                <span>D 实例数</span>
-                <input type="number" class="form-control" v-model.number="newBlForm.topology_spec.d_instances" min="1" />
+              <span v-if="isNewBlMultiNode" class="badge mono" :class="newBlNodeAllocation.match ? 'badge-green' : 'badge-amber'">已分配 {{ newBlNodeAllocation.used }} / {{ newBlNodeAllocation.total }} 节点</span>
+            </div>
+
+            <div v-if="isNewBlPDDisagg && isNewBlMultiNode" class="grid-3" style="margin-top:12px;">
+              <div class="form-group" style="margin-bottom:0;">
+                <label>节点间网络</label>
+                <select class="form-control" v-model="newBlForm.deploy_hardware_config.inter_node_network">
+                  <option value="RoCE v2 400G">RoCE v2 400G</option>
+                  <option value="UB SuperPoD">UB SuperPoD</option>
+                  <option value="IB HDR/NDR">IB HDR/NDR</option>
+                  <option value="以太网 100G">以太网 100G</option>
+                </select>
+              </div>
+              <div class="form-group" style="margin-bottom:0;">
+                <label>KV 传输后端</label>
+                <select class="form-control" v-model="newBlForm.practice.kv_transfer_backend">
+                  <option value="Mooncake (RDMA)">Mooncake (RDMA)</option>
+                  <option value="Mooncake (TCP)">Mooncake (TCP)</option>
+                  <option value="HCCL Direct">HCCL Direct</option>
+                  <option value="LLMDataDist">LLMDataDist</option>
+                </select>
+              </div>
+              <div class="form-group" style="margin-bottom:0;">
+                <label>多节点编排方式</label>
+                <select class="form-control" v-model="newBlForm.practice.multi_node_launcher">
+                  <option value="dp_rpc">vLLM DP-RPC (Headless)</option>
+                  <option value="ray">Ray Cluster</option>
+                  <option value="ssh_script">SSH 分布式脚本</option>
+                </select>
               </div>
             </div>
           </div>
@@ -2565,6 +2620,9 @@
                       <button v-if="roleSpec('prefill').view_mode !== 'script'" type="button" class="btn btn-xs btn-outline" @click="fillRolePresetConfigItems('prefill')">填充常用项</button>
                     </div>
                   </div>
+                  <div v-if="isNewBlMultiNode && (newBlForm.topology_spec.p_nodes_per_instance || 1) > 1" style="margin-bottom:8px; padding:6px 10px; border-radius:6px; background:#eff6ff; border:1px solid #bfdbfe; color:#1e40af; font-size:11.5px;">
+                    单 P 实例跨 {{ newBlForm.topology_spec.p_nodes_per_instance }} 节点部署：可使用 <code class="mono">${HEAD_NODE_IP}</code> / <code class="mono">${NODE_RANK}</code> / <code class="mono">${DP_RPC_PORT}</code> 变量，由部署包 cluster.env 自动注入。
+                  </div>
                   <div v-if="roleSpec('prefill').view_mode !== 'script'">
                     <div v-if="!roleSpec('prefill').config_items.length" class="cfg-items-empty">
                       暂无配置项，可点击下方「+ 添加配置项」从内置参数选择或自定义，也可点击「填充常用项」或切至「脚本视图」直接粘贴启动脚本。
@@ -2600,6 +2658,9 @@
                       </div>
                       <button v-if="roleSpec('decode').view_mode !== 'script'" type="button" class="btn btn-xs btn-outline" @click="fillRolePresetConfigItems('decode')">填充常用项</button>
                     </div>
+                  </div>
+                  <div v-if="isNewBlMultiNode && (newBlForm.topology_spec.d_nodes_per_instance || 1) > 1" style="margin-bottom:8px; padding:6px 10px; border-radius:6px; background:#eff6ff; border:1px solid #bfdbfe; color:#1e40af; font-size:11.5px;">
+                    单 D 实例跨 {{ newBlForm.topology_spec.d_nodes_per_instance }} 节点部署：可使用 <code class="mono">${HEAD_NODE_IP}</code> / <code class="mono">${NODE_RANK}</code> / <code class="mono">${DP_RPC_PORT}</code> 变量，由部署包 cluster.env 自动注入。
                   </div>
                   <div v-if="roleSpec('decode').view_mode !== 'script'">
                     <div v-if="!roleSpec('decode').config_items.length" class="cfg-items-empty">
@@ -2953,6 +3014,17 @@
               </div>
             </template>
 
+            <div v-if="isNewBlMultiNode" style="margin-top:12px; padding:10px 12px; border-radius:8px; background:#f8fafc; border:1px solid #e2e8f0; display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap;">
+              <div>
+                <div style="font-size:12.5px; font-weight:600; color:#1e293b;">跨节点权重分发方式</div>
+                <div class="muted" style="font-size:11.5px; margin-top:2px;">无论共享挂载还是每节点同步，容器内权重路径统一固定为 <code class="mono">/models:ro</code>。</div>
+              </div>
+              <select class="form-control" style="width:240px;" v-model="newBlForm.practice.weight_distribution">
+                <option value="shared_fs">共享存储挂载 (NFS / Lustre / SFS)</option>
+                <option value="local_sync">各节点本地盘同步 (每节点独立下载)</option>
+              </select>
+            </div>
+
             <details style="margin-top:12px; padding-top:10px; border-top:1px dashed #e2e8f0;">
               <summary style="cursor:pointer; font-size:12.5px; font-weight:600; color:#334155; list-style:none;">▸ 高级：容器运行配置（docker run） <span class="muted" style="font-weight:400; font-size:11.5px; margin-left:6px;">默认使用昇腾标准容器模板，特殊挂载或参数时展开修改</span></summary>
               <div style="margin-top:10px;">
@@ -3018,6 +3090,9 @@
                   <button type="button" class="btn btn-xs btn-outline" @click="triggerLocalFileImport('preflight_script')">上传脚本文件</button>
                   <button type="button" class="btn btn-xs btn-outline" @click="fillPracticeTemplate('preflight_script')">填充标准模板</button>
                 </div>
+              </div>
+              <div v-if="isNewBlMultiNode" style="margin-bottom:8px; padding:6px 10px; border-radius:6px; background:#eff6ff; border:1px solid #bfdbfe; color:#1e40af; font-size:11.5px;">
+                多节点集群建议在预检脚本中包含 SSH 免密连通、节点间网卡 MTU 一致性及时间同步检查（点击「填充标准模板」可自动生成）。
               </div>
               <textarea class="form-control mono deliv-code-area" style="min-height:130px !important;" v-model="newBlForm.practice.preflight_script" placeholder="检查 npu-smi info、Host OS/内核、DDR 与 ulimit -l 锁页内存、网卡 MTU、权重盘/独立 NVMe 等宿主机环境约束"></textarea>
             </div>
@@ -3291,6 +3366,6 @@
 <script src="/assets/model-registry-store.js?v=20261229-01"></script>
 <script src="/assets/model-registry.js?v=20261229-06"></script>
 <script src="/assets/hardware-registry.js?v=20261229-07"></script>
-<script src="/assets/app.js?v=20261229-20"></script>
+<script src="/assets/app.js?v=20261229-21"></script>
 </body>
 </html>
