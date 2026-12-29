@@ -1184,7 +1184,7 @@ window.ModelRegistryComponent = {
               <div class="form-group">
                 <label>
                   模型 ID <span class="req">*</span>
-                  <span class="help-tip-icon" data-tip="HuggingFace 上的模型标识，如 Qwen/Qwen3-32B">?</span>
+                  <span class="help-tip-icon" data-tip="HuggingFace / ModelScope 模型标识（msModeling 采用 HuggingFace 风格 repo_id，如 deepseek-ai/DeepSeek-V4-Flash、Qwen/Qwen3-32B）">?</span>
                 </label>
                 <input class="form-control mono" v-model="modelForm.hfModelId" placeholder="如 Qwen/Qwen3-32B" />
                 <div v-if="modelErrors.hfModelId" class="field-error">{{ modelErrors.hfModelId }}</div>
