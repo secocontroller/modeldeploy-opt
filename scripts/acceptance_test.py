@@ -59,27 +59,37 @@ def api_bytes(path, method="GET", body=None):
 def main():
     print("=== AscendRecipe Commercial Acceptance Suite (AC-01 ~ AC-14) ===")
 
-    # AC-01: Base Assets — 8 multi-tier Ascend 950PR/950DT SKUs + 4 real models with aligned fields
+    # AC-01: Base Assets — exact 9 msModeling-aligned Ascend 950PR/950DT SKUs + 4 real models
     _, hdrs, cards = api("/api/v1/cards")
     assert hdrs.get("Cache-Control") == "no-store", f"Expected no-store, got {hdrs.get('Cache-Control')}"
-    assert len(cards) == 8, f"Expected 8 multi-tier cards, got {len(cards)}"
+    assert len(cards) == 9, f"Expected 9 msModeling-aligned cards, got {len(cards)}"
     card_chips = sorted(set(c["chip_model"] for c in cards))
     assert card_chips == ["Ascend 950DT", "Ascend 950PR"], f"Unexpected chips: {card_chips}"
     pr_cards = [c for c in cards if c["chip_model"] == "Ascend 950PR"]
     dt_cards = [c for c in cards if c["chip_model"] == "Ascend 950DT"]
-    assert len(pr_cards) == 4 and len(dt_cards) == 4, f"Expected 4 PR + 4 DT, got {len(pr_cards)} + {len(dt_cards)}"
-    assert sorted(set(c["hbm_capacity_gb"] for c in pr_cards)) == [112, 128]
+    assert len(pr_cards) == 5 and len(dt_cards) == 4, f"Expected 5 PR + 4 DT, got {len(pr_cards)} + {len(dt_cards)}"
+    assert sorted(set(c["hbm_capacity_gb"] for c in pr_cards)) == [84, 112, 128]
     assert sorted(set(c["cube_core_count"] for c in pr_cards)) == [28, 32]
     assert sorted(set(c["vector_core_count"] for c in pr_cards)) == [56, 64]
-    assert sorted(set(c["hbm_capacity_gb"] for c in dt_cards)) == [96, 128, 144]
-    assert sorted(set(c["cube_core_count"] for c in dt_cards)) == [28, 32, 36]
-    assert sorted(set(c["vector_core_count"] for c in dt_cards)) == [56, 64, 72]
-    assert sorted(set(c["fp32_tflops"] for c in cards)) == [47, 54, 58, 60]
-    card_950pr = next(c for c in pr_cards if c["card_name"] == "Ascend 950PR (32C/128G)")
-    card_950dt = next(c for c in dt_cards if c["card_name"] == "Ascend 950DT (36C/144G)")
-    assert card_950pr["sim_hardware_name"] == "ATLAS_950PR_32C_128G"
-    assert card_950dt["sim_hardware_name"] == "ATLAS_950DT_36C_144G"
-    print(f"[PASS] AC-01 Device Registry clean ({len(cards)} multi-tier SKUs: 4x 950PR + 4x 950DT, sim names aligned)")
+    assert sorted(set(c["hbm_capacity_gb"] for c in dt_cards)) == [96, 144]
+    assert sorted(set(c["cube_core_count"] for c in dt_cards)) == [28, 32]
+    assert sorted(set(c["vector_core_count"] for c in dt_cards)) == [56, 64]
+    assert sorted(set(c["fp16_bf16_tflops"] for c in cards)) == [378, 432]
+    assert sorted(set(c["fp32_tflops"] for c in cards)) == [189, 216]
+    assert sorted(set(c["fp8_tflops"] for c in cards)) == [756, 865]
+    assert sorted(set(c["mxfp4_tflops"] for c in cards)) == [1512, 1730]
+    card_950pr = next(c for c in pr_cards if c["card_name"] == "Ascend 950PR · Atlas 950 (32C/128G)")
+    card_950dt = next(c for c in dt_cards if c["card_name"] == "Ascend 950DT · Atlas 950 (32C/144G)")
+    assert card_950pr["sim_hardware_name"] == "ATLAS_950_486T_128G"
+    assert card_950dt["sim_hardware_name"] == "ATLAS_950_486T_144G"
+    expected_sim_names = {
+        "ATLAS_950_486T_128G", "ATLAS_850_486T_128G", "ATLAS_850_486T_112G",
+        "ATLAS_350_425T_112G", "ATLAS_350_425T_84G",
+        "ATLAS_950_486T_144G", "ATLAS_950_486T_96G",
+        "ATLAS_850E_486T_96G", "ATLAS_850E_425T_96G",
+    }
+    assert {c["sim_hardware_name"] for c in cards} == expected_sim_names
+    print(f"[PASS] AC-01 Device Registry aligned with msModeling ({len(cards)} SKUs: 5x 950PR + 4x 950DT)")
 
     _, _, models = api("/api/v1/models")
     model_names = sorted(m["name"] for m in models)
@@ -331,8 +341,8 @@ def main():
     # Confirm DB still clean after temp tests
     _, _, cards_after = api("/api/v1/cards")
     _, _, bls_after = api("/api/v1/baselines")
-    assert len(cards_after) == 8 and len(bls_after) == 9
-    print("[PASS] AC-14 Clean database state verified (8 multi-tier devices, 4 models, 9 baselines)")
+    assert len(cards_after) == 9 and len(bls_after) == 9
+    print("[PASS] AC-14 Clean database state verified (9 msModeling-aligned devices, 4 models, 9 baselines)")
     print("\n=== ALL 14 COMMERCIAL ACCEPTANCE GATES PASSED (14/14) ===")
 
 

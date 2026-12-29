@@ -22,225 +22,269 @@ func mustJSON(v any) json.RawMessage {
 	return json.RawMessage(b)
 }
 
-// defaultAICardProfiles returns the multi-tier Ascend 950PR & 950DT device catalog (Dense peak).
+// defaultAICardProfiles returns the exact 9 Ascend 950PR & 950DT device profiles aligned with
+// Ascend/msmodeling (tensor_cast/device.py, class A5).
 func defaultAICardProfiles() []model.AICardProfile {
-	precs := []string{"FP16", "BF16", "FP32", "FP8", "MXFP8", "MXFP4", "INT8", "W8A8", "W8A8C8", "W4A8", "W4A8C8"}
+	precs := []string{"FP16", "BF16", "FP32", "FP8", "HIF8", "MXFP8", "MXFP4", "INT8", "W8A8", "W8A8C8", "W4A8", "W4A8C8"}
 	return []model.AICardProfile{
-		// ---- Ascend 950PR (HiBL 1.0, PCIe标卡 / Atlas 350, 推理 Prefill & 推荐系统) ----
+		// ---- Ascend 950PR (5 profiles in msModeling A5: HiBL 1.0, 1.4~1.6 TB/s) ----
 		{
-			CardName:                 "Ascend 950PR (32C/128G)",
+			CardName:                 "Ascend 950PR · Atlas 950 (32C/128G)",
 			ChipModel:                "Ascend 950PR",
 			ArchGeneration:           "A5",
-			FormFactor:               "PCIe标卡",
+			FormFactor:               "超节点模组",
 			HBMCapacityGB:            128,
 			HBMBandwidthGBs:          1600,
-			FP16BF16TFLOPS:           f64(444),
-			FP32TFLOPS:               f64(54),
-			FP8TFLOPS:                f64(889),
-			INT8TOPS:                 f64(889),
-			MXFP4TFLOPS:              f64(1778),
+			FP16BF16TFLOPS:           f64(432),
+			FP32TFLOPS:               f64(216),
+			FP8TFLOPS:                f64(865),
+			INT8TOPS:                 f64(865),
+			MXFP4TFLOPS:              f64(1730),
 			AICoreCount:              iptr(32),
 			CubeCoreCount:            iptr(32),
 			VectorCoreCount:          iptr(64),
 			InterconnectProtocol:     "UB",
-			InterconnectBandwidthGBs: 2000,
-			HostInterface:            "PCIe Gen5 x16 (64GB/s)",
+			InterconnectBandwidthGBs: 840,
+			HostInterface:            "Host 112GB/s (msModeling)",
 			SupportedPrecisions:      precs,
 			HasOperatorProfile:       true,
-			SimHardwareName:          "ATLAS_950PR_32C_128G",
-			Description:              "昇腾 950PR 高配档位（Atlas 350 PCIe 标卡）：32 Cube Core / 64 Vector Core，128GB HiBL 1.0 内存（1.6 TB/s 带宽），UB 2.0 灵衢互联（2.0 TB/s 双向）。面向大模型推理 Prefill 与推荐系统。",
+			SimHardwareName:          "ATLAS_950_486T_128G",
+			Description:              "msModeling 官方画像 ATLAS_950_486T_128G（A5.Chip.C486T + M128G_1_6T，POD_1K 互联网格）：32 Cube / 64 Vector Core，128GB HBM（1.6 TB/s），FP16/BF16 432T / FP32(HF32) 216T / FP8·HIF8·INT8 865T / MXFP4 1730T，Host 112 GB/s。",
 		},
 		{
-			CardName:                 "Ascend 950PR (32C/112G)",
+			CardName:                 "Ascend 950PR · Atlas 850 (32C/128G)",
+			ChipModel:                "Ascend 950PR",
+			ArchGeneration:           "A5",
+			FormFactor:               "标准模组",
+			HBMCapacityGB:            128,
+			HBMBandwidthGBs:          1600,
+			FP16BF16TFLOPS:           f64(432),
+			FP32TFLOPS:               f64(216),
+			FP8TFLOPS:                f64(865),
+			INT8TOPS:                 f64(865),
+			MXFP4TFLOPS:              f64(1730),
+			AICoreCount:              iptr(32),
+			CubeCoreCount:            iptr(32),
+			VectorCoreCount:          iptr(64),
+			InterconnectProtocol:     "UB",
+			InterconnectBandwidthGBs: 840,
+			HostInterface:            "Host 112GB/s (msModeling)",
+			SupportedPrecisions:      precs,
+			HasOperatorProfile:       true,
+			SimHardwareName:          "ATLAS_850_486T_128G",
+			Description:              "msModeling 官方画像 ATLAS_850_486T_128G（A5.Chip.C486T + M128G_1_6T，SERVER_UB_1K 互联网格）：32 Cube / 64 Vector Core，128GB HBM（1.6 TB/s），FP16/BF16 432T / FP32(HF32) 216T / FP8·HIF8·INT8 865T / MXFP4 1730T，Host 112 GB/s。",
+		},
+		{
+			CardName:                 "Ascend 950PR · Atlas 850 (32C/112G)",
+			ChipModel:                "Ascend 950PR",
+			ArchGeneration:           "A5",
+			FormFactor:               "标准模组",
+			HBMCapacityGB:            112,
+			HBMBandwidthGBs:          1400,
+			FP16BF16TFLOPS:           f64(432),
+			FP32TFLOPS:               f64(216),
+			FP8TFLOPS:                f64(865),
+			INT8TOPS:                 f64(865),
+			MXFP4TFLOPS:              f64(1730),
+			AICoreCount:              iptr(32),
+			CubeCoreCount:            iptr(32),
+			VectorCoreCount:          iptr(64),
+			InterconnectProtocol:     "UB",
+			InterconnectBandwidthGBs: 840,
+			HostInterface:            "Host 112GB/s (msModeling)",
+			SupportedPrecisions:      precs,
+			HasOperatorProfile:       true,
+			SimHardwareName:          "ATLAS_850_486T_112G",
+			Description:              "msModeling 官方画像 ATLAS_850_486T_112G（A5.Chip.C486T + M112G_1_4T，SERVER_UB_1K 互联网格）：32 Cube / 64 Vector Core，112GB HBM（1.4 TB/s），FP16/BF16 432T / FP32(HF32) 216T / FP8·HIF8·INT8 865T / MXFP4 1730T，Host 112 GB/s。",
+		},
+		{
+			CardName:                 "Ascend 950PR · Atlas 350 (28C/112G)",
 			ChipModel:                "Ascend 950PR",
 			ArchGeneration:           "A5",
 			FormFactor:               "PCIe标卡",
 			HBMCapacityGB:            112,
 			HBMBandwidthGBs:          1400,
-			FP16BF16TFLOPS:           f64(444),
-			FP32TFLOPS:               f64(54),
-			FP8TFLOPS:                f64(889),
-			INT8TOPS:                 f64(889),
-			MXFP4TFLOPS:              f64(1778),
-			AICoreCount:              iptr(32),
-			CubeCoreCount:            iptr(32),
-			VectorCoreCount:          iptr(64),
-			InterconnectProtocol:     "UB",
-			InterconnectBandwidthGBs: 2000,
-			HostInterface:            "PCIe Gen5 x16 (64GB/s)",
-			SupportedPrecisions:      precs,
-			HasOperatorProfile:       true,
-			SimHardwareName:          "ATLAS_950PR_32C_112G",
-			Description:              "昇腾 950PR 标准显存档位（Atlas 350 PCIe 标卡）：32 Cube Core / 64 Vector Core，112GB 有效 HiBL 1.0 内存（1.4 TB/s 带宽），UB 2.0 灵衢互联（2.0 TB/s 双向）。",
-		},
-		{
-			CardName:                 "Ascend 950PR (28C/128G)",
-			ChipModel:                "Ascend 950PR",
-			ArchGeneration:           "A5",
-			FormFactor:               "PCIe标卡",
-			HBMCapacityGB:            128,
-			HBMBandwidthGBs:          1600,
-			FP16BF16TFLOPS:           f64(389),
-			FP32TFLOPS:               f64(47),
-			FP8TFLOPS:                f64(778),
-			INT8TOPS:                 f64(778),
-			MXFP4TFLOPS:              f64(1556),
+			FP16BF16TFLOPS:           f64(378),
+			FP32TFLOPS:               f64(189),
+			FP8TFLOPS:                f64(756),
+			INT8TOPS:                 f64(756),
+			MXFP4TFLOPS:              f64(1512),
 			AICoreCount:              iptr(28),
 			CubeCoreCount:            iptr(28),
 			VectorCoreCount:          iptr(56),
 			InterconnectProtocol:     "UB",
-			InterconnectBandwidthGBs: 2000,
-			HostInterface:            "PCIe Gen5 x16 (64GB/s)",
+			InterconnectBandwidthGBs: 159,
+			HostInterface:            "Host 112GB/s (msModeling)",
 			SupportedPrecisions:      precs,
 			HasOperatorProfile:       true,
-			SimHardwareName:          "ATLAS_950PR_28C_128G",
-			Description:              "昇腾 950PR 大显存精简核档位（Atlas 350 PCIe 标卡）：28 Cube Core / 56 Vector Core，128GB HiBL 1.0 内存（1.6 TB/s 带宽），UB 2.0 灵衢互联（2.0 TB/s 双向）。",
+			SimHardwareName:          "ATLAS_350_425T_112G",
+			Description:              "msModeling 官方画像 ATLAS_350_425T_112G（A5.Chip.C425T + M112G_1_4T，PCIE2_UB4 互联网格）：28 Cube / 56 Vector Core，112GB HBM（1.4 TB/s），FP16/BF16 378T / FP32(HF32) 189T / FP8·HIF8·INT8 756T / MXFP4 1512T，Host 112 GB/s。",
 		},
 		{
-			CardName:                 "Ascend 950PR (28C/112G)",
+			CardName:                 "Ascend 950PR · Atlas 350 (28C/84G)",
 			ChipModel:                "Ascend 950PR",
 			ArchGeneration:           "A5",
 			FormFactor:               "PCIe标卡",
-			HBMCapacityGB:            112,
+			HBMCapacityGB:            84,
 			HBMBandwidthGBs:          1400,
-			FP16BF16TFLOPS:           f64(389),
-			FP32TFLOPS:               f64(47),
-			FP8TFLOPS:                f64(778),
-			INT8TOPS:                 f64(778),
-			MXFP4TFLOPS:              f64(1556),
+			FP16BF16TFLOPS:           f64(378),
+			FP32TFLOPS:               f64(189),
+			FP8TFLOPS:                f64(756),
+			INT8TOPS:                 f64(756),
+			MXFP4TFLOPS:              f64(1512),
 			AICoreCount:              iptr(28),
 			CubeCoreCount:            iptr(28),
 			VectorCoreCount:          iptr(56),
 			InterconnectProtocol:     "UB",
-			InterconnectBandwidthGBs: 2000,
-			HostInterface:            "PCIe Gen5 x16 (64GB/s)",
+			InterconnectBandwidthGBs: 159,
+			HostInterface:            "Host 112GB/s (msModeling)",
 			SupportedPrecisions:      precs,
 			HasOperatorProfile:       true,
-			SimHardwareName:          "ATLAS_950PR_28C_112G",
-			Description:              "昇腾 950PR 入门性价比档位（Atlas 350 PCIe 标卡）：28 Cube Core / 56 Vector Core，112GB 有效 HiBL 1.0 内存（1.4 TB/s 带宽），UB 2.0 灵衢互联（2.0 TB/s 双向）。",
+			SimHardwareName:          "ATLAS_350_425T_84G",
+			Description:              "msModeling 官方画像 ATLAS_350_425T_84G（A5.Chip.C425T + M84G_1_4T，PCIE2_UB4 互联网格）：28 Cube / 56 Vector Core，84GB HBM（1.4 TB/s），FP16/BF16 378T / FP32(HF32) 189T / FP8·HIF8·INT8 756T / MXFP4 1512T，Host 112 GB/s。",
 		},
-		// ---- Ascend 950DT (HiZQ 2.0, 超节点模组 / Atlas 950 SuperPoD, 推理 Decode & 训练) ----
+		// ---- Ascend 950DT (4 profiles in msModeling A5: HiZQ 2.0, 4.0 TB/s) ----
 		{
-			CardName:                 "Ascend 950DT (36C/144G)",
+			CardName:                 "Ascend 950DT · Atlas 950 (32C/144G)",
 			ChipModel:                "Ascend 950DT",
 			ArchGeneration:           "A5",
 			FormFactor:               "超节点模组",
 			HBMCapacityGB:            144,
 			HBMBandwidthGBs:          4000,
-			FP16BF16TFLOPS:           f64(500),
-			FP32TFLOPS:               f64(60),
-			FP8TFLOPS:                f64(1000),
-			INT8TOPS:                 f64(1000),
-			MXFP4TFLOPS:              f64(2000),
-			AICoreCount:              iptr(36),
-			CubeCoreCount:            iptr(36),
-			VectorCoreCount:          iptr(72),
-			InterconnectProtocol:     "UB",
-			InterconnectBandwidthGBs: 2000,
-			HostInterface:            "UB 灵衢互联",
-			SupportedPrecisions:      precs,
-			HasOperatorProfile:       true,
-			SimHardwareName:          "ATLAS_950DT_36C_144G",
-			Description:              "昇腾 950DT 满配旗舰档位（Atlas 950 SuperPoD 超节点模组）：36 Cube Core / 72 Vector Core，144GB HiZQ 2.0 内存（4.0 TB/s 带宽），UB 2.0 灵衢互联（2.0 TB/s 双向）。面向训推一体与高并发 Decode。",
-		},
-		{
-			CardName:                 "Ascend 950DT (36C/128G)",
-			ChipModel:                "Ascend 950DT",
-			ArchGeneration:           "A5",
-			FormFactor:               "超节点模组",
-			HBMCapacityGB:            128,
-			HBMBandwidthGBs:          3600,
-			FP16BF16TFLOPS:           f64(485),
-			FP32TFLOPS:               f64(58),
-			FP8TFLOPS:                f64(970),
-			INT8TOPS:                 f64(970),
-			MXFP4TFLOPS:              f64(1940),
-			AICoreCount:              iptr(36),
-			CubeCoreCount:            iptr(36),
-			VectorCoreCount:          iptr(72),
-			InterconnectProtocol:     "UB",
-			InterconnectBandwidthGBs: 2000,
-			HostInterface:            "UB 灵衢互联",
-			SupportedPrecisions:      precs,
-			HasOperatorProfile:       true,
-			SimHardwareName:          "ATLAS_950_485T_128G",
-			Description:              "昇腾 950DT 满核 128GB 档位（Atlas 950 SuperPoD 超节点模组）：36 Cube Core / 72 Vector Core，128GB HiZQ 2.0 内存（3.6 TB/s 带宽），UB 2.0 灵衢互联（2.0 TB/s 双向）。",
-		},
-		{
-			CardName:                 "Ascend 950DT (32C/144G)",
-			ChipModel:                "Ascend 950DT",
-			ArchGeneration:           "A5",
-			FormFactor:               "超节点模组",
-			HBMCapacityGB:            144,
-			HBMBandwidthGBs:          4000,
-			FP16BF16TFLOPS:           f64(444),
-			FP32TFLOPS:               f64(54),
-			FP8TFLOPS:                f64(889),
-			INT8TOPS:                 f64(889),
-			MXFP4TFLOPS:              f64(1778),
+			FP16BF16TFLOPS:           f64(432),
+			FP32TFLOPS:               f64(216),
+			FP8TFLOPS:                f64(865),
+			INT8TOPS:                 f64(865),
+			MXFP4TFLOPS:              f64(1730),
 			AICoreCount:              iptr(32),
 			CubeCoreCount:            iptr(32),
 			VectorCoreCount:          iptr(64),
 			InterconnectProtocol:     "UB",
-			InterconnectBandwidthGBs: 2000,
-			HostInterface:            "UB 灵衢互联",
+			InterconnectBandwidthGBs: 840,
+			HostInterface:            "Host 112GB/s (msModeling)",
 			SupportedPrecisions:      precs,
 			HasOperatorProfile:       true,
-			SimHardwareName:          "ATLAS_950DT_32C_144G",
-			Description:              "昇腾 950DT 大显存 32 核档位（Atlas 950 SuperPoD 超节点模组）：32 Cube Core / 64 Vector Core，144GB HiZQ 2.0 内存（4.0 TB/s 带宽），UB 2.0 灵衢互联（2.0 TB/s 双向）。",
+			SimHardwareName:          "ATLAS_950_486T_144G",
+			Description:              "msModeling 官方画像 ATLAS_950_486T_144G（A5.Chip.C486T + M144G_4T，POD_1K 互联网格）：32 Cube / 64 Vector Core，144GB HBM（4.0 TB/s），FP16/BF16 432T / FP32(HF32) 216T / FP8·HIF8·INT8 865T / MXFP4 1730T，Host 112 GB/s。",
 		},
 		{
-			CardName:                 "Ascend 950DT (28C/96G)",
+			CardName:                 "Ascend 950DT · Atlas 950 (32C/96G)",
 			ChipModel:                "Ascend 950DT",
 			ArchGeneration:           "A5",
 			FormFactor:               "超节点模组",
 			HBMCapacityGB:            96,
-			HBMBandwidthGBs:          2700,
-			FP16BF16TFLOPS:           f64(389),
-			FP32TFLOPS:               f64(47),
-			FP8TFLOPS:                f64(778),
-			INT8TOPS:                 f64(778),
-			MXFP4TFLOPS:              f64(1556),
+			HBMBandwidthGBs:          4000,
+			FP16BF16TFLOPS:           f64(432),
+			FP32TFLOPS:               f64(216),
+			FP8TFLOPS:                f64(865),
+			INT8TOPS:                 f64(865),
+			MXFP4TFLOPS:              f64(1730),
+			AICoreCount:              iptr(32),
+			CubeCoreCount:            iptr(32),
+			VectorCoreCount:          iptr(64),
+			InterconnectProtocol:     "UB",
+			InterconnectBandwidthGBs: 840,
+			HostInterface:            "Host 112GB/s (msModeling)",
+			SupportedPrecisions:      precs,
+			HasOperatorProfile:       true,
+			SimHardwareName:          "ATLAS_950_486T_96G",
+			Description:              "msModeling 官方画像 ATLAS_950_486T_96G（A5.Chip.C486T + M96G_4_0T，POD_1K 互联网格）：32 Cube / 64 Vector Core，96GB HBM（4.0 TB/s），FP16/BF16 432T / FP32(HF32) 216T / FP8·HIF8·INT8 865T / MXFP4 1730T，Host 112 GB/s。",
+		},
+		{
+			CardName:                 "Ascend 950DT · Atlas 850E (32C/96G)",
+			ChipModel:                "Ascend 950DT",
+			ArchGeneration:           "A5",
+			FormFactor:               "标准模组",
+			HBMCapacityGB:            96,
+			HBMBandwidthGBs:          4000,
+			FP16BF16TFLOPS:           f64(432),
+			FP32TFLOPS:               f64(216),
+			FP8TFLOPS:                f64(865),
+			INT8TOPS:                 f64(865),
+			MXFP4TFLOPS:              f64(1730),
+			AICoreCount:              iptr(32),
+			CubeCoreCount:            iptr(32),
+			VectorCoreCount:          iptr(64),
+			InterconnectProtocol:     "UB",
+			InterconnectBandwidthGBs: 840,
+			HostInterface:            "Host 112GB/s (msModeling)",
+			SupportedPrecisions:      precs,
+			HasOperatorProfile:       true,
+			SimHardwareName:          "ATLAS_850E_486T_96G",
+			Description:              "msModeling 官方画像 ATLAS_850E_486T_96G（A5.Chip.C486T + M96G_4_0T，SERVER_UB_1K 互联网格）：32 Cube / 64 Vector Core，96GB HBM（4.0 TB/s），FP16/BF16 432T / FP32(HF32) 216T / FP8·HIF8·INT8 865T / MXFP4 1730T，Host 112 GB/s。",
+		},
+		{
+			CardName:                 "Ascend 950DT · Atlas 850E (28C/96G)",
+			ChipModel:                "Ascend 950DT",
+			ArchGeneration:           "A5",
+			FormFactor:               "标准模组",
+			HBMCapacityGB:            96,
+			HBMBandwidthGBs:          4000,
+			FP16BF16TFLOPS:           f64(378),
+			FP32TFLOPS:               f64(189),
+			FP8TFLOPS:                f64(756),
+			INT8TOPS:                 f64(756),
+			MXFP4TFLOPS:              f64(1512),
 			AICoreCount:              iptr(28),
 			CubeCoreCount:            iptr(28),
 			VectorCoreCount:          iptr(56),
 			InterconnectProtocol:     "UB",
-			InterconnectBandwidthGBs: 2000,
-			HostInterface:            "UB 灵衢互联",
+			InterconnectBandwidthGBs: 840,
+			HostInterface:            "Host 112GB/s (msModeling)",
 			SupportedPrecisions:      precs,
 			HasOperatorProfile:       true,
-			SimHardwareName:          "ATLAS_950DT_28C_96G",
-			Description:              "昇腾 950DT 紧凑显存精简核档位（Atlas 950 SuperPoD 超节点模组）：28 Cube Core / 56 Vector Core，96GB HiZQ 2.0 内存（2.7 TB/s 带宽），UB 2.0 灵衢互联（2.0 TB/s 双向）。",
+			SimHardwareName:          "ATLAS_850E_425T_96G",
+			Description:              "msModeling 官方画像 ATLAS_850E_425T_96G（A5.Chip.C425T + M96G_4_0T，SERVER_UB_1K 互联网格）：28 Cube / 56 Vector Core，96GB HBM（4.0 TB/s），FP16/BF16 378T / FP32(HF32) 189T / FP8·HIF8·INT8 756T / MXFP4 1512T，Host 112 GB/s。",
 		},
 	}
 }
 
 func backfillAICardCatalog(repo *repository.Repository) error {
-	existing, err := repo.ListHardwareProfiles()
+	// 1. Always upsert all 9 canonical msModeling A5 profiles.
+	canonicalNames := map[string]bool{}
+	for _, def := range defaultAICardProfiles() {
+		canonicalNames[def.CardName] = true
+		c := def
+		if err := repo.UpsertHardwareProfile(&c); err != nil {
+			return err
+		}
+	}
+
+	// 2. Relink baselines from legacy non-msModeling 950PR/950DT rows and remove legacy rows.
+	cards, err := repo.ListHardwareProfiles()
 	if err != nil {
 		return err
 	}
-	if len(existing) == 0 {
-		log.Printf("[INFO] Empty ai_card_profiles table detected. Seeding Ascend 950PR & 950DT...")
-		for _, def := range defaultAICardProfiles() {
-			c := def
-			if err := repo.UpsertHardwareProfile(&c); err != nil {
+	var prFlagshipID, dtFlagshipID int64
+	for _, c := range cards {
+		if c.CardName == "Ascend 950PR · Atlas 950 (32C/128G)" {
+			prFlagshipID = c.ID
+		} else if c.CardName == "Ascend 950DT · Atlas 950 (32C/144G)" {
+			dtFlagshipID = c.ID
+		}
+	}
+	legacyNames := map[string]bool{
+		"Ascend 950PR (32C/128G)": true,
+		"Ascend 950PR (32C/112G)": true,
+		"Ascend 950PR (28C/128G)": true,
+		"Ascend 950PR (28C/112G)": true,
+		"Ascend 950DT (36C/144G)": true,
+		"Ascend 950DT (36C/128G)": true,
+		"Ascend 950DT (32C/144G)": true,
+		"Ascend 950DT (28C/96G)":  true,
+	}
+	for _, c := range cards {
+		if !legacyNames[c.CardName] || canonicalNames[c.CardName] {
+			continue
+		}
+		targetID := prFlagshipID
+		if strings.Contains(c.ChipModel, "950DT") {
+			targetID = dtFlagshipID
+		}
+		if targetID > 0 && targetID != c.ID {
+			log.Printf("[INFO] Migrating legacy device profile %q (id=%d) -> msModeling profile id=%d", c.CardName, c.ID, targetID)
+			if err := repo.RelinkAndDeleteLegacyCard(c.ID, targetID); err != nil {
 				return err
-			}
-		}
-	} else {
-		byName := map[string]model.AICardProfile{}
-		for _, c := range existing {
-			byName[c.CardName] = c
-		}
-		for _, def := range defaultAICardProfiles() {
-			cur, ok := byName[def.CardName]
-			if ok && (cur.VectorCoreCount == nil || cur.FP32TFLOPS == nil || cur.CubeCoreCount == nil) {
-				log.Printf("[INFO] Upgrading %s specs with Cube/Vector cores, FP32, and real HiBL/HiZQ HBM specs...", def.CardName)
-				c := def
-				if err := repo.UpsertHardwareProfile(&c); err != nil {
-					return err
-				}
 			}
 		}
 	}
@@ -271,14 +315,12 @@ func EnsureSeedData(repo *repository.Repository) error {
 	if err != nil {
 		return err
 	}
-	cardByChip := map[string]model.AICardProfile{}
+	cardByName := map[string]model.AICardProfile{}
 	for _, c := range cards {
-		if _, exists := cardByChip[c.ChipModel]; !exists {
-			cardByChip[c.ChipModel] = c
-		}
+		cardByName[c.CardName] = c
 	}
-	c950PR := cardByChip["Ascend 950PR"]
-	c950DT := cardByChip["Ascend 950DT"]
+	c950PR := cardByName["Ascend 950PR · Atlas 950 (32C/128G)"]
+	c950DT := cardByName["Ascend 950DT · Atlas 950 (32C/144G)"]
 
 	// 2. Models: DeepSeek-V4.1-Flash, DeepSeek-V4-Pro, GLM-5.3-Flash, Hy4.1-Flash
 	mDSV41 := model.ModelSpec{

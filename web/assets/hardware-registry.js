@@ -40,24 +40,24 @@ window.HardwareRegistryComponent = {
       ],
       chipPresets: {
         'Ascend 950PR': {
-          arch_generation: 'A5', form_factor: 'PCIe标卡',
+          arch_generation: 'A5', form_factor: '超节点模组',
           hbm_capacity_gb: 128, hbm_bandwidth_gbs: 1600,
-          fp16_bf16_tflops: 444, fp32_tflops: 54, fp8_tflops: 889, int8_tops: 889, mxfp4_tflops: 1778,
+          fp16_bf16_tflops: 432, fp32_tflops: 216, fp8_tflops: 865, int8_tops: 865, mxfp4_tflops: 1730,
           ai_core_count: 32, cube_core_count: 32, vector_core_count: 64,
-          interconnect_protocol: 'UB', interconnect_bandwidth_gbs: 2000,
-          host_interface: 'PCIe Gen5 x16 (64GB/s)',
-          supported_precisions: ['FP16', 'BF16', 'FP32', 'FP8', 'MXFP8', 'MXFP4', 'INT8', 'W8A8', 'W4A8', 'W8A8C8', 'W4A8C8'],
-          has_operator_profile: true, sim_hardware_name: 'ATLAS_950PR_32C_128G'
+          interconnect_protocol: 'UB', interconnect_bandwidth_gbs: 840,
+          host_interface: 'Host 112GB/s (msModeling)',
+          supported_precisions: ['FP16', 'BF16', 'FP32', 'FP8', 'HIF8', 'MXFP8', 'MXFP4', 'INT8', 'W8A8', 'W8A8C8', 'W4A8', 'W4A8C8'],
+          has_operator_profile: true, sim_hardware_name: 'ATLAS_950_486T_128G'
         },
         'Ascend 950DT': {
           arch_generation: 'A5', form_factor: '超节点模组',
           hbm_capacity_gb: 144, hbm_bandwidth_gbs: 4000,
-          fp16_bf16_tflops: 500, fp32_tflops: 60, fp8_tflops: 1000, int8_tops: 1000, mxfp4_tflops: 2000,
-          ai_core_count: 36, cube_core_count: 36, vector_core_count: 72,
-          interconnect_protocol: 'UB', interconnect_bandwidth_gbs: 2000,
-          host_interface: 'UB 灵衢互联',
-          supported_precisions: ['FP16', 'BF16', 'FP32', 'FP8', 'MXFP8', 'MXFP4', 'INT8', 'W8A8', 'W4A8', 'W8A8C8', 'W4A8C8'],
-          has_operator_profile: true, sim_hardware_name: 'ATLAS_950DT_36C_144G'
+          fp16_bf16_tflops: 432, fp32_tflops: 216, fp8_tflops: 865, int8_tops: 865, mxfp4_tflops: 1730,
+          ai_core_count: 32, cube_core_count: 32, vector_core_count: 64,
+          interconnect_protocol: 'UB', interconnect_bandwidth_gbs: 840,
+          host_interface: 'Host 112GB/s (msModeling)',
+          supported_precisions: ['FP16', 'BF16', 'FP32', 'FP8', 'HIF8', 'MXFP8', 'MXFP4', 'INT8', 'W8A8', 'W8A8C8', 'W4A8', 'W4A8C8'],
+          has_operator_profile: true, sim_hardware_name: 'ATLAS_950_486T_144G'
         },
         'Ascend 910C': {
           arch_generation: 'A3', form_factor: '超节点模组',
