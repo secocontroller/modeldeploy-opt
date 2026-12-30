@@ -1172,6 +1172,8 @@ const app = createApp({
         'prefill-only',
         'decode-only',
         'enable-kv-cache-offload',
+        'enable-decode-kv-offload',
+        'enable-prefill-kv-offload',
         'compile',
         'speculative-method',
         'num-speculative-tokens'
@@ -1198,6 +1200,8 @@ const app = createApp({
         'prefill-only': { label: '单阶段寻优', fmt: v => v ? '仅 Prefill' : '' },
         'decode-only': { label: '单阶段寻优', fmt: v => v ? '仅 Decode' : '' },
         'enable-kv-cache-offload': { label: 'KV Cache Offload', fmt: v => v ? '启用' : '' },
+        'enable-decode-kv-offload': { label: 'Decode KV Offload', fmt: v => v ? '启用' : '' },
+        'enable-prefill-kv-offload': { label: 'Prefill KV Offload', fmt: v => v ? '启用' : '' },
         'compile': { label: '图编译加速', fmt: v => v ? '启用' : '' },
         'speculative-method': { label: '投机解码算法' },
         'num-speculative-tokens': { label: '投机解码步数', fmt: v => `${v} tokens` }
@@ -1266,7 +1270,7 @@ const app = createApp({
       if (sim.recommended_total_devices > 0) items.push({ key: 'rec_dev', label: '推荐总卡数', value: `${sim.recommended_total_devices} 卡` });
       const extras = this.formatSimExtraMetrics(sim) || [];
       extras.forEach((ex, i) => {
-        if (ex && ex.label && ex.value) {
+        if (ex && ex.label && ex.value && ex.label !== '映射模型' && ex.label !== '设备画像与卡数') {
           items.push({ key: 'ext-' + i, label: ex.label, value: ex.value });
         }
       });
