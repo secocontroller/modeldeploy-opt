@@ -1495,16 +1495,17 @@
 
             <!-- Prefill (P) -->
             <div v-if="detailDeliverableTab === 'prefill'" class="deliv-panel">
-              <div v-if="detailPractice.prefill_docker_args" class="deliv-layer-hosted" style="margin-bottom:12px;">
+              <div class="deliv-layer-hosted" style="margin-bottom:12px;">
                 <div class="deliv-layer-head">
                   <div class="deliv-layer-title">容器运行脚本（docker run）</div>
+                  <span class="badge" :class="getDetailDockerModeLabel('prefill') === '昇腾标准约定' ? 'badge-blue' : 'badge-amber'">{{ getDetailDockerModeLabel('prefill') }}</span>
                 </div>
                 <div class="code-wrap">
                   <div class="code-header">
                     <span class="mono">docker run (Prefill)</span>
-                    <button type="button" class="btn btn-xs btn-primary" @click="copyText(detailPractice.prefill_docker_args)">📋 复制代码</button>
+                    <button type="button" class="btn btn-xs btn-primary" @click="copyText(getDetailDockerRun('prefill'))">📋 复制代码</button>
                   </div>
-                  <pre class="code-pre">{{ detailPractice.prefill_docker_args }}</pre>
+                  <pre class="code-pre">{{ getDetailDockerRun('prefill') }}</pre>
                 </div>
               </div>
               <div class="deliv-layer-hosted">
@@ -1526,16 +1527,17 @@
 
             <!-- Decode (D) -->
             <div v-if="detailDeliverableTab === 'decode'" class="deliv-panel">
-              <div v-if="detailPractice.decode_docker_args" class="deliv-layer-hosted" style="margin-bottom:12px;">
+              <div class="deliv-layer-hosted" style="margin-bottom:12px;">
                 <div class="deliv-layer-head">
                   <div class="deliv-layer-title">容器运行脚本（docker run）</div>
+                  <span class="badge" :class="getDetailDockerModeLabel('decode') === '昇腾标准约定' ? 'badge-blue' : 'badge-amber'">{{ getDetailDockerModeLabel('decode') }}</span>
                 </div>
                 <div class="code-wrap">
                   <div class="code-header">
                     <span class="mono">docker run (Decode)</span>
-                    <button type="button" class="btn btn-xs btn-primary" @click="copyText(detailPractice.decode_docker_args)">📋 复制代码</button>
+                    <button type="button" class="btn btn-xs btn-primary" @click="copyText(getDetailDockerRun('decode'))">📋 复制代码</button>
                   </div>
-                  <pre class="code-pre">{{ detailPractice.decode_docker_args }}</pre>
+                  <pre class="code-pre">{{ getDetailDockerRun('decode') }}</pre>
                 </div>
               </div>
               <div class="deliv-layer-hosted">
@@ -1568,16 +1570,17 @@
                   该场景使用外部 Proxy，无需配置独立 Proxy 启动脚本；P/D 对外编排接口说明文档请在第 3 步「交付件」中查看。
                 </div>
               </div>
-              <div v-if="detailPractice.proxy_mode !== 'custom' && detailPractice.proxy_docker_args" class="deliv-layer-hosted" style="margin-bottom:12px;">
+              <div v-if="detailPractice.proxy_mode !== 'custom'" class="deliv-layer-hosted" style="margin-bottom:12px;">
                 <div class="deliv-layer-head">
                   <div class="deliv-layer-title">容器运行脚本（docker run）</div>
+                  <span class="badge" :class="getDetailDockerModeLabel('proxy') === '昇腾标准约定' ? 'badge-blue' : 'badge-amber'">{{ getDetailDockerModeLabel('proxy') }}</span>
                 </div>
                 <div class="code-wrap">
                   <div class="code-header">
                     <span class="mono">docker run (Proxy)</span>
-                    <button type="button" class="btn btn-xs btn-primary" @click="copyText(detailPractice.proxy_docker_args)">📋 复制代码</button>
+                    <button type="button" class="btn btn-xs btn-primary" @click="copyText(getDetailDockerRun('proxy'))">📋 复制代码</button>
                   </div>
-                  <pre class="code-pre">{{ detailPractice.proxy_docker_args }}</pre>
+                  <pre class="code-pre">{{ getDetailDockerRun('proxy') }}</pre>
                 </div>
               </div>
               <div v-if="detailPractice.proxy_mode !== 'custom'" class="deliv-layer-hosted">
@@ -1599,16 +1602,17 @@
 
             <!-- KV池化 (Memcache) -->
             <div v-if="detailDeliverableTab === 'kv_pool'" class="deliv-panel">
-              <div v-if="detailPractice.kv_pool_docker_args" class="deliv-layer-hosted" style="margin-bottom:12px;">
+              <div class="deliv-layer-hosted" style="margin-bottom:12px;">
                 <div class="deliv-layer-head">
                   <div class="deliv-layer-title">容器运行脚本（docker run）</div>
+                  <span class="badge" :class="getDetailDockerModeLabel('kv_pool') === '昇腾标准约定' ? 'badge-blue' : 'badge-amber'">{{ getDetailDockerModeLabel('kv_pool') }}</span>
                 </div>
                 <div class="code-wrap">
                   <div class="code-header">
                     <span class="mono">docker run (KV池化)</span>
-                    <button type="button" class="btn btn-xs btn-primary" @click="copyText(detailPractice.kv_pool_docker_args)">📋 复制代码</button>
+                    <button type="button" class="btn btn-xs btn-primary" @click="copyText(getDetailDockerRun('kv_pool'))">📋 复制代码</button>
                   </div>
-                  <pre class="code-pre">{{ detailPractice.kv_pool_docker_args }}</pre>
+                  <pre class="code-pre">{{ getDetailDockerRun('kv_pool') }}</pre>
                 </div>
               </div>
               <div class="deliv-layer-hosted">
@@ -1630,16 +1634,17 @@
 
             <!-- Colocated (推理服务节点) -->
             <div v-if="detailDeliverableTab === 'colocated'" class="deliv-panel">
-              <div v-if="detailPractice.colocated_docker_args" class="deliv-layer-hosted" style="margin-bottom:12px;">
+              <div class="deliv-layer-hosted" style="margin-bottom:12px;">
                 <div class="deliv-layer-head">
                   <div class="deliv-layer-title">容器运行脚本（docker run）</div>
+                  <span class="badge" :class="getDetailDockerModeLabel('colocated') === '昇腾标准约定' ? 'badge-blue' : 'badge-amber'">{{ getDetailDockerModeLabel('colocated') }}</span>
                 </div>
                 <div class="code-wrap">
                   <div class="code-header">
                     <span class="mono">docker run</span>
-                    <button type="button" class="btn btn-xs btn-primary" @click="copyText(detailPractice.colocated_docker_args)">📋 复制代码</button>
+                    <button type="button" class="btn btn-xs btn-primary" @click="copyText(getDetailDockerRun('colocated'))">📋 复制代码</button>
                   </div>
-                  <pre class="code-pre">{{ detailPractice.colocated_docker_args }}</pre>
+                  <pre class="code-pre">{{ getDetailDockerRun('colocated') }}</pre>
                 </div>
               </div>
               <div class="deliv-layer-hosted">
@@ -2629,6 +2634,22 @@
             <datalist id="cluster-env-catalog">
               <option v-for="opt in getClusterEnvCatalog()" :key="'cenv-opt-'+opt.key" :value="opt.key">{{ opt.desc }}</option>
             </datalist>
+            <datalist id="docker-cfg-catalog">
+              <option value="-v">挂载目录/文件（如 /mnt/nvme0:/data/kv_cache）</option>
+              <option value="--device">透传设备（如 /dev/infiniband）</option>
+              <option value="--privileged">特权容器（布尔开关，留空即可）</option>
+              <option value="--cap-add">追加 Linux Capability（如 IPC_LOCK）</option>
+              <option value="-e">注入容器环境变量（如 KEY=VALUE）</option>
+              <option value="--shm-size">覆写共享内存大小（如 500g）</option>
+              <option value="--net">覆写网络模式（如 bridge）</option>
+              <option value="-p">端口映射（如 8000:8000）</option>
+              <option value="--ipc">IPC 命名空间（如 host）</option>
+              <option value="--pid">PID 命名空间（如 host）</option>
+              <option value="--security-opt">安全策略（如 seccomp=unconfined）</option>
+              <option value="--ulimit">资源限制（如 nofile=655360:655360）</option>
+              <option value="--restart">重启策略（如 unless-stopped）</option>
+              <option value="--entrypoint">覆写入口命令</option>
+            </datalist>
             <div class="deliv-role-tabs">
               <button type="button" v-for="tab in newBlDeliverableTabs" :key="tab.key"
                 class="deliv-role-tab" :class="{ active: newBlDeliverableTab === tab.key }"
@@ -3057,40 +3078,84 @@
             </div>
 
             <details style="margin-top:12px; padding-top:10px; border-top:1px dashed #e2e8f0;">
-              <summary style="cursor:pointer; font-size:12.5px; font-weight:600; color:#334155; list-style:none;">▸ 高级：容器运行配置（docker run） <span class="muted" style="font-weight:400; font-size:11.5px; margin-left:6px;">默认使用昇腾标准容器模板，特殊挂载或参数时展开修改</span></summary>
-              <div style="margin-top:10px;">
-                <template v-if="isNewBlPDDisagg">
-                  <div class="grid-2" style="gap:10px;">
-                    <div class="form-group" style="margin-bottom:0;">
-                      <label>Prefill 容器 docker run</label>
-                      <textarea class="form-control mono" rows="2" v-model="newBlForm.practice.prefill_docker_args" placeholder="docker run -itd --net=host --shm-size={{SHM_SIZE}} -v /usr/local/Ascend/driver:/usr/local/Ascend/driver -v {{WEIGHT_DIR}}:/models:ro {{IMAGE_URI}} bash"></textarea>
-                    </div>
-                    <div class="form-group" style="margin-bottom:0;">
-                      <label>Decode 容器 docker run</label>
-                      <textarea class="form-control mono" rows="2" v-model="newBlForm.practice.decode_docker_args" placeholder="docker run -itd --net=host --shm-size={{SHM_SIZE}} -v /usr/local/Ascend/driver:/usr/local/Ascend/driver -v {{WEIGHT_DIR}}:/models:ro {{IMAGE_URI}} bash"></textarea>
-                    </div>
+              <summary style="cursor:pointer; font-size:12.5px; font-weight:600; color:#334155; list-style:none;">▸ 高级：容器运行配置（docker run） <span class="muted" style="font-weight:400; font-size:11.5px; margin-left:6px;">默认遵循昇腾标准容器约定，仅在需要额外挂载、设备或覆写参数时展开配置</span></summary>
+              <div style="margin-top:10px; padding:10px 12px; border:1px solid #e2e8f0; border-radius:8px; background:#f8fafc;">
+                <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:10px;">
+                  <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                    <template v-if="activeContainerRoleList.length > 1">
+                      <button type="button" v-for="rt in activeContainerRoleList" :key="'ctab-'+rt.key"
+                        class="btn btn-xs" :class="currentContainerRole === rt.key ? 'btn-primary' : 'btn-outline'"
+                        @click="activeContainerTab = rt.key">{{ rt.label }}</button>
+                    </template>
+                    <span v-else style="font-size:12.5px; font-weight:600; color:#1e293b;">{{ activeContainerRoleList[0].label }}</span>
                   </div>
-                  <div v-if="newBlForm.practice.proxy_mode !== 'custom' || isNewBlMemcache" class="grid-2" style="gap:10px; margin-top:10px;">
-                    <div v-if="newBlForm.practice.proxy_mode !== 'custom'" class="form-group" style="margin-bottom:0;">
-                      <label>Proxy 容器 docker run</label>
-                      <textarea class="form-control mono" rows="2" v-model="newBlForm.practice.proxy_docker_args" placeholder="docker run -itd --net=host {{IMAGE_URI}} bash"></textarea>
-                    </div>
-                    <div v-if="isNewBlMemcache" class="form-group" style="margin-bottom:0;">
-                      <label>KV 池化容器 docker run</label>
-                      <textarea class="form-control mono" rows="2" v-model="newBlForm.practice.memcache_docker_args" placeholder="docker run -itd --net=host --shm-size={{SHM_SIZE}} -v /usr/local/Ascend/driver:/usr/local/Ascend/driver {{IMAGE_URI}} bash"></textarea>
+                  <div style="display:flex; align-items:center; gap:12px; flex-wrap:wrap;">
+                    <label v-if="isNewBlPDDisagg" style="display:inline-flex; align-items:center; gap:5px; font-size:12px; color:#334155; margin:0; cursor:pointer;">
+                      <input type="checkbox" v-model="newBlForm.practice.pd_same_container" @change="newBlForm.practice.pd_same_container && (activeContainerTab = 'prefill')" />
+                      <span>P/D 共用容器配置</span>
+                    </label>
+                    <div class="seg-toggle">
+                      <button type="button" class="seg-btn" :class="{ active: containerCfg(currentContainerRole).view_mode !== 'script' }" @click="containerCfg(currentContainerRole).view_mode = 'items'">配置项视图</button>
+                      <button type="button" class="seg-btn" :class="{ active: containerCfg(currentContainerRole).view_mode === 'script' }" @click="containerCfg(currentContainerRole).view_mode = 'script'">完整脚本视图</button>
                     </div>
                   </div>
-                </template>
-                <template v-else>
-                  <div class="form-group" style="margin-bottom:0;">
-                    <label>推理容器 docker run</label>
-                    <textarea class="form-control mono" rows="2" v-model="newBlForm.practice.colocated_docker_args" placeholder="docker run -itd --net=host --shm-size={{SHM_SIZE}} -v /usr/local/Ascend/driver:/usr/local/Ascend/driver -v {{WEIGHT_DIR}}:/models:ro {{IMAGE_URI}} bash"></textarea>
+                </div>
+
+                <!-- 配置项视图（仅展示非约定自定义项） -->
+                <div v-if="containerCfg(currentContainerRole).view_mode !== 'script'">
+                  <div v-if="containerCfg(currentContainerRole).custom_override" style="padding:10px 12px; border-radius:6px; background:#fffbeb; border:1px solid #fde68a; color:#92400e; font-size:12px; display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
+                    <span>当前已启用「完全自定义脚本」覆盖模式，配置项视图不参与反向解析。</span>
+                    <div style="display:flex; gap:6px;">
+                      <button type="button" class="btn btn-xs btn-outline" @click="containerCfg(currentContainerRole).view_mode = 'script'">查看脚本</button>
+                      <button type="button" class="btn btn-xs btn-outline" @click="resetDockerToConvention(currentContainerRole)">恢复默认约定</button>
+                    </div>
                   </div>
-                  <div v-if="isNewBlMemcache" class="form-group" style="margin-top:10px; margin-bottom:0;">
-                    <label>KV 池化容器 docker run</label>
-                    <textarea class="form-control mono" rows="2" v-model="newBlForm.practice.memcache_docker_args" placeholder="docker run -itd --net=host --shm-size={{SHM_SIZE}} -v /usr/local/Ascend/driver:/usr/local/Ascend/driver {{IMAGE_URI}} bash"></textarea>
-                  </div>
-                </template>
+                  <template v-else>
+                    <div class="muted" style="font-size:11.5px; margin-bottom:8px; line-height:1.5;">
+                      已默认内置：<code>-itd</code>、<code>--net=host</code>、<code>--env-file cluster.env</code>、<code>/opt/ascend-bundle:ro</code>{{ currentContainerRole !== 'proxy' ? '、--shm-size、--ulimit memlock=-1:-1、Ascend 驱动挂载' : '' }}{{ (currentContainerRole !== 'proxy' && currentContainerRole !== 'memcache') ? '、${WEIGHT_DIR}:/models:ro' : '' }}。下方仅需添加非约定增量项或覆写项。
+                    </div>
+                    <div v-if="containerCfg(currentContainerRole).extra_items.length" style="display:grid; grid-template-columns:190px 1fr 32px; gap:6px 8px; align-items:center; margin-bottom:8px;">
+                      <div class="muted" style="font-size:11.5px; font-weight:600;">参数名</div>
+                      <div class="muted" style="font-size:11.5px; font-weight:600;">参数值（布尔开关留空即可）</div>
+                      <div></div>
+                      <template v-for="(item, idx) in containerCfg(currentContainerRole).extra_items" :key="'dcfg-'+currentContainerRole+'-'+idx">
+                        <input class="form-control mono" v-model="item.key" list="docker-cfg-catalog" placeholder="如 -v / --device / --shm-size" />
+                        <input class="form-control mono" v-model="item.value" placeholder="如 /mnt/nvme0:/data/kv_cache 或 500g" />
+                        <button type="button" class="btn btn-xs btn-outline" style="padding:2px 6px;" @click="removeContainerConfigItem(currentContainerRole, idx)">×</button>
+                      </template>
+                    </div>
+                    <div v-else style="padding:8px 10px; border:1px dashed #cbd5e1; border-radius:6px; background:#fff; color:#64748b; font-size:12px; margin-bottom:8px;">
+                      当前未添加自定义项，将直接使用昇腾标准容器约定（可在「完整脚本视图」预览完整命令）。
+                    </div>
+                    <button type="button" class="btn btn-xs btn-outline" @click="addContainerConfigItem(currentContainerRole)">+ 添加自定义项</button>
+                  </template>
+                </div>
+
+                <!-- 完整脚本视图（实时合成预览 + 极端场景单向覆盖） -->
+                <div v-else>
+                  <template v-if="!containerCfg(currentContainerRole).custom_override">
+                    <div class="code-wrap">
+                      <div class="code-header">
+                        <span style="display:inline-flex; align-items:center; gap:8px;">
+                          <span class="mono">docker run</span>
+                          <span class="badge badge-blue">约定 + 自定义实时预览（只读）</span>
+                        </span>
+                        <div style="display:flex; gap:6px;">
+                          <button type="button" class="btn btn-xs btn-outline" @click="enableCustomDockerScript(currentContainerRole)">自定义完整脚本</button>
+                          <button type="button" class="btn btn-xs btn-primary" @click="copyText(renderDockerRunFromConfig(currentContainerRole))">📋 复制脚本</button>
+                        </div>
+                      </div>
+                      <pre class="code-pre">{{ renderDockerRunFromConfig(currentContainerRole) }}</pre>
+                    </div>
+                  </template>
+                  <template v-else>
+                    <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:6px; flex-wrap:wrap;">
+                      <span class="badge badge-amber">完全自定义覆盖（保存后将直接覆盖默认模板）</span>
+                      <button type="button" class="btn btn-xs btn-outline" @click="resetDockerToConvention(currentContainerRole)">恢复默认约定</button>
+                    </div>
+                    <textarea class="form-control mono deliv-code-area" style="min-height:140px !important;" v-model="containerCfg(currentContainerRole).custom_script" placeholder="输入完整 docker run 命令（保存后将直接作为容器启动命令，不再反向拆回配置项）"></textarea>
+                  </template>
+                </div>
               </div>
             </details>
           </div>
@@ -3382,6 +3447,6 @@
 <script src="/assets/model-registry-store.js?v=20261229-01"></script>
 <script src="/assets/model-registry.js?v=20261229-06"></script>
 <script src="/assets/hardware-registry.js?v=20261229-07"></script>
-<script src="/assets/app.js?v=20261229-25"></script>
+<script src="/assets/app.js?v=20261230-01"></script>
 </body>
 </html>

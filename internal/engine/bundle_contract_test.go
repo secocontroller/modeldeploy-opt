@@ -321,3 +321,56 @@ func TestBundleContractAndLifecycle(t *testing.T) {
 		t.Fatalf("expected SHA256 integrity failure on tampered script, err=%v\n%s", err, out)
 	}
 }
+
+func TestRenderCanonicalDockerRun(t *testing.T) {
+	// 1. Pure convention (empty extra_items)
+	pure := renderCanonicalDockerRun("prefill", &containerConfigSpec{}, "")
+	for _, want := range []string{"docker run -itd", "--net=host", "--shm-size={{SHM_SIZE}}", "--ulimit memlock=-1:-1", "-v {{WEIGHT_DIR}}:/models:ro", "{{IMAGE_URI}} bash"} {
+		if !strings.Contains(pure, want) {
+			t.Fatalf("pure convention missing %q: %s", want, pure)
+		}
+	}
+
+	// 2. Proxy excludes shm-size, ulimit, driver and weight mounts
+	pxy := renderCanonicalDockerRun("proxy", &containerConfigSpec{}, "")
+	for _, forbid := range []string{"--shm-size", "memlock", "Ascend/driver", "/models:ro"} {
+		if strings.Contains(pxy, forbid) {
+			t.Fatalf("proxy convention should omit %q: %s", forbid, pxy)
+		}
+	}
+
+	// 3. Multi-value mounts/devices + single-value override replaces convention without duplication
+	delta := renderCanonicalDockerRun("prefill", &containerConfigSpec{
+		ExtraItems: []containerConfigItem{
+			{Key: "--shm-size", Value: "256g"},
+			{Key: "-v", Value: "/mnt/nvme0:/data/kv_cache"},
+			{Key: "-v", Value: "/var/log/vllm:/logs"},
+			{Key: "--device", Value: "/dev/infiniband"},
+			{Key: "--privileged", Value: ""},
+		},
+	}, "")
+	if strings.Count(delta, "--shm-size") != 1 || !strings.Contains(delta, "--shm-size=256g") {
+		t.Fatalf("expected single overridden --shm-size=256g, got: %s", delta)
+	}
+	for _, want := range []string{"-v /mnt/nvme0:/data/kv_cache", "-v /var/log/vllm:/logs", "--device /dev/infiniband", "--privileged"} {
+		if !strings.Contains(delta, want) {
+			t.Fatalf("delta missing %q: %s", want, delta)
+		}
+	}
+
+	// 4. Custom override takes precedence verbatim
+	custom := renderCanonicalDockerRun("decode", &containerConfigSpec{
+		CustomOverride: true,
+		CustomScript:   "docker run -d --network=bridge custom-img:v1 serve",
+		ExtraItems:     []containerConfigItem{{Key: "-v", Value: "/ignored:/ignored"}},
+	}, "docker run legacy")
+	if custom != "docker run -d --network=bridge custom-img:v1 serve" {
+		t.Fatalf("expected custom override verbatim, got: %s", custom)
+	}
+
+	// 5. Legacy fallback when container_configs entry is nil
+	leg := renderCanonicalDockerRun("colocated", nil, "docker run -itd --net=host legacy:v1 bash")
+	if leg != "docker run -itd --net=host legacy:v1 bash" {
+		t.Fatalf("expected legacy fallback, got: %s", leg)
+	}
+}

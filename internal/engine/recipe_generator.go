@@ -604,11 +604,13 @@ func GenerateRecipe(req model.RecommendRequest, cand model.MatchCandidate, deliv
 				ManualDocURL         string                     `json:"manual_doc_url"`
 				ProxyInterfaceDocURL string                     `json:"proxy_interface_doc_url"`
 				ProxyInterfaceDocs   []model.AttachmentFile     `json:"proxy_interface_docs"`
-				PrefillDockerArgs    string                     `json:"prefill_docker_args"`
-				DecodeDockerArgs     string                     `json:"decode_docker_args"`
-				ProxyDockerArgs      string                     `json:"proxy_docker_args"`
-				ColocatedDockerArgs  string                     `json:"colocated_docker_args"`
-				PreflightScript      string                     `json:"preflight_script"`
+				PrefillDockerArgs    string                         `json:"prefill_docker_args"`
+				DecodeDockerArgs     string                         `json:"decode_docker_args"`
+				ProxyDockerArgs      string                         `json:"proxy_docker_args"`
+				ColocatedDockerArgs  string                         `json:"colocated_docker_args"`
+				PDSameContainer      *bool                          `json:"pd_same_container"`
+				ContainerConfigs     map[string]containerConfigSpec `json:"container_configs"`
+				PreflightScript      string                         `json:"preflight_script"`
 				DeployConfig         string                     `json:"deploy_config"`
 			} `json:"practice"`
 		}
@@ -629,6 +631,35 @@ func GenerateRecipe(req model.RecommendRequest, cand model.MatchCandidate, deliv
 			rawDecodeDocker = strings.TrimSpace(profExtra.Practice.DecodeDockerArgs)
 			rawProxyDocker = strings.TrimSpace(profExtra.Practice.ProxyDockerArgs)
 			rawColocatedDocker = strings.TrimSpace(profExtra.Practice.ColocatedDockerArgs)
+			cfgs := profExtra.Practice.ContainerConfigs
+			pdSame := profExtra.Practice.PDSameContainer == nil || *profExtra.Practice.PDSameContainer
+			getCfg := func(role string) *containerConfigSpec {
+				if cfgs == nil {
+					return nil
+				}
+				if c, ok := cfgs[role]; ok {
+					cc := c
+					return &cc
+				}
+				return nil
+			}
+			pCfg := getCfg("prefill")
+			dCfg := getCfg("decode")
+			if pdSame && pCfg != nil {
+				dCfg = pCfg
+			}
+			if raw := renderCanonicalDockerRun("prefill", pCfg, rawPrefillDocker); raw != "" || pCfg != nil {
+				rawPrefillDocker = raw
+			}
+			if raw := renderCanonicalDockerRun("decode", dCfg, rawDecodeDocker); raw != "" || dCfg != nil {
+				rawDecodeDocker = raw
+			}
+			if pxyCfg := getCfg("proxy"); pxyCfg != nil || rawProxyDocker != "" {
+				rawProxyDocker = renderCanonicalDockerRun("proxy", pxyCfg, rawProxyDocker)
+			}
+			if colCfg := getCfg("colocated"); colCfg != nil || rawColocatedDocker != "" {
+				rawColocatedDocker = renderCanonicalDockerRun("colocated", colCfg, rawColocatedDocker)
+			}
 			rawPreflight = strings.TrimSpace(profExtra.Practice.PreflightScript)
 			rawDeployCfg = strings.TrimSpace(profExtra.Practice.DeployConfig)
 			if pdArtifacts != nil {
@@ -777,6 +808,107 @@ func nextPowerOfTwoStep(v int) int {
 		}
 	}
 	return 1048576
+}
+
+type containerConfigItem struct {
+	Key   string `json:"key"`
+	Value string `json:"value"`
+}
+
+type containerConfigSpec struct {
+	ViewMode       string                `json:"view_mode,omitempty"`
+	CustomOverride bool                  `json:"custom_override"`
+	ExtraItems     []containerConfigItem `json:"extra_items,omitempty"`
+	CustomScript   string                `json:"custom_script,omitempty"`
+}
+
+// renderCanonicalDockerRun synthesizes a single-line docker run command from
+// Ascend standard conventions + non-convention delta items, or returns the
+// explicit custom override / legacy script when present.
+func renderCanonicalDockerRun(role string, cfg *containerConfigSpec, legacyRaw string) string {
+	if cfg != nil && cfg.CustomOverride && strings.TrimSpace(cfg.CustomScript) != "" {
+		return strings.TrimSpace(cfg.CustomScript)
+	}
+	if cfg == nil && strings.TrimSpace(legacyRaw) != "" {
+		return strings.TrimSpace(legacyRaw)
+	}
+	if cfg == nil {
+		return ""
+	}
+	isProxy := role == "proxy"
+	isMemcache := role == "memcache" || role == "kv_pool"
+	type canonFlag struct {
+		key   string
+		token string
+	}
+	canon := []canonFlag{
+		{key: "--net", token: "--net=host"},
+	}
+	if !isProxy {
+		canon = append(canon,
+			canonFlag{key: "--shm-size", token: "--shm-size={{SHM_SIZE}}"},
+			canonFlag{key: "--ulimit-memlock", token: "--ulimit memlock=-1:-1"},
+		)
+	}
+	canon = append(canon, canonFlag{key: "--env-file", token: "--env-file ${BUNDLE_ROOT}/config/cluster.env"})
+	if !isProxy {
+		canon = append(canon, canonFlag{key: "--driver-mount", token: "-v /usr/local/Ascend/driver:/usr/local/Ascend/driver"})
+	}
+	if !isProxy && !isMemcache {
+		canon = append(canon, canonFlag{key: "--weight-mount", token: "-v {{WEIGHT_DIR}}:/models:ro"})
+	}
+	canon = append(canon, canonFlag{key: "--bundle-mount", token: "-v ${BUNDLE_ROOT}:/opt/ascend-bundle:ro"})
+
+	singleVal := map[string]bool{
+		"--net": true, "--network": true, "--shm-size": true,
+		"--ipc": true, "--pid": true, "--name": true,
+		"--restart": true, "--entrypoint": true,
+	}
+	var extras []string
+	for _, it := range cfg.ExtraItems {
+		k := strings.TrimSpace(it.Key)
+		v := strings.TrimSpace(it.Value)
+		if k == "" {
+			continue
+		}
+		normK := k
+		if k == "--network" {
+			normK = "--net"
+		}
+		if singleVal[k] {
+			tok := k
+			if v != "" {
+				if k == "--shm-size" || k == "--net" || k == "--network" {
+					tok = k + "=" + v
+				} else {
+					tok = k + " " + v
+				}
+			}
+			replaced := false
+			for i := range canon {
+				if canon[i].key == normK {
+					canon[i].token = tok
+					replaced = true
+					break
+				}
+			}
+			if !replaced {
+				extras = append(extras, tok)
+			}
+		} else if v != "" {
+			extras = append(extras, k+" "+v)
+		} else {
+			extras = append(extras, k)
+		}
+	}
+
+	parts := []string{"docker run -itd"}
+	for _, c := range canon {
+		parts = append(parts, c.token)
+	}
+	parts = append(parts, extras...)
+	parts = append(parts, "{{IMAGE_URI}} bash")
+	return strings.Join(parts, " ")
 }
 
 func renderPlaceholders(content, prefillIP, decodeIP, proxyIP, nicName, weightDir, imageURI string, pd *model.PDArtifactsSummary, maxModelLen, nodes, npus, inLen, outLen, conc int, targetTTFT, targetTPOT float64) string {
@@ -2114,11 +2246,11 @@ echo "[PASS] Artifact preparation complete."
 	}
 	prefillDocker := sanitizeDockerMount(strings.TrimSpace(ctx.PrefillDockerArgs))
 	if prefillDocker == "" {
-		prefillDocker = fmt.Sprintf(`docker run -itd --name ascend_prefill -e ASCEND_VISIBLE_DEVICES=%s --net=host --shm-size=%s -v /usr/local/Ascend/driver:/usr/local/Ascend/driver -v %s:%s %s bash`, ctx.VisibleDevices, ctx.ShmSize, localWeightDir, localWeightDir, prefillImg)
+		prefillDocker = fmt.Sprintf(`docker run -itd --name ascend_prefill -e ASCEND_VISIBLE_DEVICES=%s --net=host --shm-size=%s -v /usr/local/Ascend/driver:/usr/local/Ascend/driver -v %s:/models:ro %s bash`, ctx.VisibleDevices, ctx.ShmSize, localWeightDir, prefillImg)
 	}
 	decodeDocker := sanitizeDockerMount(strings.TrimSpace(ctx.DecodeDockerArgs))
 	if decodeDocker == "" {
-		decodeDocker = fmt.Sprintf(`docker run -itd --name ascend_decode -e ASCEND_VISIBLE_DEVICES=%s --net=host --shm-size=%s -v /usr/local/Ascend/driver:/usr/local/Ascend/driver -v %s:%s %s bash`, ctx.VisibleDevices, ctx.ShmSize, localWeightDir, localWeightDir, decodeImg)
+		decodeDocker = fmt.Sprintf(`docker run -itd --name ascend_decode -e ASCEND_VISIBLE_DEVICES=%s --net=host --shm-size=%s -v /usr/local/Ascend/driver:/usr/local/Ascend/driver -v %s:/models:ro %s bash`, ctx.VisibleDevices, ctx.ShmSize, localWeightDir, decodeImg)
 	}
 	proxyDocker := sanitizeDockerMount(strings.TrimSpace(ctx.ProxyDockerArgs))
 	if proxyDocker == "" {
@@ -2126,7 +2258,7 @@ echo "[PASS] Artifact preparation complete."
 	}
 	colocatedDocker := sanitizeDockerMount(strings.TrimSpace(ctx.ColocatedDockerArgs))
 	if colocatedDocker == "" {
-		colocatedDocker = fmt.Sprintf(`docker run -itd --name ascend_colocated -e ASCEND_VISIBLE_DEVICES=%s --net=host --shm-size=%s -v /usr/local/Ascend/driver:/usr/local/Ascend/driver -v %s:%s %s bash`, ctx.VisibleDevices, ctx.ShmSize, localWeightDir, localWeightDir, recipe.ImageURI)
+		colocatedDocker = fmt.Sprintf(`docker run -itd --name ascend_colocated -e ASCEND_VISIBLE_DEVICES=%s --net=host --shm-size=%s -v /usr/local/Ascend/driver:/usr/local/Ascend/driver -v %s:/models:ro %s bash`, ctx.VisibleDevices, ctx.ShmSize, localWeightDir, recipe.ImageURI)
 	}
 
 	s02 = fmt.Sprintf(`#!/usr/bin/env bash

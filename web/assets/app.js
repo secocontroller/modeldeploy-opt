@@ -159,6 +159,7 @@ const app = createApp({
       showAddSlaRes: false,
       newSlaResDraft: { name: '', unit: '' },
       showPreflightEditor: false,
+      activeContainerTab: 'prefill',
       npuPrecisionOptions: ['BF16', 'FP16', 'FP8', 'MXFP8', 'MXFP4', 'W8A8', 'W8A8C8', 'W4A8', 'W4A8C8', 'W4A16', 'W8A16'],
       registrySnapshot: { families: [], models: [], artifacts: [] },
       newBlForm: {
@@ -211,11 +212,19 @@ const app = createApp({
           colocated_custom_quant: '',
           prefill_image: '', decode_image: '', proxy_image: '', colocated_image: '', memcache_image: '',
           prefill_weight_uri: '', decode_weight_uri: '', colocated_weight_uri: '',
-          prefill_docker_args: 'docker run -itd --net=host --shm-size={{SHM_SIZE}} -v /usr/local/Ascend/driver:/usr/local/Ascend/driver -v {{WEIGHT_DIR}}:/models:ro {{IMAGE_URI}} bash',
-          decode_docker_args: 'docker run -itd --net=host --shm-size={{SHM_SIZE}} -v /usr/local/Ascend/driver:/usr/local/Ascend/driver -v {{WEIGHT_DIR}}:/models:ro {{IMAGE_URI}} bash',
-          proxy_docker_args: 'docker run -itd --net=host {{IMAGE_URI}} bash',
-          memcache_docker_args: 'docker run -itd --net=host --shm-size={{SHM_SIZE}} -v /usr/local/Ascend/driver:/usr/local/Ascend/driver {{IMAGE_URI}} bash',
-          colocated_docker_args: 'docker run -itd --net=host --shm-size={{SHM_SIZE}} -v /usr/local/Ascend/driver:/usr/local/Ascend/driver -v {{WEIGHT_DIR}}:/models:ro {{IMAGE_URI}} bash',
+          pd_same_container: true,
+          container_configs: {
+            prefill: { view_mode: 'items', custom_override: false, extra_items: [], custom_script: '' },
+            decode: { view_mode: 'items', custom_override: false, extra_items: [], custom_script: '' },
+            proxy: { view_mode: 'items', custom_override: false, extra_items: [], custom_script: '' },
+            memcache: { view_mode: 'items', custom_override: false, extra_items: [], custom_script: '' },
+            colocated: { view_mode: 'items', custom_override: false, extra_items: [], custom_script: '' }
+          },
+          prefill_docker_args: '',
+          decode_docker_args: '',
+          proxy_docker_args: '',
+          memcache_docker_args: '',
+          colocated_docker_args: '',
           deploy_config: '', prefill_node_config: '', decode_node_config: '', proxy_node_config: '', colocated_node_config: '', memcache_node_config: '',
           deploy_env_view: 'items', deploy_env_items: [], deploy_env_preamble: '',
           role_specs: {
@@ -596,6 +605,35 @@ const app = createApp({
       const pW = (this.detailPDArtifacts && this.detailPDArtifacts.prefill_weight_uri) || this.detailPractice.prefill_weight_uri || this.detailBaseline.weight_uri || '';
       const dW = (this.detailPDArtifacts && this.detailPDArtifacts.decode_weight_uri) || this.detailPractice.decode_weight_uri || this.detailBaseline.weight_uri || '';
       return pImg === dImg && pW === dW;
+    },
+    activeContainerRoleList() {
+      const p = (this.newBlForm && this.newBlForm.practice) || {};
+      const list = [];
+      if (this.isNewBlPDDisagg) {
+        if (p.pd_same_container !== false) {
+          list.push({ key: 'prefill', label: 'P / D 共用容器' });
+        } else {
+          list.push({ key: 'prefill', label: 'Prefill (P)' });
+          list.push({ key: 'decode', label: 'Decode (D)' });
+        }
+        if (p.proxy_mode !== 'custom') {
+          list.push({ key: 'proxy', label: 'Proxy' });
+        }
+      } else {
+        list.push({ key: 'colocated', label: '推理容器' });
+      }
+      if (this.isNewBlMemcache) {
+        list.push({ key: 'memcache', label: 'KV池化' });
+      }
+      return list;
+    },
+    currentContainerRole() {
+      const list = this.activeContainerRoleList;
+      if (!list.length) return this.isNewBlPDDisagg ? 'prefill' : 'colocated';
+      if (list.some(item => item.key === this.activeContainerTab)) {
+        return this.activeContainerTab;
+      }
+      return list[0].key;
     },
     detailRoleTabs() {
       if (!this.detailBaseline) return [];
@@ -2146,12 +2184,49 @@ const app = createApp({
       if ((!Array.isArray(this.newBlForm.practice.deploy_env_items) || !this.newBlForm.practice.deploy_env_items.length) && String(this.newBlForm.practice.deploy_config || '').trim()) {
         this.clusterEnvScriptToItems();
       }
-      ['prefill_docker_args', 'decode_docker_args', 'proxy_docker_args', 'memcache_docker_args', 'colocated_docker_args'].forEach(k => {
-        const val = String(this.newBlForm.practice[k] || '').trim();
-        if (val && !/^docker\s+run\b/i.test(val)) {
-          this.newBlForm.practice[k] = 'docker run -itd ' + val;
+      const legacyDefaults = {
+        prefill_docker_args: 'docker run -itd --net=host --shm-size={{SHM_SIZE}} -v /usr/local/Ascend/driver:/usr/local/Ascend/driver -v {{WEIGHT_DIR}}:/models:ro {{IMAGE_URI}} bash',
+        decode_docker_args: 'docker run -itd --net=host --shm-size={{SHM_SIZE}} -v /usr/local/Ascend/driver:/usr/local/Ascend/driver -v {{WEIGHT_DIR}}:/models:ro {{IMAGE_URI}} bash',
+        proxy_docker_args: 'docker run -itd --net=host {{IMAGE_URI}} bash',
+        memcache_docker_args: 'docker run -itd --net=host --shm-size={{SHM_SIZE}} -v /usr/local/Ascend/driver:/usr/local/Ascend/driver {{IMAGE_URI}} bash',
+        colocated_docker_args: 'docker run -itd --net=host --shm-size={{SHM_SIZE}} -v /usr/local/Ascend/driver:/usr/local/Ascend/driver -v {{WEIGHT_DIR}}:/models:ro {{IMAGE_URI}} bash'
+      };
+      const savedContainerCfgs = (pSaved && pSaved.container_configs && typeof pSaved.container_configs === 'object') ? pSaved.container_configs : {};
+      const hydratedContainerCfgs = {};
+      ['prefill', 'decode', 'proxy', 'memcache', 'colocated'].forEach(role => {
+        const legacyKey = role + '_docker_args';
+        const legacyVal = String(this.newBlForm.practice[legacyKey] || '').trim();
+        const isLegacyNorm = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+        const isLegacyDefault = !legacyVal || isLegacyNorm(legacyVal) === isLegacyNorm(legacyDefaults[legacyKey]);
+        if (savedContainerCfgs[role] && typeof savedContainerCfgs[role] === 'object') {
+          const src = savedContainerCfgs[role];
+          hydratedContainerCfgs[role] = {
+            view_mode: src.view_mode === 'script' ? 'script' : 'items',
+            custom_override: !!src.custom_override,
+            extra_items: Array.isArray(src.extra_items) ? src.extra_items.map(it => ({ key: String((it && it.key) || ''), value: String((it && it.value) || '') })) : [],
+            custom_script: String(src.custom_script || '')
+          };
+        } else if (!isLegacyDefault) {
+          const normalized = /^docker\s+run\b/i.test(legacyVal) ? legacyVal : ('docker run -itd ' + legacyVal);
+          hydratedContainerCfgs[role] = {
+            view_mode: 'script',
+            custom_override: true,
+            extra_items: [],
+            custom_script: normalized
+          };
+        } else {
+          hydratedContainerCfgs[role] = this.defaultContainerConfig();
         }
+        this.newBlForm.practice[legacyKey] = hydratedContainerCfgs[role].custom_override ? hydratedContainerCfgs[role].custom_script : '';
       });
+      this.newBlForm.practice.container_configs = hydratedContainerCfgs;
+      if (pSaved.pd_same_container !== undefined) {
+        this.newBlForm.practice.pd_same_container = !!pSaved.pd_same_container;
+      } else {
+        const pCfg = JSON.stringify({ o: hydratedContainerCfgs.prefill.custom_override, e: hydratedContainerCfgs.prefill.extra_items, s: hydratedContainerCfgs.prefill.custom_script });
+        const dCfg = JSON.stringify({ o: hydratedContainerCfgs.decode.custom_override, e: hydratedContainerCfgs.decode.extra_items, s: hydratedContainerCfgs.decode.custom_script });
+        this.newBlForm.practice.pd_same_container = pCfg === dCfg;
+      }
       this.syncInheritedSlaMetrics();
       if (!this.newBlForm.card_id && this.hardwareList.length) {
         const matchedCard = this.hardwareList.find(h => h.chip_model === b.chip_model);
@@ -2159,6 +2234,7 @@ const app = createApp({
       }
       this.newBlStep = 1;
       this.newBlDeliverableTab = this.isNewBlPDDisagg ? 'prefill' : 'colocated';
+      this.activeContainerTab = this.isNewBlPDDisagg ? 'prefill' : 'colocated';
       this.showAddSlaReq = false;
       this.showAddSlaRes = false;
       this.showPreflightEditor = false;
@@ -3328,11 +3404,19 @@ const app = createApp({
           colocated_custom_quant: '',
           prefill_image: '', decode_image: '', proxy_image: '', colocated_image: '', memcache_image: '',
           prefill_weight_uri: '', decode_weight_uri: '', colocated_weight_uri: '',
-          prefill_docker_args: 'docker run -itd --net=host --shm-size={{SHM_SIZE}} -v /usr/local/Ascend/driver:/usr/local/Ascend/driver -v {{WEIGHT_DIR}}:/models:ro {{IMAGE_URI}} bash',
-          decode_docker_args: 'docker run -itd --net=host --shm-size={{SHM_SIZE}} -v /usr/local/Ascend/driver:/usr/local/Ascend/driver -v {{WEIGHT_DIR}}:/models:ro {{IMAGE_URI}} bash',
-          proxy_docker_args: 'docker run -itd --net=host {{IMAGE_URI}} bash',
-          memcache_docker_args: 'docker run -itd --net=host --shm-size={{SHM_SIZE}} -v /usr/local/Ascend/driver:/usr/local/Ascend/driver {{IMAGE_URI}} bash',
-          colocated_docker_args: 'docker run -itd --net=host --shm-size={{SHM_SIZE}} -v /usr/local/Ascend/driver:/usr/local/Ascend/driver -v {{WEIGHT_DIR}}:/models:ro {{IMAGE_URI}} bash',
+          pd_same_container: true,
+          container_configs: {
+            prefill: { view_mode: 'items', custom_override: false, extra_items: [], custom_script: '' },
+            decode: { view_mode: 'items', custom_override: false, extra_items: [], custom_script: '' },
+            proxy: { view_mode: 'items', custom_override: false, extra_items: [], custom_script: '' },
+            memcache: { view_mode: 'items', custom_override: false, extra_items: [], custom_script: '' },
+            colocated: { view_mode: 'items', custom_override: false, extra_items: [], custom_script: '' }
+          },
+          prefill_docker_args: '',
+          decode_docker_args: '',
+          proxy_docker_args: '',
+          memcache_docker_args: '',
+          colocated_docker_args: '',
           deploy_config: '', prefill_node_config: '', decode_node_config: '', proxy_node_config: '', colocated_node_config: '', memcache_node_config: '',
           deploy_env_view: 'items', deploy_env_items: [], deploy_env_preamble: '',
           role_specs: {
@@ -3419,6 +3503,7 @@ const app = createApp({
       }
       this.newBlStep = 1;
       this.newBlDeliverableTab = this.isNewBlPDDisagg ? 'prefill' : 'colocated';
+      this.activeContainerTab = this.isNewBlPDDisagg ? 'prefill' : 'colocated';
       this.showAddSlaReq = false;
       this.showAddSlaRes = false;
       this.showPreflightEditor = false;
@@ -3590,6 +3675,124 @@ const app = createApp({
       if (!text) return 0;
       if (typeof TextEncoder !== 'undefined') return new TextEncoder().encode(String(text)).length;
       return String(text).length;
+    },
+    defaultContainerConfig() {
+      return { view_mode: 'items', custom_override: false, extra_items: [], custom_script: '' };
+    },
+    containerCfg(role) {
+      const p = (this.newBlForm && this.newBlForm.practice) || null;
+      if (!p) return this.defaultContainerConfig();
+      if (!p.container_configs || typeof p.container_configs !== 'object') {
+        p.container_configs = {};
+      }
+      if (!p.container_configs[role]) {
+        p.container_configs[role] = this.defaultContainerConfig();
+      }
+      if (!Array.isArray(p.container_configs[role].extra_items)) {
+        p.container_configs[role].extra_items = [];
+      }
+      return p.container_configs[role];
+    },
+    addContainerConfigItem(role) {
+      this.containerCfg(role).extra_items.push({ key: '', value: '' });
+    },
+    removeContainerConfigItem(role, idx) {
+      this.containerCfg(role).extra_items.splice(idx, 1);
+    },
+    renderDockerRunFromConfig(role, cfgObj, legacyScript) {
+      const cfg = cfgObj || this.containerCfg(role);
+      const custom = String((cfg && cfg.custom_script) || '').trim();
+      if (cfg && cfg.custom_override && custom) {
+        return custom;
+      }
+      if (!cfg && String(legacyScript || '').trim()) {
+        return String(legacyScript).trim();
+      }
+      const isProxy = role === 'proxy';
+      const isMemcache = role === 'memcache' || role === 'kv_pool';
+      const singleValFlags = ['--net', '--network', '--shm-size', '--ipc', '--pid', '--name', '--restart', '--entrypoint'];
+      const canon = [
+        { flag: '--name', token: '--name "${CONTAINER_NAME}"' },
+        { flag: '--net', token: '--net=host' }
+      ];
+      if (!isProxy) {
+        canon.push({ flag: '--shm-size', token: '--shm-size="${SHM_SIZE}"' });
+        canon.push({ flag: '--ulimit-memlock', token: '--ulimit memlock=-1:-1' });
+      }
+      canon.push({ flag: '--env-file', token: '--env-file "${BUNDLE_ROOT}/config/cluster.env"' });
+      if (!isProxy) {
+        canon.push({ flag: '--driver-mount', token: '-v /usr/local/Ascend/driver:/usr/local/Ascend/driver' });
+      }
+      if (!isProxy && !isMemcache) {
+        canon.push({ flag: '--weight-mount', token: '-v "${WEIGHT_DIR}:/models:ro"' });
+      }
+      canon.push({ flag: '--bundle-mount', token: '-v "${BUNDLE_ROOT}:/opt/ascend-bundle:ro"' });
+
+      const extras = [];
+      const items = (cfg && Array.isArray(cfg.extra_items)) ? cfg.extra_items : [];
+      items.forEach(it => {
+        const rawKey = String((it && it.key) || '').trim();
+        const rawVal = String((it && it.value) || '').trim();
+        if (!rawKey) return;
+        const normKey = rawKey === '--network' ? '--net' : rawKey;
+        if (singleValFlags.includes(rawKey)) {
+          const idx = canon.findIndex(c => c.flag === normKey);
+          const tok = rawVal ? (rawKey === '--shm-size' || rawKey === '--net' || rawKey === '--network' ? `${rawKey}=${rawVal}` : `${rawKey} ${rawVal}`) : rawKey;
+          if (idx >= 0) {
+            canon[idx].token = tok;
+          } else {
+            extras.push(tok);
+          }
+        } else {
+          extras.push(rawVal ? `${rawKey} ${rawVal}` : rawKey);
+        }
+      });
+
+      const lines = ['docker run -itd'];
+      canon.forEach(c => lines.push('  ' + c.token));
+      extras.forEach(t => lines.push('  ' + t));
+      lines.push('  "${IMAGE_URI}" bash');
+      return lines.join(' \\\n');
+    },
+    enableCustomDockerScript(role) {
+      const cfg = this.containerCfg(role);
+      if (!String(cfg.custom_script || '').trim()) {
+        cfg.custom_script = this.renderDockerRunFromConfig(role, { ...cfg, custom_override: false });
+      }
+      cfg.custom_override = true;
+      cfg.view_mode = 'script';
+    },
+    resetDockerToConvention(role) {
+      const cfg = this.containerCfg(role);
+      cfg.custom_override = false;
+      cfg.custom_script = '';
+    },
+    getDetailDockerCfg(role) {
+      const p = this.detailPractice || {};
+      const key = role === 'kv_pool' ? 'memcache' : role;
+      const cfgs = p.container_configs && typeof p.container_configs === 'object' ? p.container_configs : {};
+      if (key === 'decode' && p.pd_same_container !== false && cfgs.prefill) {
+        return cfgs.prefill;
+      }
+      return cfgs[key] || null;
+    },
+    getDetailDockerRun(role) {
+      const p = this.detailPractice || {};
+      const legacyKey = role === 'kv_pool' ? 'kv_pool_docker_args' : role + '_docker_args';
+      const legacy = p[legacyKey] || (role === 'kv_pool' ? p.memcache_docker_args : '');
+      const cfg = this.getDetailDockerCfg(role);
+      return this.renderDockerRunFromConfig(role, cfg, legacy);
+    },
+    getDetailDockerModeLabel(role) {
+      const p = this.detailPractice || {};
+      const legacyKey = role === 'kv_pool' ? 'kv_pool_docker_args' : role + '_docker_args';
+      const legacy = String(p[legacyKey] || (role === 'kv_pool' ? p.memcache_docker_args : '') || '').trim();
+      const cfg = this.getDetailDockerCfg(role);
+      if (cfg && cfg.custom_override && String(cfg.custom_script || '').trim()) return '自定义脚本';
+      if (!cfg && legacy) return '自定义脚本';
+      const count = cfg && Array.isArray(cfg.extra_items) ? cfg.extra_items.filter(it => it && String(it.key || '').trim()).length : 0;
+      if (count > 0) return `标准约定 + ${count} 项自定义`;
+      return '昇腾标准约定';
     },
     clearPreflightScript() {
       this.newBlForm.practice.preflight_script = '';
@@ -4191,6 +4394,23 @@ const app = createApp({
         this.syncPDSameArtifacts();
         this.syncQuantizationFromWeights();
         const practice = this.newBlForm.practice || {};
+        if (!practice.container_configs || typeof practice.container_configs !== 'object') {
+          practice.container_configs = {};
+        }
+        if (this.isNewBlPDDisagg && practice.pd_same_container !== false) {
+          const pCfg = this.containerCfg('prefill');
+          practice.container_configs.decode = {
+            view_mode: pCfg.view_mode,
+            custom_override: !!pCfg.custom_override,
+            extra_items: (pCfg.extra_items || []).map(it => ({ key: String((it && it.key) || ''), value: String((it && it.value) || '') })),
+            custom_script: String(pCfg.custom_script || '')
+          };
+        }
+        ['prefill', 'decode', 'proxy', 'memcache', 'colocated'].forEach(r => {
+          const cfg = this.containerCfg(r);
+          cfg.extra_items = (cfg.extra_items || []).filter(it => it && String(it.key || '').trim());
+          practice[r + '_docker_args'] = cfg.custom_override ? String(cfg.custom_script || '').trim() : '';
+        });
         if ((this.isNewBlPDDisagg || this.isNewBlMemcache) && practice.deploy_env_view !== 'script' && Array.isArray(practice.deploy_env_items) && practice.deploy_env_items.some(it => it && String(it.key || '').trim())) {
           this.clusterEnvItemsToScript();
         }
