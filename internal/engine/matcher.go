@@ -661,6 +661,15 @@ func MatchBaselines(req model.RecommendRequest, models []model.ModelSpec, baseli
 		}
 
 		total := math.Round((modelScore+hwScore+scaleScore+workloadScore+slaScore+prefScore)*10) / 10
+		engineMismatch := req.EngineName != "" && !engineMatch
+		if engineMismatch {
+			// Explicit heavy penalty (-18.0, plus -2.0 lost in prefScore = -20.0 total),
+			// strictly larger than hardware SKU mismatch penalty (max -14.0).
+			total = math.Round((total-18.0)*10) / 10
+			if total < 0 {
+				total = 0
+			}
+		}
 		isCustSpec := b.ReuseScope == "customer_specific"
 		if isCustSpec {
 			total = math.Round((total-6.0)*10) / 10
@@ -722,6 +731,14 @@ func MatchBaselines(req model.RecommendRequest, models []model.ModelSpec, baseli
 			matchTier = "T2"
 			grade = "Reference"
 			feasibility = "AT_RISK"
+		case engineMismatch:
+			matchTier = "T2"
+			grade = "Reference"
+			if ttftTight || tpotTight || qpsTight {
+				feasibility = "NEEDS_TUNING"
+			} else {
+				feasibility = "LIKELY_PASS"
+			}
 		default:
 			matchTier = "T1"
 			if total >= 78 {
@@ -1263,10 +1280,10 @@ func analyzeGapsAndHints(req model.RecommendRequest, b model.ScenarioBaseline, t
 	if req.EngineName != "" && !strings.EqualFold(req.EngineName, b.EngineName) {
 		gaps = append(gaps, model.GapItem{
 			Dimension:   "engine",
-			Severity:    "info",
+			Severity:    "critical",
 			Requested:   req.EngineName,
 			BaselineVal: b.EngineName,
-			Impact:      "用户偏好引擎与历史基线引擎不同，CLI 参数名与配置文件格式需对应转换。",
+			Impact:      "推理框架与用户偏好不一致，需重写启动参数、容器镜像及 KV/并行通信配置，无法直接复用。",
 			Action:      fmt.Sprintf("当前配方基于已验证的 %s (%s) 生成，如需切换至 %s 请参照对应引擎映射表二次验证。", b.EngineName, b.EngineVersion, req.EngineName),
 		})
 	} else if strings.TrimSpace(req.EngineVersion) != "" && !strings.EqualFold(strings.TrimSpace(req.EngineVersion), strings.TrimSpace(b.EngineVersion)) {
