@@ -2,6 +2,7 @@ package seed
 
 import (
 	"encoding/json"
+	"fmt"
 	"log"
 	"strings"
 
@@ -1359,6 +1360,7 @@ vllm serve "{{DECODE_WEIGHT_DIR}}" \
   --data-parallel-address "{{DECODE_HOST_IP}}" --data-parallel-rpc-port {{DP_RPC_PORT}} \
   --max-model-len {{MAX_MODEL_LEN}} --kv-cache-dtype fp8 \
   --compilation-config '{"cudagraph_mode":"FULL_DECODE_ONLY"}' \
+  --speculative-config '{"method":"mtp","num_speculative_tokens":5}' \
   --kv-transfer-config '{"kv_connector":"MooncakeConnectorV2","kv_role":"kv_consumer","kv_port":27010}'
 `,
 		},
@@ -1514,6 +1516,45 @@ vllm serve "{{DECODE_WEIGHT_DIR}}" \
 }
 
 func seedColocatedDeliverables(repo *repository.Repository, blID int64, b model.ScenarioBaseline) {
+	extraFlags := ""
+	if rc := b.ParallelConfig.Colocated; rc != nil && strings.EqualFold(b.EngineName, "vLLM") {
+		var lines []string
+		if rc.TP > 0 {
+			lines = append(lines, fmt.Sprintf("  --tensor-parallel-size %d \\", rc.TP))
+		}
+		if rc.DP > 1 {
+			lines = append(lines, fmt.Sprintf("  --data-parallel-size %d \\", rc.DP))
+		}
+		if rc.EP > 1 {
+			lines = append(lines, "  --enable-expert-parallel \\")
+		}
+		if rc.MaxNumSeqs > 0 {
+			lines = append(lines, fmt.Sprintf("  --max-num-seqs %d \\", rc.MaxNumSeqs))
+		}
+		if rc.MaxNumBatchedTokens > 0 {
+			lines = append(lines, fmt.Sprintf("  --max-num-batched-tokens %d \\", rc.MaxNumBatchedTokens))
+		}
+		if rc.EngramCPUOffload {
+			lines = append(lines, `  --engram-config '{"cpu_offload":true,"dp_shared_memory":true}' \`)
+		}
+		if rc.ACLGraphMode != "" {
+			lines = append(lines, fmt.Sprintf(`  --compilation-config '{"cudagraph_mode":"%s"}' \`, rc.ACLGraphMode))
+		}
+		if rc.EnableSpecDecode && rc.SpecTokens > 0 {
+			method := "mtp"
+			if strings.Contains(strings.ToLower(b.ModelCode), "v4.1") {
+				method = "dspark"
+			}
+			lines = append(lines, fmt.Sprintf(`  --speculative-config '{"method":"%s","num_speculative_tokens":%d}' \`, method, rc.SpecTokens))
+		}
+		if len(lines) > 0 {
+			extraFlags = strings.Join(lines, "\n") + "\n"
+		}
+	}
+	memUtil := 0.90
+	if b.ParallelConfig.Colocated != nil && b.ParallelConfig.Colocated.GPUMemoryUtilization > 0 {
+		memUtil = b.ParallelConfig.Colocated.GPUMemoryUtilization
+	}
 	items := []model.Deliverable{
 		{
 			BaselineID: blID, Category: "env_config", Title: "01. 节点环境变量配置", Filename: "01_cluster_env.sh", Format: "bash", SortOrder: 10,
@@ -1529,7 +1570,7 @@ export PYTORCH_NPU_ALLOC_CONF="expandable_segments:True"
 		},
 		{
 			BaselineID: blID, Category: "startup_colocated", Title: "02. 推理服务启动脚本 (PD混合)", Filename: "02_start_service.sh", Format: "bash", SortOrder: 20,
-			Content: `#!/usr/bin/env bash
+			Content: fmt.Sprintf(`#!/usr/bin/env bash
 set -euo pipefail
 source "$(dirname "$0")/01_cluster_env.sh"
 
@@ -1539,12 +1580,12 @@ source "$(dirname "$0")/01_cluster_env.sh"
 #   -v "${WEIGHT_DIR}:${WEIGHT_DIR}" {{IMAGE_URI}} bash
 
 vllm serve "${WEIGHT_DIR}" \
-  --served-model-name "` + b.ModelCode + `" \
+  --served-model-name "%s" \
   --host 0.0.0.0 --port {{SERVICE_PORT}} \
   --max-model-len {{MAX_MODEL_LEN}} \
-  --kv-cache-dtype ` + b.KVCacheDtype + ` \
-  --gpu-memory-utilization 0.90
-`,
+%s  --kv-cache-dtype %s \
+  --gpu-memory-utilization %.2f
+`, b.ModelCode, extraFlags, b.KVCacheDtype, memUtil),
 		},
 	}
 	for i := range items {

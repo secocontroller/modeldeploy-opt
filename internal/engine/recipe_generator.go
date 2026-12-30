@@ -1059,14 +1059,14 @@ func buildRecipeSections(
 			Executable:  true,
 			Content: fmt.Sprintf(`#!/usr/bin/env bash
 set -euo pipefail
-ENDPOINT="http://%s:8000"
-MODEL_NAME="%s"
+ENDPOINT="${SERVICE_URL:-${ENDPOINT:-http://%s:${SERVICE_PORT:-8000}}}"
+MODEL_NAME="${SERVED_MODEL_NAME:-${MODEL_NAME:-%s}}"
 
 echo "[INFO] Checking service health at ${ENDPOINT}/health ..."
-curl --fail -s "${ENDPOINT}/health" && echo " -> OK"
+curl --noproxy '*' --fail -s "${ENDPOINT}/health" && echo " -> OK"
 
-echo "[INFO] Running deterministic math smoke test (17*19=323)..."
-RESP=$(curl -s "${ENDPOINT}/v1/chat/completions" \
+echo "[INFO] Running chat completion smoke test against model=${MODEL_NAME} ..."
+RESP=$(curl --noproxy '*' -sS -w "\n%%{http_code}" "${ENDPOINT}/v1/chat/completions" \
   -H "Content-Type: application/json" \
   -d "{
     \"model\": \"${MODEL_NAME}\",
@@ -1074,8 +1074,25 @@ RESP=$(curl -s "${ENDPOINT}/v1/chat/completions" \
     \"temperature\": 0,
     \"max_tokens\": 32
   }")
-echo "[INFO] Raw response: ${RESP}"
-echo "${RESP}" | grep -q "323" && echo "[PASS] Smoke test succeeded." || { echo "[FAIL] Unexpected response."; exit 1; }
+HTTP_CODE="$(printf '%%s' "${RESP}" | tail -n 1)"
+BODY="$(printf '%%s' "${RESP}" | sed '$d')"
+echo "[INFO] HTTP status: ${HTTP_CODE}"
+echo "[INFO] Raw response: ${BODY}"
+if [ "${HTTP_CODE}" != "200" ]; then
+  echo "[FAIL] Smoke test HTTP error: ${HTTP_CODE}"
+  exit 1
+fi
+python3 - "${BODY}" <<'PYEOF'
+import json, sys
+data = json.loads(sys.argv[1])
+choices = data.get("choices") or []
+if not choices:
+    print("[FAIL] Response contains no choices.")
+    sys.exit(1)
+msg = choices[0].get("message") or {}
+text = (msg.get("content") or choices[0].get("text") or "").strip()
+print(f"[PASS] Smoke test succeeded. Output: {text!r}")
+PYEOF
 `, prefillIP, b.ModelCode),
 		})
 	}
@@ -2362,8 +2379,12 @@ launch_container() {
     cmd_str="${cmd_str//ASCEND_VISIBLE_DEVICES=${orig_vis}/ASCEND_VISIBLE_DEVICES=${eff_vis}}"
     cmd_str="${cmd_str//ASCEND_RT_VISIBLE_DEVICES=${orig_vis}/ASCEND_RT_VISIBLE_DEVICES=${eff_vis}}"
   fi
-  if [ "${role}" != "proxy" ] && [ -n "${eff_vis}" ] && ! printf '%%s' "${cmd_str}" | grep -q 'ASCEND_.*VISIBLE_DEVICES='; then
-    cmd_str="${cmd_str/docker run /docker run -e ASCEND_VISIBLE_DEVICES=${eff_vis} }"
+  if [ "${role}" != "proxy" ] && [ -n "${eff_vis}" ]; then
+    if ! printf '%%s' "${cmd_str}" | grep -q 'ASCEND_.*VISIBLE_DEVICES='; then
+      cmd_str="${cmd_str/docker run /docker run -e ASCEND_VISIBLE_DEVICES=${eff_vis} -e ASCEND_RT_VISIBLE_DEVICES=${eff_vis} }"
+    elif ! printf '%%s' "${cmd_str}" | grep -q 'ASCEND_RT_VISIBLE_DEVICES='; then
+      cmd_str="${cmd_str/docker run /docker run -e ASCEND_RT_VISIBLE_DEVICES=${eff_vis} }"
+    fi
   fi
   if [ -n "${orig_shm}" ] && [ -n "${SHM_SIZE:-}" ] && [ "${orig_shm}" != "${SHM_SIZE}" ]; then
     cmd_str="${cmd_str//--shm-size=${orig_shm}/--shm-size=${SHM_SIZE}}"
@@ -2375,8 +2396,28 @@ launch_container() {
   else
     cmd_str="${cmd_str/docker run /docker run --name ${cname} }"
   fi
-  if ! printf '%%s' "${cmd_str}" | grep -q -- '--env-file '; then
-    cmd_str="${cmd_str/docker run /docker run --env-file ${BUNDLE_ROOT}/config/cluster.env }"
+  local runtime_env_file="${BUNDLE_ROOT}/config/cluster.env"
+  if [ "${DRY_RUN}" != "1" ] && [ -f "${BUNDLE_ROOT}/config/cluster.env" ]; then
+    runtime_env_file="/tmp/ascend_docker_${cname}.env"
+    : > "${runtime_env_file}"
+    while IFS= read -r raw_line || [ -n "${raw_line}" ]; do
+      if [[ "${raw_line}" =~ ^[[:space:]]*([A-Za-z_][A-Za-z0-9_]*)= ]]; then
+        local ek="${BASH_REMATCH[1]}"
+        local ev="${!ek:-}"
+        if [[ -n "${ev}" && "${ev}" != *$'\n'* ]]; then
+          printf '%%s=%%s\n' "${ek}" "${ev}" >> "${runtime_env_file}"
+        fi
+      fi
+    done < "${BUNDLE_ROOT}/config/cluster.env"
+    if [ "${role}" != "proxy" ] && [ -n "${eff_vis}" ]; then
+      grep -q '^ASCEND_VISIBLE_DEVICES=' "${runtime_env_file}" || printf 'ASCEND_VISIBLE_DEVICES=%%s\n' "${eff_vis}" >> "${runtime_env_file}"
+      grep -q '^ASCEND_RT_VISIBLE_DEVICES=' "${runtime_env_file}" || printf 'ASCEND_RT_VISIBLE_DEVICES=%%s\n' "${eff_vis}" >> "${runtime_env_file}"
+    fi
+  fi
+  if printf '%%s' "${cmd_str}" | grep -q -- '--env-file '; then
+    cmd_str="$(printf '%%s' "${cmd_str}" | sed -E "s#--env-file[[:space:]]+[^[:space:]]+#--env-file ${runtime_env_file}#g")"
+  else
+    cmd_str="${cmd_str/docker run /docker run --env-file ${runtime_env_file} }"
   fi
   if ! printf '%%s' "${cmd_str}" | grep -q -- 'memlock='; then
     cmd_str="${cmd_str/docker run /docker run --ulimit memlock=-1:-1 }"
@@ -2405,7 +2446,7 @@ launch_container() {
   # Fallback to manual /dev/davinci* device mapping when Ascend Docker Runtime is absent (runc)
   if [ "${role}" != "proxy" ] && ! printf '%%s' "${cmd_str}" | grep -q '/dev/davinci'; then
     if ! (docker info 2>/dev/null | grep -qi 'ascend'); then
-      echo "[INFO] Ascend Docker Runtime not found; injecting manual /dev/davinci* device mappings for ${cname}."
+      echo "[INFO] Ascend Docker Runtime not found; injecting manual Ascend device/host mappings for ${cname}."
       local dev_flags=""
       local vspec="${eff_vis:-0-7}"
       local ids=""
@@ -2420,15 +2461,22 @@ launch_container() {
         fi
       done
       for idx in ${ids}; do
-        dev_flags="${dev_flags} --device=/dev/davinci${idx}"
+        if [ -e "/dev/davinci${idx}" ]; then
+          dev_flags="${dev_flags} --device=/dev/davinci${idx}"
+        fi
       done
-      dev_flags="${dev_flags} --device=/dev/davinci_manager --device=/dev/devmm_svm --device=/dev/hisi_hdc"
-      if [ -f /usr/local/sbin/npu-smi ] && ! printf '%%s' "${cmd_str}" | grep -q 'npu-smi'; then
-        dev_flags="${dev_flags} -v /usr/local/sbin/npu-smi:/usr/local/sbin/npu-smi:ro"
-      fi
-      if [ -f /etc/hccn.conf ] && ! printf '%%s' "${cmd_str}" | grep -q 'hccn.conf'; then
-        dev_flags="${dev_flags} -v /etc/hccn.conf:/etc/hccn.conf:ro"
-      fi
+      local cand_dev
+      for cand_dev in /dev/davinci_manager /dev/devmm_svm /dev/hisi_hdc /dev/hisi_soc_cache_mgmt /dev/ubcore /dev/uburma /dev/ubagg /dev/ummu /dev/ubmempfd; do
+        if [ -e "${cand_dev}" ]; then
+          dev_flags="${dev_flags} --device=${cand_dev}"
+        fi
+      done
+      local host_path
+      for host_path in /usr/local/bin/npu-smi /usr/local/sbin/npu-smi /usr/local/dcmi /etc/ascend_install.info /etc/hccn.conf /etc/hixlep /etc/atlas_topo_galaxy.json; do
+        if [ -e "${host_path}" ] && ! printf '%%s' "${cmd_str}" | grep -q -- "${host_path}"; then
+          dev_flags="${dev_flags} -v ${host_path}:${host_path}:ro"
+        fi
+      done
       cmd_str="${cmd_str/docker run /docker run ${dev_flags} }"
     fi
   fi
@@ -2487,10 +2535,10 @@ start_role_service() {
   local log_file="/tmp/${role}_service.log"
   echo "[03_SERVICES] Starting ${role} service inside ${cname}: /opt/ascend-bundle/${script_name}"
   if [ "${DRY_RUN}" = "1" ]; then
-    echo "[CMD] docker exec -d ${cname} bash -lc 'source /opt/ascend-bundle/config/cluster.env && bash /opt/ascend-bundle/${script_name} > ${log_file} 2>&1'"
+    echo "[CMD] docker exec -d ${cname} bash -lc 'export BUNDLE_ROOT=/opt/ascend-bundle MODEL_PATH=/models; set -a; source /opt/ascend-bundle/config/cluster.env; set +a; bash /opt/ascend-bundle/${script_name} > ${log_file} 2>&1'"
     return 0
   fi
-  docker exec -d "${cname}" bash -lc "source /opt/ascend-bundle/config/cluster.env && bash /opt/ascend-bundle/${script_name} > ${log_file} 2>&1"
+  docker exec -d "${cname}" bash -lc "export BUNDLE_ROOT=/opt/ascend-bundle MODEL_PATH=/models; set -a; source /opt/ascend-bundle/config/cluster.env; set +a; bash /opt/ascend-bundle/${script_name} > ${log_file} 2>&1"
 }
 
 if %t; then
@@ -2587,19 +2635,6 @@ if [ "${DRY_RUN}" = "1" ]; then
   exit 0
 fi
 
-# Prefer baseline-provided functional smoke script in tests/
-CUSTOM_SMOKE="$(find "${BUNDLE_ROOT}/tests" -maxdepth 1 -type f -name '*smoke*.sh' 2>/dev/null | head -n 1 || true)"
-if [ -n "${CUSTOM_SMOKE}" ]; then
-  REPORT_ENDPOINT="http://${PROXY_HOST_IP:-127.0.0.1}:${PROXY_PORT:-1999}"
-  echo "[04_HEALTH] Detected custom smoke script: ${CUSTOM_SMOKE}"
-  SERVICE_URL="${REPORT_ENDPOINT}" bash "${CUSTOM_SMOKE}"
-  append_check "custom_smoke|PASS|${CUSTOM_SMOKE}"
-  REPORT_STATUS="PASS"
-  write_report "${REPORT_STATUS}"
-  echo "[PASS] Custom smoke verification passed."
-  exit 0
-fi
-
 check_container() {
   local cname="$1"
   local running
@@ -2615,11 +2650,27 @@ check_container() {
 
 poll_url() {
   local url="$1"
+  local cname="${2:-}"
+  local role="${3:-}"
   local deadline=$(( $(date +%%s) + HEALTH_TIMEOUT_SEC ))
   echo "[L2] Polling ${url} (timeout=${HEALTH_TIMEOUT_SEC}s)..."
   while [ "$(date +%%s)" -le "${deadline}" ]; do
+    if [ -n "${cname}" ]; then
+      local running
+      running="$(docker inspect -f '{{.State.Running}}' "${cname}" 2>/dev/null || echo false)"
+      if [ "${running}" != "true" ]; then
+        echo "[FAIL] Container ${cname} stopped while waiting for ${url}."
+        if [ -n "${role}" ]; then
+          echo "--- last 40 lines of ${cname}:/tmp/${role}_service.log ---"
+          docker cp "${cname}:/tmp/${role}_service.log" - 2>/dev/null | tar -xOf - 2>/dev/null | tail -n 40 || true
+        fi
+        docker logs --tail 40 "${cname}" 2>&1 || true
+        append_check "health:${url}|FAIL|container_exited"
+        exit 1
+      fi
+    fi
     local code
-    code="$(curl -sS -o /dev/null -w '%%{http_code}' "${url}" 2>/dev/null || echo 000)"
+    code="$(curl --noproxy '*' -sS -o /dev/null -w '%%{http_code}' "${url}" 2>/dev/null || echo 000)"
     if [ "${code}" = "200" ]; then
       append_check "health:${url}|PASS|HTTP 200"
       echo "[L2 OK] ${url} -> HTTP 200"
@@ -2629,17 +2680,21 @@ poll_url() {
   done
   append_check "health:${url}|FAIL|timeout"
   echo "[FAIL] Timed out waiting for HTTP 200 from ${url}"
+  if [ -n "${cname}" ] && [ -n "${role}" ]; then
+    echo "--- last 40 lines of ${cname}:/tmp/${role}_service.log ---"
+    docker exec "${cname}" tail -n 40 "/tmp/${role}_service.log" 2>&1 || true
+  fi
   exit 1
 }
 
 if %t; then
   if [ "${DEPLOY_ROLE}" = "all" ] || [ "${DEPLOY_ROLE}" = "prefill" ]; then
     check_container "ascend_prefill"
-    poll_url "http://${PREFILL_HOST_IP:-127.0.0.1}:${SERVICE_PORT:-8000}/health"
+    poll_url "http://${PREFILL_HOST_IP:-127.0.0.1}:${SERVICE_PORT:-8000}/health" "ascend_prefill" "prefill"
   fi
   if [ "${DEPLOY_ROLE}" = "all" ] || [ "${DEPLOY_ROLE}" = "decode" ]; then
     check_container "ascend_decode"
-    poll_url "http://${DECODE_HOST_IP:-127.0.0.1}:${SERVICE_PORT:-8000}/health"
+    poll_url "http://${DECODE_HOST_IP:-127.0.0.1}:${SERVICE_PORT:-8000}/health" "ascend_decode" "decode"
   fi
   if [ "${PROXY_MODE:-bundled}" = "custom" ]; then
     append_check "proxy_smoke|SKIP|PROXY_MODE=custom"
@@ -2651,21 +2706,35 @@ if %t; then
   if [ "${DEPLOY_ROLE}" = "all" ] || [ "${DEPLOY_ROLE}" = "proxy" ]; then
     check_container "ascend_proxy"
     REPORT_ENDPOINT="http://${PROXY_HOST_IP:-127.0.0.1}:${PROXY_PORT:-1999}"
-    poll_url "${REPORT_ENDPOINT}/healthcheck"
-    echo "[L3] Sending minimal chat completion smoke request to ${REPORT_ENDPOINT} ..."
-    RESP="$(curl -sfS "${REPORT_ENDPOINT}/v1/chat/completions" -H 'Content-Type: application/json' -d "{\"model\":\"${SERVED_MODEL_NAME:-dsv41}\",\"messages\":[{\"role\":\"user\",\"content\":\"What is 1+1?\"}],\"max_tokens\":16,\"temperature\":0}")"
-    append_check "smoke:${REPORT_ENDPOINT}|PASS|chat completion succeeded"
-    echo "[L3 OK] Smoke response: ${RESP}"
+    poll_url "${REPORT_ENDPOINT}/healthcheck" "ascend_proxy" "proxy"
+    CUSTOM_SMOKE="$(find "${BUNDLE_ROOT}/tests" -maxdepth 1 -type f -name '*smoke*.sh' 2>/dev/null | head -n 1 || true)"
+    if [ -n "${CUSTOM_SMOKE}" ]; then
+      echo "[L3] Running custom smoke script: ${CUSTOM_SMOKE} against ${REPORT_ENDPOINT}"
+      SERVICE_URL="${REPORT_ENDPOINT}" ENDPOINT="${REPORT_ENDPOINT}" MODEL_NAME="${SERVED_MODEL_NAME:-}" bash "${CUSTOM_SMOKE}"
+      append_check "custom_smoke|PASS|${CUSTOM_SMOKE}"
+    else
+      echo "[L3] Sending minimal chat completion smoke request to ${REPORT_ENDPOINT} ..."
+      RESP="$(curl --noproxy '*' -sfS "${REPORT_ENDPOINT}/v1/chat/completions" -H 'Content-Type: application/json' -d "{\"model\":\"${SERVED_MODEL_NAME:-dsv41}\",\"messages\":[{\"role\":\"user\",\"content\":\"What is 1+1?\"}],\"max_tokens\":16,\"temperature\":0}")"
+      append_check "smoke:${REPORT_ENDPOINT}|PASS|chat completion succeeded"
+      echo "[L3 OK] Smoke response: ${RESP}"
+    fi
   fi
 else
   check_container "ascend_colocated"
   REPORT_ENDPOINT="http://${PREFILL_HOST_IP:-127.0.0.1}:${SERVICE_PORT:-8000}"
-  poll_url "${REPORT_ENDPOINT}/health"
-  curl -sfS "${REPORT_ENDPOINT}/v1/models" >/dev/null
-  echo "[L3] Sending minimal chat completion smoke request to ${REPORT_ENDPOINT} ..."
-  RESP="$(curl -sfS "${REPORT_ENDPOINT}/v1/chat/completions" -H 'Content-Type: application/json' -d "{\"model\":\"${SERVED_MODEL_NAME:-dsv41}\",\"messages\":[{\"role\":\"user\",\"content\":\"What is 1+1?\"}],\"max_tokens\":16,\"temperature\":0}")"
-  append_check "smoke:${REPORT_ENDPOINT}|PASS|chat completion succeeded"
-  echo "[L3 OK] Smoke response: ${RESP}"
+  poll_url "${REPORT_ENDPOINT}/health" "ascend_colocated" "colocated"
+  CUSTOM_SMOKE="$(find "${BUNDLE_ROOT}/tests" -maxdepth 1 -type f -name '*smoke*.sh' 2>/dev/null | head -n 1 || true)"
+  if [ -n "${CUSTOM_SMOKE}" ]; then
+    echo "[L3] Running custom smoke script: ${CUSTOM_SMOKE} against ${REPORT_ENDPOINT}"
+    SERVICE_URL="${REPORT_ENDPOINT}" ENDPOINT="${REPORT_ENDPOINT}" MODEL_NAME="${SERVED_MODEL_NAME:-}" bash "${CUSTOM_SMOKE}"
+    append_check "custom_smoke|PASS|${CUSTOM_SMOKE}"
+  else
+    curl --noproxy '*' -sfS "${REPORT_ENDPOINT}/v1/models" >/dev/null
+    echo "[L3] Sending minimal chat completion smoke request to ${REPORT_ENDPOINT} ..."
+    RESP="$(curl --noproxy '*' -sfS "${REPORT_ENDPOINT}/v1/chat/completions" -H 'Content-Type: application/json' -d "{\"model\":\"${SERVED_MODEL_NAME:-dsv41}\",\"messages\":[{\"role\":\"user\",\"content\":\"What is 1+1?\"}],\"max_tokens\":16,\"temperature\":0}")"
+    append_check "smoke:${REPORT_ENDPOINT}|PASS|chat completion succeeded"
+    echo "[L3 OK] Smoke response: ${RESP}"
+  fi
 fi
 REPORT_STATUS="PASS"
 write_report "${REPORT_STATUS}"

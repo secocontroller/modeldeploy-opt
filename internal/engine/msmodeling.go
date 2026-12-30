@@ -1899,14 +1899,28 @@ func lastNonEmptyLines(s string, n int) string {
 	return strings.Join(keep, " | ")
 }
 
+var (
+	reParallelTP = regexp.MustCompile(`(?i)\btp\s*=?\s*(\d+)`)
+	reParallelPP = regexp.MustCompile(`(?i)\bpp\s*=?\s*(\d+)`)
+	reParallelDP = regexp.MustCompile(`(?i)\bdp\s*=?\s*(\d+)`)
+)
+
 func parseParallel(label string) (tp, pp, dp int) {
-	m := reParallel.FindStringSubmatch(label)
-	if len(m) != 4 {
-		return 0, 0, 0
+	if m := reParallel.FindStringSubmatch(label); len(m) == 4 {
+		tp, _ = strconv.Atoi(m[1])
+		pp, _ = strconv.Atoi(m[2])
+		dp, _ = strconv.Atoi(m[3])
+		return tp, pp, dp
 	}
-	tp, _ = strconv.Atoi(m[1])
-	pp, _ = strconv.Atoi(m[2])
-	dp, _ = strconv.Atoi(m[3])
+	if m := reParallelTP.FindStringSubmatch(label); len(m) == 2 {
+		tp, _ = strconv.Atoi(m[1])
+	}
+	if m := reParallelPP.FindStringSubmatch(label); len(m) == 2 {
+		pp, _ = strconv.Atoi(m[1])
+	}
+	if m := reParallelDP.FindStringSubmatch(label); len(m) == 2 {
+		dp, _ = strconv.Atoi(m[1])
+	}
 	return tp, pp, dp
 }
 

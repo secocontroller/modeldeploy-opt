@@ -637,3 +637,51 @@ func TestBuildSimDiffsOnlyRealDifferences(t *testing.T) {
 		t.Fatalf("expected 目标芯片型号 diff on cross-chip request, got %+v", crossDiffs)
 	}
 }
+
+func TestParseParallelAndApplySimulationFlags(t *testing.T) {
+	for _, tc := range []struct {
+		in         string
+		tp, pp, dp int
+	}{
+		{"TP=4 | PP=2 | DP=2", 4, 2, 2},
+		{"tp4 pp2 dp2", 4, 2, 2},
+		{"TP=1|PP=1|DP=8", 1, 1, 8},
+		{"tp2 dp4", 2, 0, 4},
+	} {
+		tp, pp, dp := parseParallel(tc.in)
+		if tp != tc.tp || pp != tc.pp || dp != tc.dp {
+			t.Fatalf("parseParallel(%q) = (%d,%d,%d), want (%d,%d,%d)", tc.in, tp, pp, dp, tc.tp, tc.pp, tc.dp)
+		}
+	}
+
+	tp, pp, dp := parseParallel("tp4 pp2 dp2")
+	bl := model.ScenarioBaseline{
+		Code: "BL-TEST-SIM-PAR", ModelName: "DeepSeek-V4.1-Flash", ChipModel: "Ascend 950PR",
+		DeployMode: "Colocated", EngineName: "vLLM", TotalNPUs: 16,
+		TopologySummary: "PD混合 (TP1/DP8/EP8)",
+	}
+	recipe := &model.DeploymentRecipe{
+		DeployMode: "Colocated",
+		Sections: []model.RecipeSection{
+			{
+				Key:      "del_19_startup_colocated",
+				Filename: "02_start_service.sh",
+				Content: `#!/usr/bin/env bash
+vllm serve "${WEIGHT_DIR}" \
+  --tensor-parallel-size 1 \
+  --data-parallel-size 8 \
+  --max-num-seqs 64`,
+			},
+		},
+	}
+	ApplySimulationToRecipe(recipe, model.RecommendRequest{ChipModel: "Ascend 950PR", TotalNPUs: 16}, bl, &model.SimulationOptimizeResult{
+		Mode: "aggregation", Status: "OK", Parallel: "tp4 pp2 dp2",
+		TP: tp, PP: pp, DP: dp, Concurrency: 48, BatchSize: 24,
+	})
+	got := recipe.Sections[0].Content
+	for _, want := range []string{"--tensor-parallel-size 4", "--pipeline-parallel-size 2", "--data-parallel-size 2", "--max-num-seqs 48"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("expected %q in updated 02_start_service.sh:\n%s", want, got)
+		}
+	}
+}

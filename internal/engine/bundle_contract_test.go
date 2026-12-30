@@ -438,3 +438,64 @@ func TestPerRoleVisibleDevicesAndDefaultWeightDir(t *testing.T) {
 		t.Fatalf("decode container missing ASCEND_VISIBLE_DEVICES=4-7:\n%s", out)
 	}
 }
+
+func TestBundleRuntimeHardening(t *testing.T) {
+	bl := model.ScenarioBaseline{
+		Code:          "BL-HARDEN-COL",
+		ModelName:     "DeepSeek-V4.1-Flash",
+		ModelCode:     "deepseek-v4.1-flash",
+		ChipModel:     "Ascend 950DT",
+		DeployMode:    "Colocated",
+		EngineName:    "vLLM",
+		EngineVersion: "v0.35.0",
+		ImageURI:      "quay.io/ascend/vllm-ascend:nightly-main-a5",
+		WeightURI:     "/mnt/weight/DeepSeek-V4.1-Flash-1017-2card-sim",
+		NodeCount:     1,
+		NPUsPerNode:   2,
+		TotalNPUs:     2,
+	}
+	req := model.RecommendRequest{
+		ChipModel:      "Ascend 950DT",
+		NodeCount:      1,
+		TotalNPUs:      2,
+		PrefillHostIP:  "177.28.25.1",
+		VisibleDevices: "4-5",
+		ServicePort:    18091,
+		ShmSize:        "64g",
+	}
+	rec := GenerateRecipe(req, model.MatchCandidate{Baseline: bl}, nil, nil)
+	tarGz, err := BuildBundleTarGz(rec)
+	if err != nil {
+		t.Fatalf("BuildBundleTarGz failed: %v", err)
+	}
+	root := extractBundleToDir(t, tarGz, t.TempDir())
+
+	s02, _ := os.ReadFile(filepath.Join(root, "scripts/02_run_containers.sh"))
+	if !strings.Contains(string(s02), `[ -e "${cand_dev}" ]`) || !strings.Contains(string(s02), "ascend_docker_${cname}.env") {
+		t.Fatalf("02_run_containers.sh missing device probe or runtime env file generation:\n%s", string(s02))
+	}
+	if !strings.Contains(string(s02), "ASCEND_RT_VISIBLE_DEVICES") {
+		t.Fatalf("02_run_containers.sh missing ASCEND_RT_VISIBLE_DEVICES injection")
+	}
+
+	s03, _ := os.ReadFile(filepath.Join(root, "scripts/03_start_services.sh"))
+	if !strings.Contains(string(s03), "set -a; source /opt/ascend-bundle/config/cluster.env; set +a") {
+		t.Fatalf("03_start_services.sh missing set -a source export:\n%s", string(s03))
+	}
+
+	s04, _ := os.ReadFile(filepath.Join(root, "scripts/04_health_check.sh"))
+	s04Text := string(s04)
+	if !strings.Contains(s04Text, "--noproxy '*'") {
+		t.Fatalf("04_health_check.sh missing --noproxy '*':\n%s", s04Text)
+	}
+	colIdx := strings.Index(s04Text, `check_container "ascend_colocated"`)
+	if colIdx < 0 {
+		t.Fatalf("04_health_check.sh missing colocated branch")
+	}
+	colSection := s04Text[colIdx:]
+	l2Idx := strings.Index(colSection, `poll_url "${REPORT_ENDPOINT}/health"`)
+	smokeIdx := strings.Index(colSection, `CUSTOM_SMOKE="$(find`)
+	if l2Idx < 0 || smokeIdx < 0 || smokeIdx < l2Idx {
+		t.Fatalf("04_health_check.sh must poll /health BEFORE running CUSTOM_SMOKE (l2=%d, smoke=%d)", l2Idx, smokeIdx)
+	}
+}
