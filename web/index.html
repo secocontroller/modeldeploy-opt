@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>AscendRecipe · 昇腾模型推理基线与配方寻优平台</title>
-  <link rel="stylesheet" href="/assets/styles.css?v=20261230-01" />
+  <link rel="stylesheet" href="/assets/styles.css?v=20261230-02" />
   <script src="/assets/vendor/vue.global.prod.js"></script>
 </head>
 <body>
@@ -459,47 +459,66 @@
           </div>
         </div>
 
-        <!-- Async msModeling Simulation Progress / Error Banner -->
-        <div v-if="simJob && simJob.status !== 'succeeded'" class="sim-job-banner" :class="'is-' + simJob.status">
-          <div style="display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap;">
+        <!-- Async msModeling Simulation Progress / Result Banner (collapsible, auto-collapsed on completion) -->
+        <div v-if="simJob" class="sim-job-banner" :class="'is-' + simJob.status">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; cursor:pointer;" @click="simJobExpanded = !simJobExpanded">
             <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap; min-width:0;">
-              <span class="badge" :class="simJob.status==='running'||simJob.status==='pending' ? 'badge-blue' : (simJob.status==='failed' ? 'badge-red' : 'badge-gray')">
+              <span class="badge" :class="simJob.status==='succeeded' ? 'badge-green' : (simJob.status==='running'||simJob.status==='pending' ? 'badge-blue' : (simJob.status==='failed' ? 'badge-red' : 'badge-gray'))">
                 {{ simJobStatusLabel(simJob.status) }}
               </span>
               <span v-if="simJob.backend_mode" class="badge badge-gray mono">{{ simJob.backend_mode === 'mock' ? 'msModeling 快速模拟' : (simJob.backend_mode === 'http' ? 'msModeling HTTP' : 'msModeling CLI') }}</span>
-              <span style="font-size:12.5px; font-weight:600;">{{ simJob.progress_text || '正在执行仿真寻优...' }}</span>
-              <span class="muted mono" style="font-size:12px;" v-if="simJob.elapsed_sec">已耗时 {{ Number(simJob.elapsed_sec).toFixed(1) }}s</span>
+              <span style="font-size:12.5px; font-weight:600;">{{ simJob.status==='succeeded' ? '仿真寻优完成' : (simJob.progress_text || '正在执行仿真寻优...') }}</span>
+              <span v-if="simJob.status==='succeeded' && !simJobExpanded && simJob.simulation && simOutputBrief(simJob.simulation)" class="muted mono" style="font-size:12px;">{{ simOutputBrief(simJob.simulation) }}</span>
+              <span class="muted mono" style="font-size:12px;" v-if="simJob.elapsed_sec">耗时 {{ Number(simJob.elapsed_sec).toFixed(1) }}s</span>
             </div>
-            <div style="display:flex; gap:8px; align-items:center; flex-shrink:0;">
+            <div style="display:flex; gap:8px; align-items:center; flex-shrink:0;" @click.stop>
               <button v-if="simJob.status==='pending' || simJob.status==='running'" type="button" class="btn btn-xs btn-danger" @click="cancelSimJob">
                 取消仿真
               </button>
               <button v-if="simJob.status==='failed' && selectedCandidate" type="button" class="btn btn-xs btn-primary" @click="generateRecipeForCandidate(selectedCandidate, false)">
                 改用直接生成配方
               </button>
+              <button type="button" class="btn btn-xs btn-outline" @click="simJobExpanded = !simJobExpanded">
+                {{ simJobExpanded ? '收起 ▾' : '展开详情 ▸' }}
+              </button>
               <button v-if="simJob.status==='failed' || simJob.status==='cancelled'" type="button" class="btn btn-xs btn-outline" @click="simJob = null">
                 关闭
               </button>
             </div>
           </div>
-          <div v-if="simJob.status==='pending' || simJob.status==='running'" class="sim-progress-track">
-            <div class="sim-progress-fill" :style="{width: Math.max(5, Math.min(100, Math.round((simJob.progress || 0) * 100))) + '%'}"></div>
-          </div>
-          <div v-if="simJob.input_params && formatSimInputParams(simJob.input_params).length" class="sim-param-panel">
-            <div class="sim-param-title">仿真输入参数（传给 msModeling throughput-optimizer）</div>
-            <div class="sim-param-grid">
-              <div v-for="p in formatSimInputParams(simJob.input_params)" :key="'job-' + p.key" class="sim-param-chip">
-                <span class="sim-param-k">{{ p.label }}</span>
-                <span class="sim-param-v mono">{{ p.value }}</span>
-              </div>
+          <div v-show="simJobExpanded">
+            <div v-if="simJob.status==='pending' || simJob.status==='running'" class="sim-progress-track">
+              <div class="sim-progress-fill" :style="{width: Math.max(5, Math.min(100, Math.round((simJob.progress || 0) * 100))) + '%'}"></div>
             </div>
-            <details style="margin-top:8px;">
-              <summary style="cursor:pointer; font-size:11.5px; color:#475569;">查看原始 JSON 参数</summary>
-              <pre class="code-box mono" style="margin-top:6px; max-height:200px; overflow:auto; font-size:11.5px;">{{ JSON.stringify(simJob.input_params, null, 2) }}</pre>
-            </details>
-          </div>
-          <div v-if="simJob.status==='failed' && simJob.error" class="muted" style="font-size:12px; margin-top:6px; color:#b91c1c; word-break:break-word;">
-            {{ simJob.error }}
+            <div v-if="simJob.input_params && formatSimInputParams(simJob.input_params).length" class="sim-param-panel">
+              <div class="sim-param-title">仿真输入参数（传给 msModeling throughput-optimizer）</div>
+              <div class="sim-param-grid">
+                <div v-for="p in formatSimInputParams(simJob.input_params)" :key="'job-' + p.key" class="sim-param-chip">
+                  <span class="sim-param-k">{{ p.label }}</span>
+                  <span class="sim-param-v mono">{{ p.value }}</span>
+                </div>
+              </div>
+              <details style="margin-top:8px;">
+                <summary style="cursor:pointer; font-size:11.5px; color:#475569;">查看原始 JSON 参数</summary>
+                <pre class="code-box mono" style="margin-top:6px; max-height:200px; overflow:auto; font-size:11.5px;">{{ JSON.stringify(simJob.input_params, null, 2) }}</pre>
+              </details>
+            </div>
+            <div v-if="simJob.status==='succeeded' && simJob.simulation" class="sim-param-panel">
+              <div class="sim-param-title">仿真寻优输出（msModeling 返回结果）</div>
+              <div class="sim-param-grid">
+                <div v-for="m in formatSimOutputMetrics(simJob.simulation)" :key="'out-' + m.key" class="sim-param-chip">
+                  <span class="sim-param-k">{{ m.label }}</span>
+                  <span class="sim-param-v mono">{{ m.value }}</span>
+                </div>
+              </div>
+              <details style="margin-top:8px;">
+                <summary style="cursor:pointer; font-size:11.5px; color:#475569;">查看原始仿真输出 JSON</summary>
+                <pre class="code-box mono" style="margin-top:6px; max-height:240px; overflow:auto; font-size:11.5px;">{{ JSON.stringify(simJob.simulation, null, 2) }}</pre>
+              </details>
+            </div>
+            <div v-if="simJob.status==='failed' && simJob.error" class="muted" style="font-size:12px; margin-top:6px; color:#b91c1c; word-break:break-word;">
+              {{ simJob.error }}
+            </div>
           </div>
         </div>
 
@@ -3402,6 +3421,6 @@
 <script src="/assets/model-registry-store.js?v=20261229-01"></script>
 <script src="/assets/model-registry.js?v=20261229-06"></script>
 <script src="/assets/hardware-registry.js?v=20261229-07"></script>
-<script src="/assets/app.js?v=20261230-05"></script>
+<script src="/assets/app.js?v=20261230-06"></script>
 </body>
 </html>

@@ -28,6 +28,7 @@ const app = createApp({
       recProgress: { visible: false, running: false, hasError: false, steps: [] },
       msmodelingStatus: null,
       simJob: null,
+      simJobExpanded: true,
       simPollTimer: null,
       selectedRecCompareIds: [],
       gapInspectCandidate: null,
@@ -1239,6 +1240,46 @@ const app = createApp({
       return items;
     },
 
+    formatSimOutputMetrics(sim) {
+      if (!sim || typeof sim !== 'object') return [];
+      const items = [];
+      if (sim.mode) items.push({ key: 'mode', label: '寻优模式', value: this.simModeLabel(sim.mode) });
+      if (sim.p_instances > 0 || sim.d_instances > 0) {
+        items.push({ key: 'ratio', label: '最优配比', value: `${sim.p_instances || 0}P${sim.d_instances || 0}D` });
+      }
+      if (sim.prefill_tp > 0 || sim.prefill_dp > 0) {
+        items.push({ key: 'p_par', label: 'Prefill 并行', value: `TP${sim.prefill_tp || 1} / DP${sim.prefill_dp || 1}` + (sim.prefill_concurrency > 0 ? ` · C=${sim.prefill_concurrency}` : '') });
+      }
+      if (sim.decode_tp > 0 || sim.decode_dp > 0) {
+        items.push({ key: 'd_par', label: 'Decode 并行', value: `TP${sim.decode_tp || 1} / DP${sim.decode_dp || 1}` + (sim.decode_concurrency > 0 ? ` · C=${sim.decode_concurrency}` : '') });
+      }
+      if (!sim.prefill_tp && !sim.decode_tp && (sim.tp > 0 || sim.dp > 0 || sim.pp > 0)) {
+        const parts = [`TP${sim.tp || 1}`, `DP${sim.dp || 1}`];
+        if (sim.pp > 1) parts.push(`PP${sim.pp}`);
+        if (sim.concurrency > 0) parts.push(`C=${sim.concurrency}`);
+        items.push({ key: 'c_par', label: '最优并行', value: parts.join(' / ') });
+      }
+      if (sim.ttft_ms > 0) items.push({ key: 'ttft', label: '预测 TTFT', value: `${Number(sim.ttft_ms).toFixed(1)} ms` });
+      if (sim.tpot_ms > 0) items.push({ key: 'tpot', label: '预测 TPOT', value: `${Number(sim.tpot_ms).toFixed(1)} ms` });
+      if (sim.total_throughput_tps > 0) items.push({ key: 'tps', label: '预测总吞吐', value: `${Number(sim.total_throughput_tps).toFixed(0)} tok/s` });
+      if (sim.balanced_qps > 0) items.push({ key: 'qps', label: '均衡 QPS', value: `${Number(sim.balanced_qps).toFixed(2)} req/s` });
+      if (sim.recommended_total_devices > 0) items.push({ key: 'rec_dev', label: '推荐总卡数', value: `${sim.recommended_total_devices} 卡` });
+      const extras = this.formatSimExtraMetrics(sim) || [];
+      extras.forEach((ex, i) => {
+        if (ex && ex.label && ex.value) {
+          items.push({ key: 'ext-' + i, label: ex.label, value: ex.value });
+        }
+      });
+      return items;
+    },
+    simOutputBrief(sim) {
+      if (!sim || typeof sim !== 'object') return '';
+      const parts = [];
+      if (sim.ttft_ms > 0) parts.push(`TTFT ${Number(sim.ttft_ms).toFixed(1)}ms`);
+      if (sim.tpot_ms > 0) parts.push(`TPOT ${Number(sim.tpot_ms).toFixed(1)}ms`);
+      if (sim.total_throughput_tps > 0) parts.push(`${Number(sim.total_throughput_tps).toFixed(0)} tok/s`);
+      return parts.join(' · ');
+    },
     formatSimExtraMetrics(sim) {
       if (!sim || typeof sim !== 'object') return [];
       const items = [];
@@ -1363,6 +1404,7 @@ const app = createApp({
           method: 'POST'
         });
         this.simJob = res;
+        this.simJobExpanded = false;
         this.showToast('已请求取消仿真任务');
       } catch (e) {
         this.showToast('取消失败: ' + e.message);
@@ -1888,6 +1930,7 @@ const app = createApp({
       // Async msModeling job flow with live progress polling and cancellation
       this.recLoading = true;
       this.activeRecipe = null;
+      this.simJobExpanded = true;
       try {
         const job = await this.apiFetch('/api/v1/recommend/simulate/jobs', {
           method: 'POST',
@@ -1895,6 +1938,7 @@ const app = createApp({
         });
         this.simJob = job;
         if (job.status === 'succeeded' && job.recipe) {
+          this.simJobExpanded = false;
           this.applyCompletedRecipe(cand, job.recipe, true);
           this.recLoading = false;
           this.showToast(`已基于 ${cand.baseline.code} 的 msModeling 寻优结果生成部署配方`);
@@ -1911,11 +1955,13 @@ const app = createApp({
             if (st.status === 'succeeded' && st.recipe) {
               this.stopSimPolling();
               this.recLoading = false;
+              this.simJobExpanded = false;
               this.applyCompletedRecipe(cand, st.recipe, true);
               this.showToast(`已基于 ${cand.baseline.code} 的 msModeling 寻优结果生成部署配方`);
             } else if (st.status === 'failed' || st.status === 'cancelled') {
               this.stopSimPolling();
               this.recLoading = false;
+              this.simJobExpanded = st.status === 'failed';
               if (st.status === 'failed') {
                 this.showToast('仿真寻优失败: ' + (st.error || '请查看下方提示'));
               }
@@ -1923,11 +1969,13 @@ const app = createApp({
           } catch (pollErr) {
             this.stopSimPolling();
             this.recLoading = false;
+            this.simJobExpanded = true;
             this.simJob = { ...(this.simJob || {}), status: 'failed', error: pollErr.message };
           }
         }, this.recForm.fast_mode ? 350 : 1200);
       } catch (e) {
         this.recLoading = false;
+        this.simJobExpanded = true;
         this.simJob = { status: 'failed', progress_text: '仿真任务启动失败', error: e.message };
         this.showToast('仿真寻优启动失败: ' + e.message);
       }

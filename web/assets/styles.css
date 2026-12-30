@@ -2183,6 +2183,9 @@ tr:hover td { background: #fafcff; }
 .sim-job-banner.is-cancelled .sim-param-panel {
   border-top-color: #cbd5e1;
 }
+.sim-job-banner.is-succeeded .sim-param-panel {
+  border-top-color: rgba(22, 163, 74, 0.22);
+}
 .sim-param-title,
 .sim-section-subhead {
   font-size: 12px;
@@ -2468,6 +2471,10 @@ tr:hover td { background: #fafcff; }
 .sim-job-banner.is-cancelled {
   background: #f8fafc;
   border-color: #cbd5e1;
+}
+.sim-job-banner.is-succeeded {
+  background: #f0fdf4;
+  border-color: #bbf7d0;
 }
 .sim-progress-track {
   width: 100%;
