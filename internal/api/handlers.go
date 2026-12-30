@@ -51,6 +51,7 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE /api/v1/cards/{id}", h.handleDeleteHardware)
 
 	mux.HandleFunc("GET /api/v1/models", h.handleListModels)
+	mux.HandleFunc("GET /api/v1/models/hf-metadata", h.handleFetchHFMetadata)
 	mux.HandleFunc("POST /api/v1/models", h.handleCreateModel)
 	mux.HandleFunc("GET /api/v1/models/{id}", h.handleGetModel)
 	mux.HandleFunc("PUT /api/v1/models/{id}", h.handleUpdateModel)

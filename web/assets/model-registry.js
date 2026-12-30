@@ -55,6 +55,9 @@ window.ModelRegistryComponent = {
         simulationSupported: false
       },
       modelErrors: {},
+      hfFetchLoading: false,
+      hfFetchMessage: '',
+      hfFetchError: '',
 
       // Wizard Step 2: Weight Artifacts Staging
       wizardArtifacts: [],
@@ -449,6 +452,9 @@ window.ModelRegistryComponent = {
       this.editTab = 'basic';
       this.artifactFilter = { versionTag: '', origin: '', dtype: '' };
       this.modelErrors = {};
+      this.hfFetchLoading = false;
+      this.hfFetchMessage = '';
+      this.hfFetchError = '';
       const defaultFamId = presetFamilyId || (this.db.families[0] ? this.db.families[0].id : '');
       const fam = this.familyMap[defaultFamId];
       this.modelForm = {
@@ -471,6 +477,9 @@ window.ModelRegistryComponent = {
     },
     closeModelFormModal() {
       this.showModelFormModal = false;
+      this.hfFetchLoading = false;
+      this.hfFetchMessage = '';
+      this.hfFetchError = '';
     },
     resetWizardArtifactDraft() {
       this.wizardArtErrors = {};
@@ -500,6 +509,89 @@ window.ModelRegistryComponent = {
     onModelFamilyChange() {
       const fam = this.familyMap[this.modelForm.familyId];
       if (fam) this.modelForm.vendor = fam.vendor;
+    },
+    async fetchHFModelStructure() {
+      const raw = (this.modelForm.hfModelId || '').trim();
+      if (!raw) {
+        this.hfFetchError = '请先输入 HuggingFace 模型 ID（如 Qwen/Qwen3-32B）';
+        this.hfFetchMessage = '';
+        return;
+      }
+      this.hfFetchLoading = true;
+      this.hfFetchError = '';
+      this.hfFetchMessage = '';
+      try {
+        const resp = await fetch(`/api/v1/models/hf-metadata?repo_id=${encodeURIComponent(raw)}`);
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+          throw new Error(data.error || `请求失败（HTTP ${resp.status}）`);
+        }
+        if (data.repo_id) {
+          this.modelForm.hfModelId = data.repo_id;
+          delete this.modelErrors.hfModelId;
+        }
+        if (this.modelFormMode === 'create') {
+          if (!String(this.modelForm.name || '').trim() && data.name) {
+            this.modelForm.name = data.name;
+            delete this.modelErrors.name;
+          }
+          if (data.family_hint) {
+            const hint = String(data.family_hint).toLowerCase();
+            const matched = (this.db.families || []).find(f =>
+              String(f.name || '').toLowerCase() === hint ||
+              String(f.vendor || '').toLowerCase() === hint ||
+              String(f.name || '').toLowerCase().includes(hint)
+            );
+            if (matched) {
+              this.modelForm.familyId = matched.id;
+              this.onModelFamilyChange();
+              delete this.modelErrors.familyId;
+            }
+          }
+        }
+        if (data.description) {
+          this.modelForm.description = data.description;
+        }
+        if (Array.isArray(data.task_types) && data.task_types.length) {
+          const validTasks = data.task_types.filter(t => this.store.TASK_TYPE_OPTIONS.includes(t));
+          if (validTasks.length) {
+            this.modelForm.taskType = validTasks;
+            delete this.modelErrors.taskType;
+          }
+        }
+        if (data.architecture_type && this.store.ARCH_TYPE_OPTIONS.includes(data.architecture_type)) {
+          this.modelForm.architectureType = [data.architecture_type];
+          delete this.modelErrors.architectureType;
+        }
+        if (Array.isArray(data.modalities) && data.modalities.length) {
+          const validMods = data.modalities.filter(m => this.store.MODALITY_OPTIONS.includes(m));
+          if (validMods.length) {
+            this.modelForm.modalities = validMods;
+            delete this.modelErrors.modalities;
+          }
+        }
+        if (data.parameter_count) {
+          this.modelForm.parameterCount = data.parameter_count;
+          delete this.modelErrors.parameterCount;
+        }
+        if (data.layer_count > 0) {
+          this.modelForm.layerCount = data.layer_count;
+        }
+        if (data.context_length) {
+          this.modelForm.contextLength = data.context_length;
+        }
+        const summary = [
+          data.architecture_type,
+          data.parameter_count,
+          data.layer_count > 0 ? `${data.layer_count}层` : '',
+          data.context_length
+        ].filter(Boolean).join(' · ');
+        this.hfFetchMessage = `已从 ${data.source || 'HuggingFace'} 填充${summary ? '：' + summary : ''}`;
+      } catch (err) {
+        this.hfFetchError = (err && err.message) ? err.message : '获取模型结构失败';
+      } finally {
+        this.hfFetchLoading = false;
+      }
     },
     validateWizardStep(step) {
       if (step === 1) {
@@ -692,6 +784,9 @@ window.ModelRegistryComponent = {
       this.editTab = 'basic';
       this.artifactFilter = { versionTag: '', origin: '', dtype: '' };
       this.modelErrors = {};
+      this.hfFetchLoading = false;
+      this.hfFetchMessage = '';
+      this.hfFetchError = '';
       this.modelForm = {
         id: m.id,
         familyId: m.familyId,
@@ -1186,7 +1281,17 @@ window.ModelRegistryComponent = {
                   模型 ID <span class="req">*</span>
                   <span class="help-tip-icon" data-tip="HuggingFace / ModelScope 模型标识（msModeling 采用 HuggingFace 风格 repo_id，如 deepseek-ai/DeepSeek-V4-Flash、Qwen/Qwen3-32B）">?</span>
                 </label>
-                <input class="form-control mono" v-model="modelForm.hfModelId" placeholder="如 Qwen/Qwen3-32B" />
+                <div style="display:flex; gap:6px; align-items:center;">
+                  <input class="form-control mono" style="flex:1; min-width:0;" v-model="modelForm.hfModelId" placeholder="如 Qwen/Qwen3-32B" @keyup.enter="fetchHFModelStructure" />
+                  <button type="button" class="btn btn-sm btn-outline" style="white-space:nowrap; flex-shrink:0;"
+                          :disabled="hfFetchLoading || !(modelForm.hfModelId || '').trim()"
+                          title="从 HuggingFace 获取模型 config.json 结构信息并自动填充下方表单"
+                          @click="fetchHFModelStructure">
+                    {{ hfFetchLoading ? '获取中...' : '获取结构' }}
+                  </button>
+                </div>
+                <div v-if="hfFetchMessage" style="font-size:11.5px; color:#15803d; margin-top:4px;">✓ {{ hfFetchMessage }}</div>
+                <div v-if="hfFetchError" class="field-error">{{ hfFetchError }}</div>
                 <div v-if="modelErrors.hfModelId" class="field-error">{{ modelErrors.hfModelId }}</div>
               </div>
             </div>
