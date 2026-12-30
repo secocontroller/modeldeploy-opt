@@ -281,6 +281,62 @@ func (h *Handler) handleGetModel(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, m)
 }
 
+func validateArchiveURI(field, raw string) error {
+	s := strings.TrimSpace(raw)
+	if s == "" || strings.Contains(s, "{{") {
+		return nil
+	}
+	isWinDrive := len(s) >= 2 && ((s[0] >= 'A' && s[0] <= 'Z') || (s[0] >= 'a' && s[0] <= 'z')) && s[1] == ':'
+	if strings.HasPrefix(s, "/") || strings.HasPrefix(s, "./") || strings.HasPrefix(s, "../") || strings.HasPrefix(s, "~") || isWinDrive {
+		return fmt.Errorf("%s 不能填写本地路径 (%s)，请填写公网或制品库可访问的归档 URI（如 https://www.modelscope.cn/models/...）", field, s)
+	}
+	ls := strings.ToLower(s)
+	if strings.HasPrefix(ls, "https://") || strings.HasPrefix(ls, "http://") || strings.HasPrefix(ls, "obs://") || strings.HasPrefix(ls, "s3://") || strings.HasPrefix(ls, "hf://") || strings.HasPrefix(ls, "ms://") {
+		return nil
+	}
+	return fmt.Errorf("%s 必须使用公网或制品库可访问的归档协议（https://、http://、obs://、s3://、hf://、ms://），当前值为 %s", field, s)
+}
+
+func validateModelArchiveURIs(m *model.ModelSpec) error {
+	for i, v := range m.Variants {
+		if err := validateArchiveURI(fmt.Sprintf("variants[%d].archive_url", i), v.ArchiveURL); err != nil {
+			return err
+		}
+		cp := strings.TrimSpace(v.Checkpoint)
+		if strings.HasPrefix(cp, "/") || strings.HasPrefix(cp, "./") || strings.HasPrefix(cp, "../") || strings.HasPrefix(cp, "~") {
+			return fmt.Errorf("variants[%d].checkpoint 不能填写本地路径 (%s)，请填写权重标识名称", i, cp)
+		}
+	}
+	return nil
+}
+
+func validateBaselineArchiveURIs(b *model.ScenarioBaseline) error {
+	if err := validateArchiveURI("weight_uri", b.WeightURI); err != nil {
+		return err
+	}
+	if len(b.ProfileJSON) > 0 {
+		var prof struct {
+			Practice struct {
+				PrefillWeight   string `json:"prefill_weight_uri"`
+				DecodeWeight    string `json:"decode_weight_uri"`
+				ColocatedWeight string `json:"colocated_weight_uri"`
+			} `json:"practice"`
+		}
+		if json.Unmarshal(b.ProfileJSON, &prof) == nil {
+			for k, v := range map[string]string{
+				"profile_json.practice.prefill_weight_uri":   prof.Practice.PrefillWeight,
+				"profile_json.practice.decode_weight_uri":    prof.Practice.DecodeWeight,
+				"profile_json.practice.colocated_weight_uri": prof.Practice.ColocatedWeight,
+			} {
+				if err := validateArchiveURI(k, v); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+
 func (h *Handler) handleCreateModel(w http.ResponseWriter, r *http.Request) {
 	var m model.ModelSpec
 	if err := json.NewDecoder(r.Body).Decode(&m); err != nil {
@@ -289,6 +345,10 @@ func (h *Handler) handleCreateModel(w http.ResponseWriter, r *http.Request) {
 	}
 	if strings.TrimSpace(m.Name) == "" {
 		writeErr(w, http.StatusBadRequest, "model name is required")
+		return
+	}
+	if err := validateModelArchiveURIs(&m); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	id, err := h.repo.CreateModel(&m)
@@ -313,6 +373,10 @@ func (h *Handler) handleUpdateModel(w http.ResponseWriter, r *http.Request) {
 	}
 	if strings.TrimSpace(m.Name) == "" {
 		writeErr(w, http.StatusBadRequest, "model name is required")
+		return
+	}
+	if err := validateModelArchiveURIs(&m); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	if err := h.repo.UpdateModel(id, &m); err != nil {
@@ -410,6 +474,10 @@ func (h *Handler) handleCreateBaseline(w http.ResponseWriter, r *http.Request) {
 	}
 	if b.ModelID == 0 || strings.TrimSpace(b.ChipModel) == "" {
 		writeErr(w, http.StatusBadRequest, "model_id and chip_model are required")
+		return
+	}
+	if err := validateBaselineArchiveURIs(&b); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	bt, err := normalizeAndValidateBusinessType(b.BusinessType)
@@ -512,6 +580,10 @@ func (h *Handler) handleUpdateBaseline(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	b.BusinessType = bt
+	if err := validateBaselineArchiveURIs(&b); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	if err := h.repo.UpdateBaseline(id, &b); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return

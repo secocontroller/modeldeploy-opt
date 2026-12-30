@@ -218,6 +218,16 @@ func extractPDArtifacts(b model.ScenarioBaseline, req model.RecommendRequest, de
 	}
 }
 
+func isRemoteArchiveURI(u string) bool {
+	lu := strings.ToLower(strings.TrimSpace(u))
+	return strings.HasPrefix(lu, "https://") ||
+		strings.HasPrefix(lu, "http://") ||
+		strings.HasPrefix(lu, "obs://") ||
+		strings.HasPrefix(lu, "s3://") ||
+		strings.HasPrefix(lu, "hf://") ||
+		strings.HasPrefix(lu, "ms://")
+}
+
 // GenerateRecipe builds an actionable, Ascend-specialized deployment recipe from a matched baseline and user request.
 func GenerateRecipe(req model.RecommendRequest, cand model.MatchCandidate, deliverables []model.Deliverable, cards []model.AICardProfile) *model.DeploymentRecipe {
 	b := cand.Baseline
@@ -250,7 +260,11 @@ func GenerateRecipe(req model.RecommendRequest, cand model.MatchCandidate, deliv
 			weightDir = "/data/models/" + b.ModelCode
 		}
 	}
-	pdArtifacts := extractPDArtifacts(b, req, weightDir)
+	archiveDefault := weightDir
+	if !isRemoteArchiveURI(archiveDefault) && isRemoteArchiveURI(b.WeightURI) {
+		archiveDefault = strings.TrimSpace(b.WeightURI)
+	}
+	pdArtifacts := extractPDArtifacts(b, req, archiveDefault)
 	effectiveProxyMode := ""
 	if pdArtifacts != nil {
 		effectiveProxyMode = pdArtifacts.ProxyMode
@@ -826,6 +840,15 @@ func GenerateRecipe(req model.RecommendRequest, cand model.MatchCandidate, deliv
 		DeployConfig:        renderStr(rawDeployCfg, "deploy_config"),
 	}
 
+	recipeWeightURI := effWeightDir
+	if !restrictWeight {
+		if isRemoteArchiveURI(req.WeightDir) {
+			recipeWeightURI = strings.TrimSpace(req.WeightDir)
+		} else if isRemoteArchiveURI(b.WeightURI) {
+			recipeWeightURI = strings.TrimSpace(b.WeightURI)
+		}
+	}
+
 	recipe := &model.DeploymentRecipe{
 		RecipeID:           fmt.Sprintf("RCP-%s-%d", b.Code, time.Now().Unix()%10000),
 		GeneratedAt:        now,
@@ -856,7 +879,7 @@ func GenerateRecipe(req model.RecommendRequest, cand model.MatchCandidate, deliv
 		TopologySummary:    b.TopologySummary,
 		EngineSummary:      fmt.Sprintf("%s %s (%s)", b.EngineName, b.EngineVersion, b.CANNVersion),
 		ImageURI:           effImageURI,
-		WeightURI:          effWeightDir,
+		WeightURI:          recipeWeightURI,
 		Quantization:       b.Quantization,
 		KVCacheDtype:       b.KVCacheDtype,
 		ExpectedTTFTMS:     b.TTFTP90MS,

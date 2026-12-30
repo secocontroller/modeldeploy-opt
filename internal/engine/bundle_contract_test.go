@@ -103,7 +103,7 @@ func TestBundleContractAndLifecycle(t *testing.T) {
 		TPOTP90MS:          8.6,
 		TotalThroughputTPS: 4200,
 		ImageURI:           "quay.io/ascend/vllm-ascend:v0.35.0-a5",
-		WeightURI:          "/data/models/dsv41",
+		WeightURI:          "https://www.modelscope.cn/models/deepseek-ai/DeepSeek-V4.1-Flash",
 		ReuseScope:         "general",
 		Maturity:           "Verified-Prod",
 		PublishStatus:      "published",
@@ -451,7 +451,7 @@ func TestBundleRuntimeHardening(t *testing.T) {
 		EngineName:    "vLLM",
 		EngineVersion: "v0.35.0",
 		ImageURI:      "quay.io/ascend/vllm-ascend:nightly-main-a5",
-		WeightURI:     "/mnt/weight/DeepSeek-V4.1-Flash-1017-2card-sim",
+		WeightURI:     "https://www.modelscope.cn/models/deepseek-ai/DeepSeek-V4.1-Flash",
 		NodeCount:     1,
 		NPUsPerNode:   2,
 		TotalNPUs:     2,
@@ -512,7 +512,7 @@ func TestBundleEntrypointsAndLegacyDeduplication(t *testing.T) {
 		EngineName:    "vLLM",
 		EngineVersion: "v0.35.0",
 		ImageURI:      "quay.io/ascend/vllm-ascend:v0.35.0-a5",
-		WeightURI:     "/data/models/dsv41",
+		WeightURI:     "https://www.modelscope.cn/models/deepseek-ai/DeepSeek-V4.1-Flash",
 		NodeCount:     2,
 		NPUsPerNode:   8,
 		TotalNPUs:     16,
@@ -734,5 +734,65 @@ func TestPullArtifactsModelScopeFallbackAndRemoteURLs(t *testing.T) {
 	// 5. Preflight integrity gate MUST still pass after downloading remote files
 	if out, err := runBashCmd(t, root, "./deploy.sh", "preflight", "--dry-run"); err != nil || !strings.Contains(out, "[GATE OK]") {
 		t.Fatalf("preflight --dry-run failed after remote downloads: err=%v\n%s", err, out)
+	}
+}
+
+func TestRecipeWeightURINeverOverwrittenByLocalWeightDir(t *testing.T) {
+	publicURI := "https://www.modelscope.cn/models/deepseek-ai/DeepSeek-V4.1-Flash"
+	bl := model.ScenarioBaseline{
+		Code:          "BL-NO-LOCAL-ARCHIVE",
+		ModelName:     "DeepSeek-V4.1-Flash",
+		ModelCode:     "deepseek-v4.1-flash",
+		ChipModel:     "Ascend 950DT",
+		DeployMode:    "Colocated",
+		EngineName:    "vLLM",
+		EngineVersion: "v0.35.0",
+		ImageURI:      "quay.io/ascend/vllm-ascend:nightly-main-a5",
+		WeightURI:     publicURI,
+		NodeCount:     1,
+		NPUsPerNode:   4,
+		TotalNPUs:     4,
+	}
+	req := model.RecommendRequest{
+		ChipModel:   "Ascend 950DT",
+		NodeCount:   1,
+		TotalNPUs:   4,
+		WeightDir:   "/mnt/weight/local-cache",
+		ServicePort: 18091,
+	}
+	rec := GenerateRecipe(req, model.MatchCandidate{Baseline: bl}, nil, nil)
+	if rec.WeightURI != publicURI {
+		t.Fatalf("expected recipe.WeightURI=%q, got %q", publicURI, rec.WeightURI)
+	}
+	if rec.DeployContext == nil || rec.DeployContext.WeightDir != "/mnt/weight/local-cache" {
+		t.Fatalf("expected deployCtx.WeightDir=/mnt/weight/local-cache, got %+v", rec.DeployContext)
+	}
+	tarGz, err := BuildBundleTarGz(rec)
+	if err != nil {
+		t.Fatalf("BuildBundleTarGz failed: %v", err)
+	}
+	root := extractBundleToDir(t, tarGz, t.TempDir())
+	recipeYAML, err := os.ReadFile(filepath.Join(root, "recipe.yaml"))
+	if err != nil {
+		t.Fatalf("read recipe.yaml: %v", err)
+	}
+	if !strings.Contains(string(recipeYAML), "default: "+publicURI) {
+		t.Fatalf("recipe.yaml weights.default should stay public URI:\n%s", string(recipeYAML))
+	}
+	if strings.Contains(string(recipeYAML), "/mnt/weight/local-cache") {
+		t.Fatalf("recipe.yaml must NOT contain local runtime weight path:\n%s", string(recipeYAML))
+	}
+	envBytes, err := os.ReadFile(filepath.Join(root, "config/cluster.env"))
+	if err != nil {
+		t.Fatalf("read cluster.env: %v", err)
+	}
+	envText := string(envBytes)
+	for _, want := range []string{
+		"WEIGHT_DIR='/mnt/weight/local-cache'",
+		"WEIGHT_URI='" + publicURI + "'",
+	} {
+		if !strings.Contains(envText, want) {
+			t.Fatalf("cluster.env missing %q:\n%s", want, envText)
+		}
 	}
 }
