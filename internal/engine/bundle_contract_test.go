@@ -380,3 +380,61 @@ func TestRenderCanonicalDockerRun(t *testing.T) {
 		t.Fatalf("expected legacy fallback, got: %s", leg)
 	}
 }
+
+func TestPerRoleVisibleDevicesAndDefaultWeightDir(t *testing.T) {
+	bl := model.ScenarioBaseline{
+		Code:          "BL-PD-SPLIT-VIS",
+		ModelName:     "DeepSeek-V4.1-Flash",
+		ChipModel:     "Ascend 950PR",
+		DeployMode:    "PD-Disaggregated",
+		EngineName:    "vLLM",
+		EngineVersion: "v0.35.0",
+		ImageURI:      "quay.io/ascend/vllm-ascend:v0.35.0-a5",
+		WeightURI:     "obs://bucket/dsv41",
+		NodeCount:     1,
+		NPUsPerNode:   8,
+		TotalNPUs:     8,
+	}
+	req := model.RecommendRequest{
+		ChipModel:             "Ascend 950PR",
+		NodeCount:             1,
+		TotalNPUs:             8,
+		PrefillVisibleDevices: "0-3",
+		DecodeVisibleDevices:  "4-7",
+	}
+	rec := GenerateRecipe(req, model.MatchCandidate{Baseline: bl}, nil, nil)
+	tarGz, err := BuildBundleTarGz(rec)
+	if err != nil {
+		t.Fatalf("BuildBundleTarGz failed: %v", err)
+	}
+	root := extractBundleToDir(t, tarGz, t.TempDir())
+	envBytes, err := os.ReadFile(filepath.Join(root, "config/cluster.env"))
+	if err != nil {
+		t.Fatalf("read cluster.env: %v", err)
+	}
+	envText := string(envBytes)
+	for _, want := range []string{
+		`WEIGHT_DIR="${BUNDLE_ROOT}/weights"`,
+		"PREFILL_VISIBLE_DEVICES='0-3'",
+		"DECODE_VISIBLE_DEVICES='4-7'",
+	} {
+		if !strings.Contains(envText, want) {
+			t.Fatalf("cluster.env missing %q:\n%s", want, envText)
+		}
+	}
+	out, err := runBashCmd(t, root, "./deploy.sh", "--only-step", "2", "--dry-run")
+	if err != nil {
+		t.Fatalf("step 2 dry-run failed: %v\n%s", err, out)
+	}
+	pIdx := strings.Index(out, "ascend_prefill")
+	dIdx := strings.Index(out, "ascend_decode")
+	if pIdx < 0 || dIdx < 0 {
+		t.Fatalf("expected prefill and decode containers in output:\n%s", out)
+	}
+	if !strings.Contains(out[pIdx:dIdx], "ASCEND_VISIBLE_DEVICES=0-3") {
+		t.Fatalf("prefill container missing ASCEND_VISIBLE_DEVICES=0-3:\n%s", out)
+	}
+	if !strings.Contains(out[dIdx:], "ASCEND_VISIBLE_DEVICES=4-7") {
+		t.Fatalf("decode container missing ASCEND_VISIBLE_DEVICES=4-7:\n%s", out)
+	}
+}

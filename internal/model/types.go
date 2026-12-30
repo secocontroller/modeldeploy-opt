@@ -319,8 +319,10 @@ type RecommendRequest struct {
 	NICName             string `json:"nic_name,omitempty"`
 	WeightDir           string `json:"weight_dir,omitempty"`
 	TargetImageURI      string `json:"target_image_uri,omitempty"`
-	TargetWeightURI     string `json:"target_weight_uri,omitempty"`
-	VisibleDevices      string `json:"visible_devices,omitempty"`
+	TargetWeightURI       string `json:"target_weight_uri,omitempty"`
+	VisibleDevices        string `json:"visible_devices,omitempty"`
+	PrefillVisibleDevices string `json:"prefill_visible_devices,omitempty"`
+	DecodeVisibleDevices  string `json:"decode_visible_devices,omitempty"`
 	ServicePort         int    `json:"service_port,omitempty"`
 	ProxyPort           int    `json:"proxy_port,omitempty"`
 	ShmSize             string `json:"shm_size,omitempty"`
@@ -524,8 +526,10 @@ type BundleDeployContext struct {
 	ProxyHostIP         string `json:"proxy_host_ip,omitempty"`
 	MetaServiceIP       string `json:"meta_service_ip,omitempty"`
 	NICName             string `json:"nic_name,omitempty"`
-	WeightDir           string `json:"weight_dir,omitempty"`
-	VisibleDevices      string `json:"visible_devices,omitempty"`
+	WeightDir             string `json:"weight_dir,omitempty"`
+	VisibleDevices        string `json:"visible_devices,omitempty"`
+	PrefillVisibleDevices string `json:"prefill_visible_devices,omitempty"`
+	DecodeVisibleDevices  string `json:"decode_visible_devices,omitempty"`
 	ServicePort         int    `json:"service_port,omitempty"`
 	ProxyPort           int    `json:"proxy_port,omitempty"`
 	DPRPCPort           int    `json:"dp_rpc_port,omitempty"`

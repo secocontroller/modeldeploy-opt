@@ -667,9 +667,19 @@
               </div>
               <div class="form-group">
                 <label>宿主机权重目录 (WEIGHT_DIR)</label>
-                <input class="form-control mono" v-model="recForm.weight_dir" placeholder="/data/models/<model_dir>（含 config.json）" />
+                <input class="form-control mono" v-model="recForm.weight_dir" placeholder="默认 ${BUNDLE_ROOT}/weights（机房已有权重目录时填写）" />
               </div>
-              <div class="form-group">
+              <template v-if="isActiveRecipePDDisagg">
+                <div class="form-group">
+                  <label>Prefill 可见卡号 (PREFILL_VISIBLE_DEVICES)</label>
+                  <input class="form-control mono" v-model="recForm.prefill_visible_devices" placeholder="跨节点 0-7 / 单机如 0-3" />
+                </div>
+                <div class="form-group">
+                  <label>Decode 可见卡号 (DECODE_VISIBLE_DEVICES)</label>
+                  <input class="form-control mono" v-model="recForm.decode_visible_devices" placeholder="跨节点 0-7 / 单机如 4-7" />
+                </div>
+              </template>
+              <div class="form-group" v-else>
                 <label>可见卡号 (ASCEND_VISIBLE_DEVICES)</label>
                 <input class="form-control mono" v-model="recForm.visible_devices" placeholder="0-7" />
               </div>
@@ -3382,6 +3392,6 @@
 <script src="/assets/model-registry-store.js?v=20261229-01"></script>
 <script src="/assets/model-registry.js?v=20261229-06"></script>
 <script src="/assets/hardware-registry.js?v=20261229-07"></script>
-<script src="/assets/app.js?v=20261230-08"></script>
+<script src="/assets/app.js?v=20261230-09"></script>
 </body>
 </html>

@@ -90,6 +90,8 @@ const app = createApp({
         target_image_uri: '',
         target_weight_uri: '',
         visible_devices: '0-7',
+        prefill_visible_devices: '',
+        decode_visible_devices: '',
         service_port: 8000,
         proxy_port: 1999,
         dp_rpc_port: 13355,
@@ -1429,12 +1431,25 @@ const app = createApp({
       if (f.prefill_host_ip) parts.push((this.activeRecipe && this.activeRecipe.pd_artifacts ? 'P=' : 'IP=') + f.prefill_host_ip);
       if (this.activeRecipe && this.activeRecipe.pd_artifacts && f.decode_host_ip) parts.push('D=' + f.decode_host_ip);
       if (f.nic_name) parts.push('网卡 ' + f.nic_name);
-      if (f.visible_devices) parts.push('卡 ' + f.visible_devices);
+      if (this.isActiveRecipePDDisagg) {
+        if (f.prefill_visible_devices) parts.push('P卡 ' + f.prefill_visible_devices);
+        if (f.decode_visible_devices) parts.push('D卡 ' + f.decode_visible_devices);
+      } else if (f.visible_devices) {
+        parts.push('卡 ' + f.visible_devices);
+      }
       if (f.service_port) parts.push('端口 ' + f.service_port);
       return parts.join(' · ');
     },
 
     applyCompletedRecipe(cand, recipe, useSim) {
+      if (recipe && recipe.deploy_context) {
+        if (!this.recForm.prefill_visible_devices && recipe.deploy_context.prefill_visible_devices) {
+          this.recForm.prefill_visible_devices = recipe.deploy_context.prefill_visible_devices;
+        }
+        if (!this.recForm.decode_visible_devices && recipe.deploy_context.decode_visible_devices) {
+          this.recForm.decode_visible_devices = recipe.deploy_context.decode_visible_devices;
+        }
+      }
       this.applySceneParamsToRecipe(recipe);
       this.showClusterParams = !!(recipe && recipe.reuse_scope === 'customer_specific');
       this.recipeWorkbenchTab = 'deploy';
@@ -1875,18 +1890,23 @@ const app = createApp({
     applySceneParamsToRecipe(recipe) {
       if (!recipe || !Array.isArray(recipe.sections)) return;
       const visDev = String(this.recForm.visible_devices || '').trim();
+      const prefillVis = String(this.recForm.prefill_visible_devices || visDev).trim();
+      const decodeVis = String(this.recForm.decode_visible_devices || visDev).trim();
       const shmSize = String(this.recForm.shm_size || '').trim();
       const svcPort = Number(this.recForm.service_port) || 0;
       const proxyPort = Number(this.recForm.proxy_port) || 0;
       const dpRpcPort = Number(this.recForm.dp_rpc_port) || 0;
       const metaIP = String(this.recForm.meta_service_ip || this.recForm.prefill_host_ip || '').trim();
       const nvmeDev = String(this.recForm.dedicated_nvme_device || '').trim();
+      const isPD = String(recipe.deploy_mode || '').toLowerCase().includes('pd-disagg') || String(recipe.deploy_mode || '').toLowerCase().includes('pd-memcache') || String(recipe.deploy_mode || '').toLowerCase().includes('pd分离');
       recipe.sections.forEach(sec => {
         if (!sec || typeof sec.content !== 'string') return;
         let txt = sec.content;
-        if (visDev) {
-          txt = txt.replace(/(ASCEND_VISIBLE_DEVICES=)[\x22\x27]?([^\s\\\x22\x27]+)[\x22\x27]?/g, `$1${visDev}`);
-          txt = txt.replace(/(ASCEND_RT_VISIBLE_DEVICES=)[\x22\x27]?([^$\s\\\x22\x27]+)[\x22\x27]?/g, `$1\x22${visDev}\x22`);
+        const secBlob = `${sec.key || ''} ${sec.filename || ''}`.toLowerCase();
+        const effVis = isPD ? (secBlob.includes('prefill') ? prefillVis : (secBlob.includes('decode') ? decodeVis : visDev)) : visDev;
+        if (effVis) {
+          txt = txt.replace(/(ASCEND_VISIBLE_DEVICES=)[\x22\x27]?([^\s\\\x22\x27]+)[\x22\x27]?/g, `$1${effVis}`);
+          txt = txt.replace(/(ASCEND_RT_VISIBLE_DEVICES=)[\x22\x27]?([^$\s\\\x22\x27]+)[\x22\x27]?/g, `$1\x22${effVis}\x22`);
         }
         if (shmSize) {
           if (/--shm-size=/.test(txt)) {

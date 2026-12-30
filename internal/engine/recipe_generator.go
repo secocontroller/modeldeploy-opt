@@ -40,6 +40,12 @@ func applySceneParamOverrides(content, key string, req model.RecommendRequest) s
 	if visDev == "" {
 		visDev = "0-7"
 	}
+	lowKey := strings.ToLower(key)
+	if strings.Contains(lowKey, "prefill") && strings.TrimSpace(req.PrefillVisibleDevices) != "" {
+		visDev = strings.TrimSpace(req.PrefillVisibleDevices)
+	} else if strings.Contains(lowKey, "decode") && strings.TrimSpace(req.DecodeVisibleDevices) != "" {
+		visDev = strings.TrimSpace(req.DecodeVisibleDevices)
+	}
 	shmSize := strings.TrimSpace(req.ShmSize)
 	if shmSize == "" {
 		shmSize = "512g"
@@ -724,6 +730,21 @@ func GenerateRecipe(req model.RecommendRequest, cand model.MatchCandidate, deliv
 	if visDev == "" {
 		visDev = "0-7"
 	}
+	prefillVis := strings.TrimSpace(req.PrefillVisibleDevices)
+	decodeVis := strings.TrimSpace(req.DecodeVisibleDevices)
+	if isPDDisaggregatedMode(b.DeployMode) {
+		if prefillVis == "" && decodeVis == "" && strings.TrimSpace(req.VisibleDevices) == "" && targetNodes == 1 && targetNPUs >= 2 {
+			half := targetNPUs / 2
+			prefillVis = fmt.Sprintf("0-%d", half-1)
+			decodeVis = fmt.Sprintf("%d-%d", half, targetNPUs-1)
+		}
+		if prefillVis == "" {
+			prefillVis = visDev
+		}
+		if decodeVis == "" {
+			decodeVis = visDev
+		}
+	}
 	shmSize := strings.TrimSpace(req.ShmSize)
 	if shmSize == "" {
 		shmSize = "512g"
@@ -755,8 +776,10 @@ func GenerateRecipe(req model.RecommendRequest, cand model.MatchCandidate, deliv
 		ProxyHostIP:         proxyIP,
 		MetaServiceIP:       metaIP,
 		NICName:             nicName,
-		WeightDir:           effWeightDir,
-		VisibleDevices:      visDev,
+		WeightDir:             effWeightDir,
+		VisibleDevices:        visDev,
+		PrefillVisibleDevices: prefillVis,
+		DecodeVisibleDevices:  decodeVis,
 		ServicePort:         svcPort,
 		ProxyPort:           proxyPort,
 		DPRPCPort:           dpRPCPort,
@@ -1737,11 +1760,19 @@ func buildOneClickScripts(recipe *model.DeploymentRecipe) (clusterEnv, deployAll
 		return strings.HasPrefix(lu, "obs://") || strings.HasPrefix(lu, "http://") || strings.HasPrefix(lu, "https://") || strings.HasPrefix(lu, "s3://")
 	}
 	if localWeightDir == "" || isRemoteURI(localWeightDir) {
-		slug := strings.TrimSpace(ctx.ServedModelName)
-		if slug == "" {
-			slug = "model"
-		}
-		localWeightDir = "/data/weights/" + slug
+		localWeightDir = "${BUNDLE_ROOT}/weights"
+	}
+	weightDirLine := shellSingleQuote(localWeightDir)
+	if localWeightDir == "${BUNDLE_ROOT}/weights" {
+		weightDirLine = `"${BUNDLE_ROOT}/weights"`
+	}
+	prefillVisExpr := `"${VISIBLE_DEVICES}"`
+	if pv := strings.TrimSpace(ctx.PrefillVisibleDevices); pv != "" && pv != ctx.VisibleDevices {
+		prefillVisExpr = shellSingleQuote(pv)
+	}
+	decodeVisExpr := `"${VISIBLE_DEVICES}"`
+	if dv := strings.TrimSpace(ctx.DecodeVisibleDevices); dv != "" && dv != ctx.VisibleDevices {
+		decodeVisExpr = shellSingleQuote(dv)
 	}
 
 	clusterEnv = fmt.Sprintf(`# ==============================================================================
@@ -1763,6 +1794,8 @@ META_SERVICE_IP=%s
 NODE_RANK='0'
 NIC_NAME=%s
 VISIBLE_DEVICES=%s
+PREFILL_VISIBLE_DEVICES=%s
+DECODE_VISIBLE_DEVICES=%s
 SERVICE_PORT=%d
 PROXY_PORT=%d
 DP_RPC_PORT=%d
@@ -1802,10 +1835,12 @@ COLOCATED_START_SCRIPT=%s
 		shellSingleQuote(ctx.MetaServiceIP),
 		shellSingleQuote(ctx.NICName),
 		shellSingleQuote(ctx.VisibleDevices),
+		prefillVisExpr,
+		decodeVisExpr,
 		ctx.ServicePort, ctx.ProxyPort, ctx.DPRPCPort,
 		shellSingleQuote(ctx.ShmSize),
 		shellSingleQuote(ctx.DedicatedNVMeDevice),
-		shellSingleQuote(localWeightDir),
+		weightDirLine,
 		shellSingleQuote(recipe.ImageURI),
 		shellSingleQuote(prefillImg),
 		shellSingleQuote(decodeImg),
@@ -2317,12 +2352,18 @@ launch_container() {
   if [ -n "${orig_weight_dir}" ] && [ -n "${WEIGHT_DIR:-}" ] && [ "${orig_weight_dir}" != "${WEIGHT_DIR}" ]; then
     cmd_str="${cmd_str//${orig_weight_dir}/${WEIGHT_DIR}}"
   fi
-  if [ -n "${orig_vis}" ] && [ -n "${VISIBLE_DEVICES:-}" ] && [ "${orig_vis}" != "${VISIBLE_DEVICES}" ]; then
-    cmd_str="${cmd_str//ASCEND_VISIBLE_DEVICES=${orig_vis}/ASCEND_VISIBLE_DEVICES=${VISIBLE_DEVICES}}"
-    cmd_str="${cmd_str//ASCEND_RT_VISIBLE_DEVICES=${orig_vis}/ASCEND_RT_VISIBLE_DEVICES=${VISIBLE_DEVICES}}"
+  local eff_vis="${VISIBLE_DEVICES:-}"
+  if [ "${role}" = "prefill" ]; then
+    eff_vis="${PREFILL_VISIBLE_DEVICES:-${VISIBLE_DEVICES:-}}"
+  elif [ "${role}" = "decode" ]; then
+    eff_vis="${DECODE_VISIBLE_DEVICES:-${VISIBLE_DEVICES:-}}"
   fi
-  if [ "${role}" != "proxy" ] && [ -n "${VISIBLE_DEVICES:-}" ] && ! printf '%%s' "${cmd_str}" | grep -q 'ASCEND_.*VISIBLE_DEVICES='; then
-    cmd_str="${cmd_str/docker run /docker run -e ASCEND_VISIBLE_DEVICES=${VISIBLE_DEVICES} }"
+  if [ -n "${orig_vis}" ] && [ -n "${eff_vis}" ] && [ "${orig_vis}" != "${eff_vis}" ]; then
+    cmd_str="${cmd_str//ASCEND_VISIBLE_DEVICES=${orig_vis}/ASCEND_VISIBLE_DEVICES=${eff_vis}}"
+    cmd_str="${cmd_str//ASCEND_RT_VISIBLE_DEVICES=${orig_vis}/ASCEND_RT_VISIBLE_DEVICES=${eff_vis}}"
+  fi
+  if [ "${role}" != "proxy" ] && [ -n "${eff_vis}" ] && ! printf '%%s' "${cmd_str}" | grep -q 'ASCEND_.*VISIBLE_DEVICES='; then
+    cmd_str="${cmd_str/docker run /docker run -e ASCEND_VISIBLE_DEVICES=${eff_vis} }"
   fi
   if [ -n "${orig_shm}" ] && [ -n "${SHM_SIZE:-}" ] && [ "${orig_shm}" != "${SHM_SIZE}" ]; then
     cmd_str="${cmd_str//--shm-size=${orig_shm}/--shm-size=${SHM_SIZE}}"
@@ -2366,7 +2407,7 @@ launch_container() {
     if ! (docker info 2>/dev/null | grep -qi 'ascend'); then
       echo "[INFO] Ascend Docker Runtime not found; injecting manual /dev/davinci* device mappings for ${cname}."
       local dev_flags=""
-      local vspec="${VISIBLE_DEVICES:-0-7}"
+      local vspec="${eff_vis:-0-7}"
       local ids=""
       local part
       for part in ${vspec//,/ }; do
