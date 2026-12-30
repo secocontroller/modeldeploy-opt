@@ -1820,7 +1820,11 @@ func buildOneClickScripts(recipe *model.DeploymentRecipe) (clusterEnv, deployAll
 		proxyMode = "bundled"
 	}
 	prefillImg, decodeImg, proxyImg := recipe.ImageURI, recipe.ImageURI, recipe.ImageURI
-	prefillW, decodeW := ctx.WeightDir, ctx.WeightDir
+	weightURI := strings.TrimSpace(recipe.WeightURI)
+	if weightURI == "" {
+		weightURI = strings.TrimSpace(ctx.WeightDir)
+	}
+	prefillW, decodeW := weightURI, weightURI
 	if recipe.PDArtifacts != nil {
 		if recipe.PDArtifacts.PrefillImage != "" {
 			prefillImg = recipe.PDArtifacts.PrefillImage
@@ -1858,6 +1862,7 @@ func buildOneClickScripts(recipe *model.DeploymentRecipe) (clusterEnv, deployAll
 		"PREFILL_IMAGE": true, "DECODE_IMAGE": true, "PROXY_IMAGE": true,
 		"PREFILL_WEIGHT_URI": true, "DECODE_WEIGHT_URI": true, "WEIGHT_URI": true,
 		"HDK_VERSION": true, "HDK_ARCHIVE_URI": true,
+		"PREFLIGHT_SCRIPT_URL": true, "VERIFY_SCRIPT_URL": true, "MANUAL_DOC_URL": true,
 	}
 	var filteredExtras []string
 	for _, kv := range extraEnvs {
@@ -1940,6 +1945,11 @@ DECODE_WEIGHT_URI=%s
 HDK_VERSION=%s
 HDK_ARCHIVE_URI=%s
 
+# External Script & Documentation URLs
+PREFLIGHT_SCRIPT_URL=%s
+VERIFY_SCRIPT_URL=%s
+MANUAL_DOC_URL=%s
+
 # Startup Script Bindings
 PREFILL_START_SCRIPT=%s
 DECODE_START_SCRIPT=%s
@@ -1969,11 +1979,14 @@ COLOCATED_START_SCRIPT=%s
 		shellSingleQuote(prefillImg),
 		shellSingleQuote(decodeImg),
 		shellSingleQuote(proxyImg),
-		shellSingleQuote(ctx.WeightDir),
+		shellSingleQuote(weightURI),
 		shellSingleQuote(prefillW),
 		shellSingleQuote(decodeW),
 		shellSingleQuote(hdkVer),
 		shellSingleQuote(hdkURI),
+		shellSingleQuote(strings.TrimSpace(recipe.PreflightScriptURL)),
+		shellSingleQuote(strings.TrimSpace(recipe.VerifyScriptURL)),
+		shellSingleQuote(strings.TrimSpace(recipe.ManualDocURL)),
 		shellSingleQuote(prefillStart),
 		shellSingleQuote(decodeStart),
 		shellSingleQuote(proxyStart),
@@ -2357,11 +2370,88 @@ download_weight() {
       fi
       ;;
     https://www.modelscope.cn/*|http://www.modelscope.cn/*)
+      local repo="${uri%%\?*}"
+      repo="${repo%%#*}"
+      repo="${repo#https://www.modelscope.cn/}"
+      repo="${repo#http://www.modelscope.cn/}"
+      repo="${repo#models/}"
+      repo="${repo%/}"
+      repo="${repo%/files}"
+      repo="${repo%/summary}"
       if command -v modelscope >/dev/null 2>&1; then
-        local repo="${uri#*models/}"
         run_cmd modelscope download --model "${repo}" --local_dir "${dest}"
+      elif command -v python3 >/dev/null 2>&1; then
+        echo "[01_PULL] modelscope CLI not found; falling back to Python ModelScope API downloader for ${repo}..."
+        python3 - "${repo}" "${dest}" <<'PYEOF'
+import json
+import os
+import sys
+import urllib.parse
+import urllib.request
+
+repo = sys.argv[1].strip("/")
+dest = sys.argv[2]
+ua = "AscendRecipe/2.0"
+
+api_url = f"https://www.modelscope.cn/api/v1/models/{repo}/repo/files?Recursive=True"
+req = urllib.request.Request(api_url, headers={"User-Agent": ua})
+try:
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        payload = json.loads(resp.read().decode("utf-8"))
+except Exception as exc:
+    print(f"[ERROR] Failed to list ModelScope repo files from {api_url}: {exc}", file=sys.stderr)
+    sys.exit(1)
+
+files = (payload.get("Data") or {}).get("Files") or []
+blobs = [f for f in files if f.get("Type") == "blob" and f.get("Path")]
+if not blobs:
+    print(f"[ERROR] No downloadable files returned by ModelScope API for {repo}.", file=sys.stderr)
+    sys.exit(1)
+
+os.makedirs(dest, exist_ok=True)
+total = len(blobs)
+for idx, f in enumerate(blobs, 1):
+    rel_path = str(f.get("Path")).lstrip("/")
+    norm_parts = os.path.normpath(rel_path).split(os.sep)
+    if rel_path.startswith("/") or ".." in norm_parts or not rel_path:
+        print(f"[ERROR] Refusing unsafe repo path: {rel_path!r}", file=sys.stderr)
+        sys.exit(1)
+    expected_size = int(f.get("Size") or 0)
+    target = os.path.join(dest, rel_path)
+    if os.path.isfile(target) and (expected_size == 0 or os.path.getsize(target) == expected_size):
+        print(f"[01_PULL] [{idx}/{total}] Skipping existing {rel_path} ({os.path.getsize(target)} bytes)")
+        continue
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    quoted_path = urllib.parse.quote(rel_path, safe="/")
+    dl_url = f"https://www.modelscope.cn/models/{repo}/resolve/master/{quoted_path}"
+    print(f"[01_PULL] [{idx}/{total}] Downloading {rel_path} ({expected_size} bytes)...")
+    part = target + ".part"
+    dl_req = urllib.request.Request(dl_url, headers={"User-Agent": ua})
+    try:
+        with urllib.request.urlopen(dl_req, timeout=120) as resp, open(part, "wb") as out:
+            while True:
+                chunk = resp.read(1024 * 1024)
+                if not chunk:
+                    break
+                out.write(chunk)
+        os.replace(part, target)
+    except Exception as exc:
+        if os.path.exists(part):
+            try:
+                os.remove(part)
+            except OSError:
+                pass
+        print(f"[ERROR] Failed to download {dl_url}: {exc}", file=sys.stderr)
+        sys.exit(1)
+
+if not os.path.isfile(os.path.join(dest, "config.json")):
+    print(f"[ERROR] ModelScope download finished but config.json is missing in {dest}.", file=sys.stderr)
+    sys.exit(1)
+print(f"[01_PULL] ModelScope download complete ({total} files) -> {dest}")
+PYEOF
       else
-        echo "[WARN] modelscope CLI not installed; please download ${uri} to ${dest} manually."
+        echo "[ERROR] Neither modelscope CLI nor python3 is installed; cannot download ${uri} to ${dest}." >&2
+        return 1
       fi
       ;;
     https://huggingface.co/*|http://huggingface.co/*)
@@ -2417,6 +2507,63 @@ else
   pull_once "${IMAGE_URI:-}" "colocated"
   download_weight "${WEIGHT_URI:-}" "${WEIGHT_DIR:-${BUNDLE_ROOT}/weights}"
 fi
+
+download_remote_file() {
+  local url="$1"
+  local target_dir="$2"
+  local fallback_name="$3"
+  local make_exec="${4:-0}"
+  [ -z "${url}" ] && return 0
+  case "${url}" in
+    http://*|https://*) ;;
+    *)
+      echo "[WARN] Unsupported remote file URL scheme (skipping): ${url}"
+      return 0
+      ;;
+  esac
+  local clean_url="${url%%\?*}"
+  clean_url="${clean_url%%#*}"
+  local fname
+  fname="$(basename "${clean_url}")"
+  if [ -z "${fname}" ] || [ "${fname}" = "/" ] || [ "${fname}" = "." ]; then
+    fname="${fallback_name}"
+  fi
+  local rel_dir="${target_dir#${BUNDLE_ROOT}/}"
+  local rel_path="${rel_dir}/${fname}"
+  # Avoid overwriting immutable files tracked in manifest.json so 00_preflight.sh SHA256 check stays valid
+  if [ -f "${BUNDLE_ROOT}/manifest.json" ] && grep -Fq "\"${rel_path}\"" "${BUNDLE_ROOT}/manifest.json"; then
+    fname="remote_${fname}"
+    rel_path="${rel_dir}/${fname}"
+  fi
+  local dest="${target_dir}/${fname}"
+  if [ "${DRY_RUN}" = "1" ]; then
+    echo "[DRY-RUN] Would download ${url} -> ${dest}"
+    return 0
+  fi
+  if [ -s "${dest}" ]; then
+    echo "[01_PULL] Remote artifact already present, skipping: ${dest}"
+    [ "${make_exec}" = "1" ] && chmod +x "${dest}" 2>/dev/null || true
+    return 0
+  fi
+  mkdir -p "${target_dir}"
+  echo "[01_PULL] Downloading remote artifact: ${url} -> ${dest}"
+  if command -v curl >/dev/null 2>&1; then
+    curl -fsSL --retry 2 --connect-timeout 15 -o "${dest}.part" "${url}"
+  elif command -v wget >/dev/null 2>&1; then
+    wget -qO "${dest}.part" "${url}"
+  else
+    echo "[ERROR] Neither curl nor wget found; cannot download ${url}"
+    return 1
+  fi
+  mv -f "${dest}.part" "${dest}"
+  if [ "${make_exec}" = "1" ] || [[ "${fname}" == *.sh ]]; then
+    chmod +x "${dest}"
+  fi
+}
+
+download_remote_file "${PREFLIGHT_SCRIPT_URL:-}" "${BUNDLE_ROOT}/scripts" "remote_preflight.sh" 1
+download_remote_file "${VERIFY_SCRIPT_URL:-}" "${BUNDLE_ROOT}/tests" "remote_verify.sh" 1
+download_remote_file "${MANUAL_DOC_URL:-}" "${BUNDLE_ROOT}/docs" "remote_manual.md" 0
 
 echo "[01_PULL] Packaged test attachments: $(ls -1 "${BUNDLE_ROOT}/tests" 2>/dev/null | grep -v '^\.gitkeep$' | wc -l | tr -d ' ')"
 echo "[01_PULL] Packaged docs attachments: $(find "${BUNDLE_ROOT}/docs" -type f 2>/dev/null | grep -v '\.gitkeep$' | wc -l | tr -d ' ')"

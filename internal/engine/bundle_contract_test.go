@@ -8,6 +8,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -560,5 +562,177 @@ func TestBundleEntrypointsAndLegacyDeduplication(t *testing.T) {
 	}
 	if out, err := runBashCmd(t, root, "./deploy.sh", "--dry-run"); err != nil {
 		t.Fatalf("deploy.sh --dry-run failed: %v\n%s", err, out)
+	}
+}
+
+func TestPullArtifactsModelScopeFallbackAndRemoteURLs(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/preflight_check.sh":
+			_, _ = w.Write([]byte("#!/usr/bin/env bash\necho preflight-ok\n"))
+		case "/05_smoke_test.sh":
+			_, _ = w.Write([]byte("#!/usr/bin/env bash\necho collision-safe-verify\n"))
+		case "/deploy_guide.md":
+			_, _ = w.Write([]byte("# Deploy Guide\n"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	bl := model.ScenarioBaseline{
+		Code:          "BL-PULL-TEST",
+		ModelName:     "DeepSeek-R1-Distill-Qwen-1.5B",
+		ModelCode:     "deepseek-r1-distill-qwen-1.5b",
+		ChipModel:     "Ascend 950DT",
+		DeployMode:    "Colocated",
+		EngineName:    "vLLM",
+		EngineVersion: "v0.34.0",
+		ImageURI:      "quay.io/ascend/vllm-ascend:nightly-releases-v0.34.0-a5",
+		WeightURI:     "https://www.modelscope.cn/models/deepseek-ai/DeepSeek-R1-Distill-Qwen-1.5B",
+		NodeCount:     1,
+		NPUsPerNode:   1,
+		TotalNPUs:     1,
+	}
+	rec := GenerateRecipe(model.RecommendRequest{
+		ChipModel:     "Ascend 950DT",
+		NodeCount:     1,
+		TotalNPUs:     1,
+		PrefillHostIP: "127.0.0.1",
+		ServicePort:   18091,
+	}, model.MatchCandidate{Baseline: bl}, nil, nil)
+	rec.PreflightScriptURL = srv.URL + "/preflight_check.sh"
+	rec.VerifyScriptURL = srv.URL + "/05_smoke_test.sh"
+	rec.ManualDocURL = srv.URL + "/deploy_guide.md"
+
+	tarGz, err := BuildBundleTarGz(rec)
+	if err != nil {
+		t.Fatalf("BuildBundleTarGz failed: %v", err)
+	}
+	root := extractBundleToDir(t, tarGz, t.TempDir())
+
+	// 1. cluster.env exports remote script/doc URLs and preserves WEIGHT_URI
+	envBytes, err := os.ReadFile(filepath.Join(root, "config/cluster.env"))
+	if err != nil {
+		t.Fatalf("read cluster.env: %v", err)
+	}
+	envText := string(envBytes)
+	for _, want := range []string{
+		"PREFLIGHT_SCRIPT_URL='" + srv.URL + "/preflight_check.sh'",
+		"VERIFY_SCRIPT_URL='" + srv.URL + "/05_smoke_test.sh'",
+		"MANUAL_DOC_URL='" + srv.URL + "/deploy_guide.md'",
+		"WEIGHT_URI='https://www.modelscope.cn/models/deepseek-ai/DeepSeek-R1-Distill-Qwen-1.5B'",
+		`WEIGHT_DIR="${BUNDLE_ROOT}/weights"`,
+	} {
+		if !strings.Contains(envText, want) {
+			t.Fatalf("cluster.env missing %q:\n%s", want, envText)
+		}
+	}
+
+	// 2. Shell syntax check and embedded Python fallback presence & syntax check
+	s01Path := filepath.Join(root, "scripts/01_pull_artifacts.sh")
+	if out, err := runBashCmd(t, root, "-n", s01Path); err != nil {
+		t.Fatalf("bash -n 01_pull_artifacts.sh failed: %v\n%s", err, out)
+	}
+	s01Bytes, err := os.ReadFile(s01Path)
+	if err != nil {
+		t.Fatalf("read 01_pull_artifacts.sh: %v", err)
+	}
+	s01Text := string(s01Bytes)
+	for _, want := range []string{"api/v1/models/", "download_remote_file"} {
+		if !strings.Contains(s01Text, want) {
+			t.Fatalf("01_pull_artifacts.sh missing %q", want)
+		}
+	}
+	pyRe := regexp.MustCompile("(?s)<<'PYEOF'\n(.*?)\nPYEOF")
+	pyMatch := pyRe.FindStringSubmatch(s01Text)
+	if len(pyMatch) < 2 {
+		t.Fatalf("01_pull_artifacts.sh missing embedded Python ModelScope downloader heredoc")
+	}
+	pyTmp := filepath.Join(t.TempDir(), "ms_dl.py")
+	if err := os.WriteFile(pyTmp, []byte(pyMatch[1]), 0o644); err != nil {
+		t.Fatalf("write ms_dl.py: %v", err)
+	}
+	if out, err := exec.Command("python3", "-m", "py_compile", pyTmp).CombinedOutput(); err != nil {
+		t.Fatalf("python3 py_compile failed: %v\n%s", err, string(out))
+	}
+
+	// 3. Dry-run reports all 3 remote URL downloads and weight preparation
+	dryOut, err := runBashCmd(t, root, "./deploy.sh", "prepare", "--dry-run")
+	if err != nil {
+		t.Fatalf("deploy.sh prepare --dry-run failed: %v\n%s", err, dryOut)
+	}
+	for _, want := range []string{
+		"[DRY-RUN] Would download " + srv.URL + "/preflight_check.sh",
+		"[DRY-RUN] Would download " + srv.URL + "/05_smoke_test.sh",
+		"[DRY-RUN] Would download " + srv.URL + "/deploy_guide.md",
+		"deepseek-ai/DeepSeek-R1-Distill-Qwen-1.5B",
+	} {
+		if !strings.Contains(dryOut, want) {
+			t.Fatalf("dry-run missing %q:\n%s", want, dryOut)
+		}
+	}
+
+	// 4. Real local HTTP execution with stub docker + seeded weights/config.json
+	stubBin := t.TempDir()
+	stubDocker := filepath.Join(stubBin, "docker")
+	if err := os.WriteFile(stubDocker, []byte("#!/usr/bin/env bash\nexit 0\n"), 0o755); err != nil {
+		t.Fatalf("write stub docker: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "weights"), 0o755); err != nil {
+		t.Fatalf("mkdir weights: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "weights/config.json"), []byte("{}"), 0o644); err != nil {
+		t.Fatalf("seed weights/config.json: %v", err)
+	}
+	origSmoke, err := os.ReadFile(filepath.Join(root, "tests/05_smoke_test.sh"))
+	if err != nil {
+		t.Fatalf("read original 05_smoke_test.sh: %v", err)
+	}
+
+	cmd := exec.Command("bash", s01Path)
+	cmd.Dir = root
+	cmd.Env = append(os.Environ(), "PATH="+stubBin+":"+os.Getenv("PATH"), "BUNDLE_ROOT="+root)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("01_pull_artifacts.sh execution failed: %v\n%s", err, string(out))
+	}
+
+	// Verify downloaded files and executable bits
+	pfInfo, err := os.Stat(filepath.Join(root, "scripts/preflight_check.sh"))
+	if err != nil {
+		t.Fatalf("expected scripts/preflight_check.sh: %v", err)
+	}
+	if pfInfo.Mode()&0o111 == 0 {
+		t.Fatalf("expected scripts/preflight_check.sh to be executable, mode=%v", pfInfo.Mode())
+	}
+
+	remoteSmokePath := filepath.Join(root, "tests/remote_05_smoke_test.sh")
+	rsInfo, err := os.Stat(remoteSmokePath)
+	if err != nil {
+		t.Fatalf("expected collision-safe tests/remote_05_smoke_test.sh: %v", err)
+	}
+	if rsInfo.Mode()&0o111 == 0 {
+		t.Fatalf("expected tests/remote_05_smoke_test.sh to be executable, mode=%v", rsInfo.Mode())
+	}
+	rsBytes, _ := os.ReadFile(remoteSmokePath)
+	if !strings.Contains(string(rsBytes), "collision-safe-verify") {
+		t.Fatalf("unexpected remote_05_smoke_test.sh content: %s", string(rsBytes))
+	}
+	afterSmoke, _ := os.ReadFile(filepath.Join(root, "tests/05_smoke_test.sh"))
+	if !bytes.Equal(origSmoke, afterSmoke) {
+		t.Fatalf("immutable tests/05_smoke_test.sh must not be overwritten")
+	}
+
+	docBytes, err := os.ReadFile(filepath.Join(root, "docs/deploy_guide.md"))
+	if err != nil {
+		t.Fatalf("expected docs/deploy_guide.md: %v", err)
+	}
+	if string(docBytes) != "# Deploy Guide\n" {
+		t.Fatalf("unexpected deploy_guide.md content: %q", string(docBytes))
+	}
+
+	// 5. Preflight integrity gate MUST still pass after downloading remote files
+	if out, err := runBashCmd(t, root, "./deploy.sh", "preflight", "--dry-run"); err != nil || !strings.Contains(out, "[GATE OK]") {
+		t.Fatalf("preflight --dry-run failed after remote downloads: err=%v\n%s", err, out)
 	}
 }
