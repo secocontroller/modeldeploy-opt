@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"path/filepath"
@@ -208,7 +209,7 @@ func BuildRecipeV2(recipe *model.DeploymentRecipe, baseline *model.ScenarioBasel
 		chipModel = baseline.ChipModel
 		pc = baseline.ParallelConfig
 		if strings.TrimSpace(baseline.KVTransferProtocol) != "" {
-			kvProto = strings.ToLower(strings.TrimSpace(baseline.KVTransferProtocol))
+			kvProto = strings.TrimSpace(baseline.KVTransferProtocol)
 		}
 		if bt == "text_gen" {
 			wl.InputLen = baseline.InputLenAvg
@@ -290,7 +291,10 @@ func BuildRecipeV2(recipe *model.DeploymentRecipe, baseline *model.ScenarioBasel
 			images["decode"] = dImg
 		}
 		if proxyMode == "bundled" && strings.TrimSpace(recipe.PDArtifacts.ProxyImage) != "" {
-			images["proxy"] = sanitizeRecipeV2Vars(recipe.PDArtifacts.ProxyImage)
+			pxImg := sanitizeRecipeV2Vars(recipe.PDArtifacts.ProxyImage)
+			if pxImg != images[primaryImgKey] {
+				images["proxy"] = pxImg
+			}
 		}
 		pW := sanitizeRecipeV2Vars(recipe.PDArtifacts.PrefillWeight)
 		dW := sanitizeRecipeV2Vars(recipe.PDArtifacts.DecodeWeight)
@@ -304,13 +308,8 @@ func BuildRecipeV2(recipe *model.DeploymentRecipe, baseline *model.ScenarioBasel
 		}
 	}
 
+	// Host HDK checks now live in scripts/00_preflight.sh (verification.preflight_script), not artifacts.host_hdk.
 	var hostHDK *model.RecipeV2HostHDK
-	if hr := recipe.HostRequirements; hr != nil && (strings.TrimSpace(hr.NPUDriverHDK) != "" || strings.TrimSpace(hr.NPUDriverHDKURI) != "") {
-		hostHDK = &model.RecipeV2HostHDK{
-			Version:    strings.TrimSpace(hr.NPUDriverHDK),
-			ArchiveURI: strings.TrimSpace(hr.NPUDriverHDKURI),
-		}
-	}
 
 	// Topology
 	topo := model.RecipeV2Topology{
@@ -363,6 +362,7 @@ func BuildRecipeV2(recipe *model.DeploymentRecipe, baseline *model.ScenarioBasel
 	defaultMounts := []string{
 		"/usr/local/Ascend/driver:/usr/local/Ascend/driver",
 		"${WEIGHT_DIR}:/models:ro",
+		"${BUNDLE_ROOT}:/opt/ascend-bundle:ro",
 	}
 	if mode != "colocated" {
 		// Prefill role
@@ -505,6 +505,7 @@ func BuildRecipeV2(recipe *model.DeploymentRecipe, baseline *model.ScenarioBasel
 				Container: model.RecipeV2Container{
 					ImageRef: pxImgRef,
 					NetMode:  "host",
+					Mounts:   []string{"${BUNDLE_ROOT}:/opt/ascend-bundle:ro"},
 				},
 				Engine: model.RecipeV2Engine{
 					Type:           "custom",
@@ -574,11 +575,13 @@ func BuildRecipeV2(recipe *model.DeploymentRecipe, baseline *model.ScenarioBasel
 		}
 	}
 
-	// Apply structured role_specs from baseline.ProfileJSON if present (Phase 2 declarative entry)
+	// Apply structured role_specs & container_configs from baseline.ProfileJSON if present
 	if baseline != nil && len(baseline.ProfileJSON) > 0 {
 		var profSpecs struct {
 			Practice struct {
-				RoleSpecs map[string]struct {
+				PDSameContainer  *bool                          `json:"pd_same_container"`
+				ContainerConfigs map[string]containerConfigSpec `json:"container_configs"`
+				RoleSpecs        map[string]struct {
 					StartMode            string  `json:"start_mode"`
 					ShmSize              string  `json:"shm_size"`
 					NetMode              string  `json:"net_mode"`
@@ -612,10 +615,24 @@ func BuildRecipeV2(recipe *model.DeploymentRecipe, baseline *model.ScenarioBasel
 					var mounts []string
 					for _, ln := range strings.Split(rs.MountsText, "\n") {
 						if t := strings.TrimSpace(ln); t != "" {
-							mounts = append(mounts, sanitizeRecipeV2Vars(t))
+							t = sanitizeRecipeV2Vars(t)
+							if strings.HasSuffix(t, ":/models") {
+								t += ":ro"
+							}
+							mounts = append(mounts, t)
 						}
 					}
 					if len(mounts) > 0 {
+						hasBundle := false
+						for _, m := range mounts {
+							if strings.Contains(m, "/opt/ascend-bundle") {
+								hasBundle = true
+								break
+							}
+						}
+						if !hasBundle {
+							mounts = append(mounts, "${BUNDLE_ROOT}:/opt/ascend-bundle:ro")
+						}
 						r.Container.Mounts = mounts
 					}
 				}
@@ -663,6 +680,78 @@ func BuildRecipeV2(recipe *model.DeploymentRecipe, baseline *model.ScenarioBasel
 				}
 				roles[roleKey] = r
 			}
+
+			// Apply convention-over-configuration container_configs deltas or custom overrides
+			if len(profSpecs.Practice.ContainerConfigs) > 0 {
+				pdSame := profSpecs.Practice.PDSameContainer == nil || *profSpecs.Practice.PDSameContainer
+				for roleKey, r := range roles {
+					cfgKey := roleKey
+					if cfgKey == "kv_pool" {
+						cfgKey = "memcache"
+					}
+					cfg, ok := profSpecs.Practice.ContainerConfigs[cfgKey]
+					if (!ok || (cfgKey == "decode" && pdSame)) && roleKey == "decode" && pdSame {
+						if pCfg, pOk := profSpecs.Practice.ContainerConfigs["prefill"]; pOk {
+							cfg = pCfg
+							ok = true
+						}
+					}
+					if !ok {
+						continue
+					}
+					if cfg.CustomOverride && strings.TrimSpace(cfg.CustomScript) != "" {
+						r.Container.DockerRunOverride = sanitizeRecipeV2Vars(strings.TrimSpace(cfg.CustomScript))
+					} else {
+						for _, it := range cfg.ExtraItems {
+							k := strings.TrimSpace(it.Key)
+							v := sanitizeRecipeV2Vars(strings.TrimSpace(it.Value))
+							if k == "" {
+								continue
+							}
+							switch k {
+							case "-v", "--volume":
+								if v != "" {
+									r.Container.Mounts = append(r.Container.Mounts, v)
+								}
+							case "--device":
+								if v != "" {
+									r.Container.Devices = append(r.Container.Devices, v)
+								}
+							case "--shm-size":
+								if v != "" {
+									r.Container.ShmSize = v
+								}
+							case "--net", "--network":
+								if v != "" {
+									r.Container.NetMode = v
+								}
+							case "--ulimit":
+								if v != "" {
+									r.Container.Ulimits = append(r.Container.Ulimits, v)
+								}
+							default:
+								if v != "" {
+									r.Container.ExtraArgs = append(r.Container.ExtraArgs, k+" "+v)
+								} else {
+									r.Container.ExtraArgs = append(r.Container.ExtraArgs, k)
+								}
+							}
+						}
+					}
+					roles[roleKey] = r
+				}
+			}
+		}
+	}
+
+	// Ensure roles.*.engine.args reflect active CLI flags from role scripts when not already populated
+	for roleKey, r := range roles {
+		if len(r.Engine.Args) > 0 || r.Engine.Type == "custom" {
+			continue
+		}
+		if args := extractEngineArgsFromSections(roleKey, recipe.Sections); len(args) > 0 {
+			r.Engine.Args = args
+			roles[roleKey] = r
 		}
 	}
 
@@ -687,7 +776,8 @@ func BuildRecipeV2(recipe *model.DeploymentRecipe, baseline *model.ScenarioBasel
 
 	// Verification
 	ver := model.RecipeV2Verification{
-		ReportPath: "verify_report.json",
+		PreflightScript: "scripts/00_preflight.sh",
+		ReportPath:      "verify_report.json",
 	}
 	for _, sec := range recipe.Sections {
 		rel := bundleSectionRelPath(sec)
@@ -763,16 +853,218 @@ func BuildRecipeV2(recipe *model.DeploymentRecipe, baseline *model.ScenarioBasel
 	}
 }
 
-// MarshalRecipeV2YAML serializes a RecipeV2 struct into deterministic YAML v2 output.
+// splitShellTokens splits a single joined command line into shell tokens while preserving quotes.
+func splitShellTokens(cmd string) []string {
+	var tokens []string
+	var cur strings.Builder
+	inSingle := false
+	inDouble := false
+	escaped := false
+	hasToken := false
+	flush := func() {
+		if hasToken || cur.Len() > 0 {
+			tokens = append(tokens, cur.String())
+			cur.Reset()
+			hasToken = false
+		}
+	}
+	for i := 0; i < len(cmd); i++ {
+		c := cmd[i]
+		if escaped {
+			cur.WriteByte(c)
+			escaped = false
+			hasToken = true
+			continue
+		}
+		if c == '\\' && !inSingle {
+			escaped = true
+			continue
+		}
+		if c == '\'' && !inDouble {
+			inSingle = !inSingle
+			hasToken = true
+			continue
+		}
+		if c == '"' && !inSingle {
+			inDouble = !inDouble
+			hasToken = true
+			continue
+		}
+		if !inSingle && !inDouble && (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
+			flush()
+			continue
+		}
+		cur.WriteByte(c)
+		hasToken = true
+	}
+	flush()
+	return tokens
+}
+
+// extractEngineArgsFromSections parses active CLI flags from a role's startup script,
+// stripping the launch command itself and boilerplate convention flags.
+func extractEngineArgsFromSections(role string, sections []model.RecipeSection) []string {
+	var content string
+	for _, sec := range sections {
+		if recipeSectionRole(&sec) == role && strings.HasSuffix(strings.ToLower(sec.Filename), ".sh") {
+			content = sec.Content
+			break
+		}
+	}
+	if strings.TrimSpace(content) == "" {
+		return nil
+	}
+	// Join backslash-continued lines
+	lines := strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n")
+	var joined []string
+	var buf strings.Builder
+	for _, ln := range lines {
+		trim := strings.TrimSpace(ln)
+		if trim == "" || strings.HasPrefix(trim, "#") {
+			continue
+		}
+		if strings.HasSuffix(trim, "\\") {
+			buf.WriteString(strings.TrimSpace(strings.TrimSuffix(trim, "\\")))
+			buf.WriteByte(' ')
+			continue
+		}
+		buf.WriteString(trim)
+		joined = append(joined, strings.TrimSpace(buf.String()))
+		buf.Reset()
+	}
+	if buf.Len() > 0 {
+		joined = append(joined, strings.TrimSpace(buf.String()))
+	}
+
+	var cmdLine string
+	for _, ln := range joined {
+		low := strings.ToLower(ln)
+		if strings.Contains(low, "vllm serve") || strings.Contains(low, "sglang.launch_server") || strings.Contains(low, "mindieservice_daemon") {
+			cmdLine = ln
+			break
+		}
+	}
+	if cmdLine == "" {
+		return nil
+	}
+	toks := splitShellTokens(cmdLine)
+	if len(toks) == 0 {
+		return nil
+	}
+	// Find index where flags begin (skip launch command and optional positional model path)
+	start := 0
+	for i := 0; i < len(toks); i++ {
+		if toks[i] == "vllm" && i+1 < len(toks) && toks[i+1] == "serve" {
+			start = i + 2
+			if start < len(toks) && !strings.HasPrefix(toks[start], "-") {
+				start++ // skip positional model path
+			}
+			break
+		}
+		if strings.Contains(toks[i], "sglang.launch_server") {
+			start = i + 1
+			break
+		}
+		if strings.Contains(toks[i], "mindieservice_daemon") {
+			start = i + 1
+			break
+		}
+	}
+	if start >= len(toks) {
+		return nil
+	}
+	skipWithVal := map[string]bool{
+		"--model-path":        true,
+		"--served-model-name": true,
+		"--host":              true,
+		"--port":              true,
+	}
+	var out []string
+	for i := start; i < len(toks); i++ {
+		t := toks[i]
+		if t == "|" || t == "2>&1" || t == ">" || t == ">>" || t == "&" || strings.HasPrefix(t, ">") {
+			break
+		}
+		if skipWithVal[t] {
+			if i+1 < len(toks) && !strings.HasPrefix(toks[i+1], "-") {
+				i++
+			}
+			continue
+		}
+		if eqIdx := strings.IndexByte(t, '='); eqIdx > 0 && skipWithVal[t[:eqIdx]] {
+			continue
+		}
+		out = append(out, sanitizeRecipeV2Vars(t))
+	}
+	return out
+}
+
+func reorderRoleMappingNode(node *yaml.Node) {
+	if node == nil || node.Kind != yaml.MappingNode {
+		return
+	}
+	order := map[string]int{
+		"prefill":   0,
+		"decode":    1,
+		"proxy":     2,
+		"kv_pool":   3,
+		"colocated": 4,
+	}
+	type pair struct {
+		key *yaml.Node
+		val *yaml.Node
+		pri int
+		idx int
+	}
+	pairs := make([]pair, 0, len(node.Content)/2)
+	for i := 0; i+1 < len(node.Content); i += 2 {
+		k := node.Content[i]
+		v := node.Content[i+1]
+		pri, ok := order[k.Value]
+		if !ok {
+			pri = 100
+		}
+		pairs = append(pairs, pair{key: k, val: v, pri: pri, idx: i})
+	}
+	for i := 0; i < len(pairs); i++ {
+		for j := i + 1; j < len(pairs); j++ {
+			if pairs[j].pri < pairs[i].pri || (pairs[j].pri == pairs[i].pri && pairs[j].key.Value < pairs[i].key.Value) {
+				pairs[i], pairs[j] = pairs[j], pairs[i]
+			}
+		}
+	}
+	node.Content = node.Content[:0]
+	for _, p := range pairs {
+		node.Content = append(node.Content, p.key, p.val)
+	}
+}
+
+// MarshalRecipeV2YAML serializes a RecipeV2 struct into deterministic YAML v2 output
+// with 2-space indentation and semantic role ordering (prefill -> decode -> proxy -> kv_pool -> colocated).
 func MarshalRecipeV2YAML(r *model.RecipeV2) string {
 	if r == nil {
 		return ""
 	}
-	b, err := yaml.Marshal(r)
-	if err != nil {
+	var doc yaml.Node
+	if err := doc.Encode(r); err != nil {
 		return fmt.Sprintf("# yaml marshal error: %v\n", err)
 	}
+	if doc.Kind == yaml.MappingNode {
+		for i := 0; i+1 < len(doc.Content); i += 2 {
+			if doc.Content[i].Value == "roles" {
+				reorderRoleMappingNode(doc.Content[i+1])
+				break
+			}
+		}
+	}
+	var buf bytes.Buffer
+	enc := yaml.NewEncoder(&buf)
+	enc.SetIndent(2)
+	if err := enc.Encode(&doc); err != nil {
+		return fmt.Sprintf("# yaml encode error: %v\n", err)
+	}
+	_ = enc.Close()
 	header := "# AscendRecipe Declarative Deployment Recipe (ascendrecipe.io/v2)\n" +
 		"# Host-independent single source of truth; customize runtime IPs/NIC/ports/paths in config/cluster.env only.\n"
-	return header + string(b)
+	return header + buf.String()
 }

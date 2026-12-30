@@ -161,6 +161,8 @@ type RecipeV2Container struct {
 	Ulimits           []string `json:"ulimits,omitempty" yaml:"ulimits,omitempty"`
 	VisibleDevices    string   `json:"visible_devices,omitempty" yaml:"visible_devices,omitempty"`
 	Mounts            []string `json:"mounts,omitempty" yaml:"mounts,omitempty"`
+	Devices           []string `json:"devices,omitempty" yaml:"devices,omitempty"`
+	ExtraArgs         []string `json:"extra_args,omitempty" yaml:"extra_args,omitempty"`
 	DockerRunOverride string   `json:"docker_run_override,omitempty" yaml:"docker_run_override,omitempty"`
 }
 
@@ -235,6 +237,7 @@ type RecipeV2Simulation struct {
 }
 
 type RecipeV2Verification struct {
+	PreflightScript string         `json:"preflight_script,omitempty" yaml:"preflight_script,omitempty"`
 	SmokeScript     string         `json:"smoke_script,omitempty" yaml:"smoke_script,omitempty"`
 	PerfScripts     []string       `json:"perf_scripts,omitempty" yaml:"perf_scripts,omitempty"`
 	AccuracyScripts []string       `json:"accuracy_scripts,omitempty" yaml:"accuracy_scripts,omitempty"`

@@ -310,7 +310,7 @@ func ImportVLLMRecipeYAML(rawYAML string, variant string, enabledFeatures []stri
 					NetMode:        "host",
 					Ulimits:        []string{"memlock=-1:-1"},
 					VisibleDevices: "${VISIBLE_DEVICES}",
-					Mounts:         []string{"/usr/local/Ascend/driver:/usr/local/Ascend/driver", "${WEIGHT_DIR}:/models"},
+					Mounts:         []string{"/usr/local/Ascend/driver:/usr/local/Ascend/driver", "${WEIGHT_DIR}:/models:ro", "${BUNDLE_ROOT}:/opt/ascend-bundle:ro"},
 				},
 				Parallelism: par,
 				Scheduler:   schedPtr,

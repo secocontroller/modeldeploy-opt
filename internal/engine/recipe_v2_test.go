@@ -71,6 +71,22 @@ func TestBuildRecipeV2AndMultiEngineRenderers(t *testing.T) {
 	if parsed.Target.Hardware.Profile != "ATLAS_950_486T_144G" || parsed.Roles["prefill"].Parallelism.TP != 4 {
 		t.Fatalf("round-trip mismatch: %+v", parsed)
 	}
+	if strings.Contains(yamlText, "host_hdk:") {
+		t.Fatalf("expected artifacts.host_hdk removed from recipe.yaml:\n%s", yamlText)
+	}
+	if parsed.Verification.PreflightScript != "scripts/00_preflight.sh" {
+		t.Fatalf("expected verification.preflight_script set, got %q", parsed.Verification.PreflightScript)
+	}
+	if strings.Index(yamlText, "\n  prefill:\n") > strings.Index(yamlText, "\n  decode:\n") {
+		t.Fatalf("expected roles.prefill ordered before roles.decode:\n%s", yamlText)
+	}
+	if _, dupProxy := parsed.Artifacts.Images["proxy"]; dupProxy {
+		t.Fatalf("expected identical proxy image deduplicated from artifacts.images: %+v", parsed.Artifacts.Images)
+	}
+	pMounts := strings.Join(parsed.Roles["prefill"].Container.Mounts, ",")
+	if !strings.Contains(pMounts, "${WEIGHT_DIR}:/models:ro") || !strings.Contains(pMounts, "${BUNDLE_ROOT}:/opt/ascend-bundle:ro") {
+		t.Fatalf("expected standard read-only mounts, got %s", pMounts)
+	}
 
 	// 2. Renderers: vLLM, SGLang, MindIE
 	vllmScript := RenderRoleStartScript("prefill", v2.Roles["prefill"], v2)
@@ -176,5 +192,104 @@ features:
 	}
 	if v2.Env["VLLM_USE_V2_MODEL_RUNNER"] != "1" || v2.Env["HCCL_OP_EXPANSION_MODE"] != "CCU_SCHED" {
 		t.Fatalf("unexpected merged Ascend env: %+v", v2.Env)
+	}
+}
+
+func TestRecipeV2ContainerConfigsAndEngineArgs(t *testing.T) {
+	profile := []byte(`{
+		"practice": {
+			"pd_same_container": true,
+			"container_configs": {
+				"prefill": {
+					"custom_override": false,
+					"extra_items": [
+						{"key": "-v", "value": "/mnt/nvme0:/data/kv_cache"},
+						{"key": "--device", "value": "/dev/infiniband"},
+						{"key": "--shm-size", "value": "256g"},
+						{"key": "--privileged", "value": ""}
+					]
+				}
+			}
+		}
+	}`)
+	bl := model.ScenarioBaseline{
+		Code:               "BL-V2-ALIGN",
+		ModelName:          "DeepSeek-V4.1-Flash",
+		ChipModel:          "Ascend 950PR",
+		DeployMode:         "PD-Disaggregated",
+		EngineName:         "vLLM",
+		EngineVersion:      "v0.35.0rc1-a5",
+		ImageURI:           "quay.io/ascend/vllm-ascend:v0.35.0rc1-a5",
+		KVTransferProtocol: "MooncakeConnectorV2",
+		NodeCount:          2,
+		NPUsPerNode:        8,
+		TotalNPUs:          16,
+		ProfileJSON:        profile,
+	}
+	dels := []model.Deliverable{
+		{
+			Category: "prefill",
+			Title:    "Prefill start",
+			Filename: "02_start_prefill.sh",
+			Content: `#!/usr/bin/env bash
+vllm serve "${WEIGHT_DIR}" \
+  --served-model-name deepseek-v4.1-flash \
+  --host 0.0.0.0 \
+  --port "${SERVICE_PORT}" \
+  --tensor-parallel-size 1 \
+  --data-parallel-size 8 \
+  --trust-remote-code \
+  --kv-transfer-config '{"kv_connector":"MooncakeConnectorV2"}'`,
+		},
+		{
+			Category: "decode",
+			Title:    "Decode start",
+			Filename: "03_start_decode.sh",
+			Content: `#!/usr/bin/env bash
+vllm serve "${WEIGHT_DIR}" \
+  --model-path /models \
+  --served-model-name deepseek-v4.1-flash \
+  --host 0.0.0.0 \
+  --port "${SERVICE_PORT}" \
+  --enable-expert-parallel`,
+		},
+	}
+	recipe := GenerateRecipe(model.RecommendRequest{
+		ChipModel: "Ascend 950PR", NodeCount: 2, TotalNPUs: 16,
+	}, model.MatchCandidate{Baseline: bl}, dels, nil)
+
+	v2 := recipe.RecipeV2
+	if v2.Topology.KVTransfer.Protocol != "MooncakeConnectorV2" {
+		t.Fatalf("expected kv_transfer.protocol casing preserved, got %q", v2.Topology.KVTransfer.Protocol)
+	}
+	for _, rKey := range []string{"prefill", "decode"} {
+		c := v2.Roles[rKey].Container
+		if c.ShmSize != "256g" {
+			t.Fatalf("%s expected shm_size=256g override, got %q", rKey, c.ShmSize)
+		}
+		if !strings.Contains(strings.Join(c.Mounts, ","), "/mnt/nvme0:/data/kv_cache") {
+			t.Fatalf("%s missing extra mount in %v", rKey, c.Mounts)
+		}
+		if !strings.Contains(strings.Join(c.Devices, ","), "/dev/infiniband") {
+			t.Fatalf("%s missing device in %v", rKey, c.Devices)
+		}
+		if !strings.Contains(strings.Join(c.ExtraArgs, ","), "--privileged") {
+			t.Fatalf("%s missing --privileged in %v", rKey, c.ExtraArgs)
+		}
+	}
+	pArgs := strings.Join(v2.Roles["prefill"].Engine.Args, " ")
+	for _, forbid := range []string{"--served-model-name", "--host", "--port", "${WEIGHT_DIR}"} {
+		if strings.Contains(pArgs, forbid) {
+			t.Fatalf("prefill engine.args should strip boilerplate %q, got %v", forbid, v2.Roles["prefill"].Engine.Args)
+		}
+	}
+	for _, want := range []string{"--tensor-parallel-size", "--data-parallel-size", "--trust-remote-code", "--kv-transfer-config"} {
+		if !strings.Contains(pArgs, want) {
+			t.Fatalf("prefill engine.args missing %q, got %v", want, v2.Roles["prefill"].Engine.Args)
+		}
+	}
+	dArgs := strings.Join(v2.Roles["decode"].Engine.Args, " ")
+	if strings.Contains(dArgs, "--model-path") || !strings.Contains(dArgs, "--enable-expert-parallel") {
+		t.Fatalf("unexpected decode engine.args: %v", v2.Roles["decode"].Engine.Args)
 	}
 }
