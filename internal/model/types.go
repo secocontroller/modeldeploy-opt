@@ -297,8 +297,9 @@ type RecommendRequest struct {
 	TotalNPUs            int                   `json:"total_npus"`
 	InputLen             int                   `json:"input_len"`
 	OutputLen            int                   `json:"output_len"`
-	Concurrency          int                   `json:"concurrency,omitempty"`
-	PrefixCacheHitRatio  float64               `json:"prefix_cache_hit_ratio,omitempty"`
+	Concurrency            int                   `json:"concurrency,omitempty"`
+	PrefixCacheHitRatio    float64               `json:"prefix_cache_hit_ratio,omitempty"`
+	PrefixCacheHitRatioSet bool                  `json:"prefix_cache_hit_ratio_set,omitempty"`
 	TargetTTFTMS         float64               `json:"target_ttft_ms"`
 	TargetTPOTMS         float64               `json:"target_tpot_ms"`
 	TargetThroughputTPS  float64               `json:"target_throughput_tps,omitempty"`

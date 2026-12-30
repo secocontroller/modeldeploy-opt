@@ -62,7 +62,7 @@ const app = createApp({
         input_len: 16384,
         output_len: 1024,
         concurrency: 0,
-        prefix_cache_hit_ratio: 0,
+        prefix_cache_hit_ratio: '',
         target_qps: 0,
         sim_mode: '',
         fast_mode: false,
@@ -1171,7 +1171,9 @@ const app = createApp({
         'prefill-only',
         'decode-only',
         'enable-kv-cache-offload',
-        'compile'
+        'compile',
+        'speculative-method',
+        'num-speculative-tokens'
       ];
       const meta = {
         'model-id': { label: '仿真模型' },
@@ -1195,7 +1197,9 @@ const app = createApp({
         'prefill-only': { label: '单阶段寻优', fmt: v => v ? '仅 Prefill' : '' },
         'decode-only': { label: '单阶段寻优', fmt: v => v ? '仅 Decode' : '' },
         'enable-kv-cache-offload': { label: 'KV Cache Offload', fmt: v => v ? '启用' : '' },
-        'compile': { label: '图编译加速', fmt: v => v ? '启用' : '' }
+        'compile': { label: '图编译加速', fmt: v => v ? '启用' : '' },
+        'speculative-method': { label: '投机解码算法' },
+        'num-speculative-tokens': { label: '投机解码步数', fmt: v => `${v} tokens` }
       };
 
       const isEmptyVal = v => v === null || v === undefined || v === '' || (Array.isArray(v) && v.length === 0);
@@ -1462,7 +1466,14 @@ const app = createApp({
         card_id: card ? card.id : (this.recForm.card_id || 0),
         node_count: nodes,
         total_npus: totalCards,
-        prefix_cache_hit_ratio: Math.max(0, Math.min(0.99, Number(this.recForm.prefix_cache_hit_ratio) || 0)),
+        ...(() => {
+          const rawPc = String(this.recForm.prefix_cache_hit_ratio === undefined || this.recForm.prefix_cache_hit_ratio === null ? '' : this.recForm.prefix_cache_hit_ratio).trim();
+          const hasPc = rawPc !== '' && Number.isFinite(Number(rawPc));
+          return {
+            prefix_cache_hit_ratio: hasPc ? Math.max(0, Math.min(0.99, Number(rawPc))) : 0,
+            prefix_cache_hit_ratio_set: hasPc
+          };
+        })(),
         target_qps: Math.max(0, Number(this.recForm.target_qps) || 0),
         sim_mode: (this.recForm.sim_mode || '').trim(),
         fast_mode: !!this.recForm.fast_mode,

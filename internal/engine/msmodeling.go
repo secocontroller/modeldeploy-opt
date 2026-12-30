@@ -558,7 +558,7 @@ func BuildThroughputOptimizerSpec(req model.RecommendRequest, baseline model.Sce
 	}
 
 	prefixRate := req.PrefixCacheHitRatio
-	if prefixRate <= 0 {
+	if !req.PrefixCacheHitRatioSet && prefixRate <= 0 {
 		prefixRate = baseline.PrefixCacheHitRatio
 	}
 	if prefixRate > 0.99 {

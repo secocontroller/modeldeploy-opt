@@ -258,7 +258,7 @@
               </div>
               <div class="form-group" v-if="(recForm.business_type || 'text_gen') === 'text_gen'">
                 <label>前缀缓存命中率 (0~0.99)</label>
-                <input type="number" class="form-control" v-model.number="recForm.prefix_cache_hit_ratio" min="0" max="0.99" step="0.05" placeholder="如 0.5" />
+                <input type="number" class="form-control" v-model="recForm.prefix_cache_hit_ratio" min="0" max="0.99" step="0.05" placeholder="留空继承基线，填 0 表示纯冷请求" />
               </div>
             </div>
             <div style="display:flex; gap:18px; align-items:center; flex-wrap:wrap; margin-top:12px; padding-top:10px; border-top:1px dashed #cbd5e1;">
@@ -3402,6 +3402,6 @@
 <script src="/assets/model-registry-store.js?v=20261229-01"></script>
 <script src="/assets/model-registry.js?v=20261229-06"></script>
 <script src="/assets/hardware-registry.js?v=20261229-07"></script>
-<script src="/assets/app.js?v=20261230-04"></script>
+<script src="/assets/app.js?v=20261230-05"></script>
 </body>
 </html>

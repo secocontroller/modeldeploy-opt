@@ -566,3 +566,41 @@ func TestRunThroughputOptimizerMock(t *testing.T) {
 		t.Fatalf("expected mock status, got %+v", st)
 	}
 }
+
+func TestPrefixCacheExplicitZeroVsInherit(t *testing.T) {
+	spec := &model.ModelSpec{Name: "DeepSeek-V4.1-Flash", SimulationSupported: true}
+	card := &model.AICardProfile{ChipModel: "Ascend 950PR", SimHardwareName: "ATLAS_950_486T_128G"}
+	bl := model.ScenarioBaseline{
+		ModelName: "DeepSeek-V4.1-Flash", ChipModel: "Ascend 950PR", DeployMode: "Colocated",
+		NPUsPerNode: 8, TotalNPUs: 8, Quantization: "MXFP4", PrefixCacheHitRatio: 0.35,
+		InputLenAvg: 8192, OutputLenAvg: 1024,
+	}
+
+	// Unset inherits baseline 0.35
+	inh, err := BuildThroughputOptimizerSpec(model.RecommendRequest{
+		ChipModel: "Ascend 950PR", TotalNPUs: 8, InputLen: 8192, OutputLen: 1024,
+		PrefixCacheHitRatio: 0, PrefixCacheHitRatioSet: false,
+	}, bl, spec, card)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if inh.PrefixCacheRate != 0.35 {
+		t.Fatalf("expected inherited 0.35, got %v", inh.PrefixCacheRate)
+	}
+
+	// Explicit 0 stays 0 (cold requests)
+	cold, err := BuildThroughputOptimizerSpec(model.RecommendRequest{
+		ChipModel: "Ascend 950PR", TotalNPUs: 8, InputLen: 8192, OutputLen: 1024,
+		PrefixCacheHitRatio: 0, PrefixCacheHitRatioSet: true,
+	}, bl, spec, card)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cold.PrefixCacheRate != 0 {
+		t.Fatalf("expected explicit 0 to stay 0, got %v", cold.PrefixCacheRate)
+	}
+	wp := BuildThroughputOptimizerWebParams(cold)
+	if _, leaked := wp["prefix-cache-hit-rate"]; leaked {
+		t.Fatalf("expected prefix-cache-hit-rate omitted for explicit 0, got %+v", wp)
+	}
+}

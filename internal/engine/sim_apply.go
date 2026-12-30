@@ -107,7 +107,7 @@ func ApplySimulationToRecipe(recipe *model.DeploymentRecipe, req model.Recommend
 		recipe.RiskWarnings = append(recipe.RiskWarnings, sim.DeviceMappingNote)
 	}
 
-	prefixCacheEnabled := req.PrefixCacheHitRatio > 0 || baseline.PrefixCacheHitRatio > 0
+	prefixCacheEnabled := req.PrefixCacheHitRatio > 0 || (!req.PrefixCacheHitRatioSet && baseline.PrefixCacheHitRatio > 0)
 	if recipe.RecipeV2 != nil {
 		v2 := recipe.RecipeV2
 		v2.Metadata.FromSimulation = true
