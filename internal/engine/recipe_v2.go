@@ -312,9 +312,14 @@ func BuildRecipeV2(recipe *model.DeploymentRecipe, baseline *model.ScenarioBasel
 	var hostHDK *model.RecipeV2HostHDK
 
 	// Topology
+	interNodeNet := strings.TrimSpace(recipe.InterNodeNetwork)
+	lowNet := strings.ToLower(interNodeNet)
+	if totalNodes <= 1 || lowNet == "无" || lowNet == "none" || lowNet == "n/a" || lowNet == "-" {
+		interNodeNet = ""
+	}
 	topo := model.RecipeV2Topology{
 		Mode:              mode,
-		InterNodeNetwork:  strings.TrimSpace(recipe.InterNodeNetwork),
+		InterNodeNetwork:  interNodeNet,
 		MultiNodeLauncher: strings.TrimSpace(recipe.MultiNodeLauncher),
 	}
 	if mode != "colocated" {
@@ -530,10 +535,12 @@ func BuildRecipeV2(recipe *model.DeploymentRecipe, baseline *model.ScenarioBasel
 		cInit := "none"
 		cMaster := ""
 		cRankEnv := ""
+		cRPCPort := ""
 		if cNodes > 1 {
 			cInit = "hccl"
 			cMaster = "${PREFILL_HOST_IP}"
 			cRankEnv = "NODE_RANK"
+			cRPCPort = "${DP_RPC_PORT}"
 		}
 		cPar, cSched, cFeat := buildRoleParallelAndFeatures(pc.Colocated, recipe.Quantization, recipe.KVCacheDtype, pc.EnablePrefixCache)
 		roles["colocated"] = model.RecipeV2Role{
@@ -544,7 +551,7 @@ func BuildRecipeV2(recipe *model.DeploymentRecipe, baseline *model.ScenarioBasel
 				NPUsPerNode:     npusPerNode,
 				DistributedInit: cInit,
 				MasterHost:      cMaster,
-				RPCPort:         "${DP_RPC_PORT}",
+				RPCPort:         cRPCPort,
 				NodeRankEnv:     cRankEnv,
 			},
 			Container: model.RecipeV2Container{

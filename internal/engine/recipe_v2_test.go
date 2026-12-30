@@ -292,4 +292,26 @@ vllm serve "${WEIGHT_DIR}" \
 	if strings.Contains(dArgs, "--model-path") || !strings.Contains(dArgs, "--enable-expert-parallel") {
 		t.Fatalf("unexpected decode engine.args: %v", v2.Roles["decode"].Engine.Args)
 	}
+
+	// Single-node colocated omits inter_node_network ("无" / none) and rpc_port
+	colBL := model.ScenarioBaseline{
+		Code:       "BL-COL-1N",
+		ModelName:  "DeepSeek-V4.1-Flash",
+		ChipModel:  "Ascend 950PR",
+		DeployMode: "Colocated",
+		EngineName: "vLLM",
+		NodeCount:  1,
+		NPUsPerNode: 8,
+		TotalNPUs:  8,
+	}
+	colRecipe := GenerateRecipe(model.RecommendRequest{
+		ChipModel: "Ascend 950PR", NodeCount: 1, TotalNPUs: 8,
+		DeployHardwareConfig: &model.DeployHardwareConfig{InterNodeNetwork: "无"},
+	}, model.MatchCandidate{Baseline: colBL}, nil, nil)
+	if colRecipe.RecipeV2.Topology.InterNodeNetwork != "" {
+		t.Fatalf("expected single-node inter_node_network omitted, got %q", colRecipe.RecipeV2.Topology.InterNodeNetwork)
+	}
+	if colRecipe.RecipeV2.Roles["colocated"].Placement.RPCPort != "" {
+		t.Fatalf("expected single-node colocated rpc_port omitted, got %q", colRecipe.RecipeV2.Roles["colocated"].Placement.RPCPort)
+	}
 }

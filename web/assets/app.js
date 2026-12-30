@@ -1939,9 +1939,39 @@ const app = createApp({
     },
 
     async copyText(text) {
+      const str = String(text === undefined || text === null ? '' : text);
+      if (!str) {
+        this.showToast('当前无可复制内容');
+        return;
+      }
+      if (navigator.clipboard && window.isSecureContext) {
+        try {
+          await navigator.clipboard.writeText(str);
+          this.showToast('已复制到剪贴板');
+          return;
+        } catch {
+          // Fall through to execCommand fallback for restricted contexts
+        }
+      }
       try {
-        await navigator.clipboard.writeText(text);
-        this.showToast('已复制到剪贴板');
+        const ta = document.createElement('textarea');
+        ta.value = str;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.left = '-9999px';
+        ta.style.top = '0';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.focus();
+        ta.select();
+        ta.setSelectionRange(0, str.length);
+        const ok = document.execCommand('copy');
+        document.body.removeChild(ta);
+        if (ok) {
+          this.showToast('已复制到剪贴板');
+        } else {
+          this.showToast('复制失败，请手动全选复制');
+        }
       } catch {
         this.showToast('复制失败，请手动全选复制');
       }

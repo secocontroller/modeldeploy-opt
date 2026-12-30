@@ -722,14 +722,7 @@
 
           <!-- Deployment Scripts & Deliverables (aligned with Baseline Step 2/3 & recipe.yaml dual view) -->
           <div style="margin-top:12px;">
-            <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; margin-bottom:10px;">
-              <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
-                <span v-if="isActiveRecipePDDisagg && activeRecipe.proxy_mode === 'custom'" class="badge badge-amber">外部 Proxy</span>
-                <span v-if="activeRecipe.inter_node_network" class="badge badge-gray mono">{{ activeRecipe.inter_node_network }}</span>
-                <span v-if="activeRecipe.kv_transfer_backend" class="badge badge-gray mono">{{ activeRecipe.kv_transfer_backend }}</span>
-                <span v-if="activeRecipe.multi_node_launcher" class="badge badge-gray">{{ multiNodeLauncherLabel(activeRecipe.multi_node_launcher) }}</span>
-                <span v-if="activeRecipe.weight_distribution" class="badge badge-gray">{{ weightDistributionLabel(activeRecipe.weight_distribution) }}</span>
-              </div>
+            <div style="display:flex; align-items:center; justify-content:flex-end; gap:10px; flex-wrap:wrap; margin-bottom:10px;">
               <div class="cfg-view-seg">
                 <button type="button" class="cfg-view-seg-btn" :class="{ active: recipeDetailView !== 'yaml' }" @click="recipeDetailView = 'items'">配置项视图</button>
                 <button type="button" class="cfg-view-seg-btn" :class="{ active: recipeDetailView === 'yaml' }" @click="recipeDetailView = 'yaml'">recipe.yaml 视图</button>
@@ -3446,6 +3439,6 @@
 <script src="/assets/model-registry-store.js?v=20261229-01"></script>
 <script src="/assets/model-registry.js?v=20261229-06"></script>
 <script src="/assets/hardware-registry.js?v=20261229-07"></script>
-<script src="/assets/app.js?v=20261230-02"></script>
+<script src="/assets/app.js?v=20261230-03"></script>
 </body>
 </html>
