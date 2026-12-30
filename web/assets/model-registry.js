@@ -844,23 +844,32 @@ window.ModelRegistryComponent = {
         return;
       }
       const aCount = this.getArtifactsByModel(m.id).length;
-      if (aCount > 0) {
-        this.notify(`禁止删除：模型「${m.name}」下仍关联 ${aCount} 个权重制品，请先清空权重制品。`);
-        return;
-      }
+      const confirmMsg = aCount > 0
+        ? `确认删除具体模型「${m.name}」(${m.id})？该操作将同时删除其下关联的 ${aCount} 个权重制品，且不可撤销。`
+        : `确认删除具体模型「${m.name}」(${m.id})？此操作不可撤销。`;
       this.confirmModal = {
         open: true,
         title: '确认删除模型档案',
-        message: `确认删除具体模型「${m.name}」(${m.id})？此操作不可撤销。`,
+        message: confirmMsg,
         onConfirm: () => {
           this.db.models = this.db.models.filter(item => item.id !== m.id);
+          if (aCount > 0) {
+            this.db.artifacts = (this.db.artifacts || []).filter(a => a.modelId !== m.id);
+            if (this.inspectArtifact && this.inspectArtifact.modelId === m.id) {
+              this.inspectArtifact = null;
+            }
+          }
           this.persist();
           this.confirmModal.open = false;
           if (this.selectedModelId === m.id) {
             this.selectedModelId = null;
             this.page = 'list';
           }
-          this.notify(`已删除模型 ${m.name}`);
+          this.notify(
+            aCount > 0
+              ? `已删除模型 ${m.name} 及其下 ${aCount} 个权重制品`
+              : `已删除模型 ${m.name}`
+          );
         }
       };
     },
