@@ -692,6 +692,38 @@ func GenerateRecipe(req model.RecommendRequest, cand model.MatchCandidate, deliv
 		}
 	}
 
+	// Preserve legacy 00_preflight_and_patch.sh and 01_cluster_env.sh content inside canonical outputs.
+	if rawPreflight == "" {
+		for _, sec := range sections {
+			fn := strings.ToLower(filepath.Base(strings.TrimSpace(sec.Filename)))
+			if strings.HasSuffix(fn, ".sh") && strings.Contains(fn, "preflight") && strings.TrimSpace(sec.Content) != "" {
+				rawPreflight = strings.TrimSpace(sec.Content)
+				break
+			}
+		}
+	}
+	if rawDeployCfg == "" {
+		for _, sec := range sections {
+			fn := strings.ToLower(filepath.Base(strings.TrimSpace(sec.Filename)))
+			if fn == "01_cluster_env.sh" && strings.TrimSpace(sec.Content) != "" {
+				var envLines []string
+				for _, line := range strings.Split(sec.Content, "\n") {
+					t := strings.TrimSpace(line)
+					if t == "" || strings.HasPrefix(t, "#") {
+						continue
+					}
+					if strings.HasPrefix(t, "export ") {
+						envLines = append(envLines, strings.TrimSpace(strings.TrimPrefix(t, "export ")))
+					}
+				}
+				if len(envLines) > 0 {
+					rawDeployCfg = strings.Join(envLines, "\n")
+				}
+				break
+			}
+		}
+	}
+
 	renderStr := func(s, key string) string {
 		if s == "" {
 			return ""
@@ -1437,9 +1469,9 @@ func BuildBundleTarGz(recipe *model.DeploymentRecipe) ([]byte, error) {
 │   ├── 00_preflight.sh           # Step 0: Placeholder + SHA256 gates + host preflight checks
 │   ├── 01_pull_artifacts.sh      # Step 1: Online pull or --offline-dir image load & weight sync
 │   ├── 02_run_containers.sh      # Step 2: Launch P/D/Proxy containers (reads overrides from cluster.env)
-│   ├── 03_start_services.sh      # Step 3: Execute role startup scripts inside containers
-│   ├── 04_health_check.sh        # Step 4: L1->L3 checks & structured verify_report.json output
-│   └── roles/                    # Role startup & preflight scripts invoked by 03_start_services.sh
+│   ├── 03_start_services.sh      # Step 3: Execute role entrypoints inside containers
+│   └── 04_health_check.sh        # Step 4: L1->L3 checks & structured verify_report.json output
+├── entrypoints/                  # In-container role entrypoints (unnumbered, invoked by 03_start_services.sh)
 ├── tests/                        # Smoke, SLA benchmark, accuracy scripts & uploaded test attachments
 └── docs/                         # Advisories, deployment manuals & docs/proxy/ interface docs
 ` + "```" + `
@@ -1448,8 +1480,13 @@ func BuildBundleTarGz(recipe *model.DeploymentRecipe) ([]byte, error) {
 `, recipe.RecipeID, custNotice, recipe.GeneratedAt, recipe.SourceBaselineCode, recipe.ModelName, recipe.ModelVariant,
 		recipe.TargetHardware, recipe.DeployMode, recipe.TopologySummary, recipe.EngineSummary, recipe.ImageURI, recipe.WeightURI)
 
-	for i, sec := range recipe.Sections {
-		readme += fmt.Sprintf("%d. `%s` - %s\n", i+1, bundleSectionRelPath(sec), sec.Title)
+	readmeIdx := 1
+	for _, sec := range recipe.Sections {
+		if isRedundantBundleSection(sec) {
+			continue
+		}
+		readme += fmt.Sprintf("%d. `%s` - %s\n", readmeIdx, bundleSectionRelPath(sec), sec.Title)
+		readmeIdx++
 	}
 	readme += "\n## Prerequisites\n"
 	for _, p := range recipe.Prerequisites {
@@ -1511,15 +1548,31 @@ func BuildBundleTarGz(recipe *model.DeploymentRecipe) ([]byte, error) {
 	entries = append(entries, bundleEntry{rel: "README_DEPLOY.md", data: []byte(readme), mode: 0o644})
 	entries = append(entries, bundleEntry{rel: "recipe.yaml", data: []byte(buildRecipeYAML(recipe)), mode: 0o644})
 
+	seenRel := map[string]bool{
+		"README_DEPLOY.md": true,
+		"recipe.yaml":      true,
+	}
 	for _, sec := range recipe.Sections {
+		if isRedundantBundleSection(sec) {
+			continue
+		}
 		mode := int64(0o644)
 		if sec.Executable || strings.HasSuffix(sec.Filename, ".sh") {
 			mode = 0o755
 		}
 		rel := bundleSectionRelPath(sec)
+		if seenRel[rel] {
+			fn := filepath.Base(strings.TrimSpace(sec.Filename))
+			if strings.HasPrefix(rel, "entrypoints/") && fn != "" && !seenRel["entrypoints/"+fn] {
+				rel = "entrypoints/" + fn
+			} else {
+				continue
+			}
+		}
+		seenRel[rel] = true
 		content := sec.Content
-		if strings.HasPrefix(rel, "scripts/roles/") && strings.Contains(content, `source "$(dirname "$0")/01_cluster_env.sh"`) {
-			content = strings.ReplaceAll(content, `source "$(dirname "$0")/01_cluster_env.sh"`, `source "$(dirname "$0")/../../config/01_cluster_env.sh"`)
+		if strings.HasPrefix(rel, "entrypoints/") {
+			content = stripLegacyEnvSource(content)
 		}
 		entries = append(entries, bundleEntry{rel: rel, data: []byte(content), mode: mode})
 	}
@@ -1585,6 +1638,19 @@ func BuildBundleTarGz(recipe *model.DeploymentRecipe) ([]byte, error) {
 	}
 	entries = append(entries, generatedFiles...)
 
+	// Deduplicate by rel path (later generated canonical files win if any collision exists).
+	dedup := make([]bundleEntry, 0, len(entries))
+	idxByRel := make(map[string]int, len(entries))
+	for _, e := range entries {
+		if idx, exists := idxByRel[e.rel]; exists {
+			dedup[idx] = e
+			continue
+		}
+		idxByRel[e.rel] = len(dedup)
+		dedup = append(dedup, e)
+	}
+	entries = dedup
+
 	manifestBytes, err := buildBundleManifest(recipe, entries)
 	if err != nil {
 		return nil, err
@@ -1644,6 +1710,29 @@ func parseExtraEnvLines(raw string) []string {
 	return out
 }
 
+func isRedundantBundleSection(sec model.RecipeSection) bool {
+	low := strings.ToLower(filepath.Base(strings.TrimSpace(sec.Filename)))
+	if low == "01_cluster_env.sh" || low == "00_preflight_and_patch.sh" {
+		return true
+	}
+	if strings.HasSuffix(low, ".sh") && strings.Contains(low, "preflight") {
+		return true
+	}
+	return false
+}
+
+func stripLegacyEnvSource(content string) string {
+	var out []string
+	for _, line := range strings.Split(content, "\n") {
+		t := strings.TrimSpace(line)
+		if strings.Contains(t, "01_cluster_env.sh") && (strings.HasPrefix(t, "source ") || strings.HasPrefix(t, ". ")) {
+			continue
+		}
+		out = append(out, line)
+	}
+	return strings.Join(out, "\n")
+}
+
 func bundleSectionRelPath(sec model.RecipeSection) string {
 	fn := filepath.Base(strings.TrimSpace(sec.Filename))
 	low := strings.ToLower(fn)
@@ -1655,33 +1744,51 @@ func bundleSectionRelPath(sec model.RecipeSection) string {
 		return "tests/" + fn
 	case strings.HasSuffix(low, ".md") || strings.Contains(key, "runbook") || strings.Contains(key, "advisory"):
 		return "docs/" + fn
+	case strings.HasSuffix(low, ".sh"):
+		switch {
+		case strings.Contains(low, "prefill") || strings.Contains(key, "startup_prefill"):
+			return "entrypoints/prefill.sh"
+		case strings.Contains(low, "decode") || strings.Contains(key, "startup_decode"):
+			return "entrypoints/decode.sh"
+		case strings.Contains(low, "proxy") || strings.Contains(key, "proxy_router"):
+			return "entrypoints/proxy.sh"
+		case strings.Contains(low, "colocated") || strings.Contains(low, "start_service") || strings.Contains(low, "run_server") || strings.Contains(key, "startup_colocated"):
+			return "entrypoints/colocated.sh"
+		case strings.Contains(low, "meta_service") || strings.Contains(low, "kv_pool"):
+			return "entrypoints/kv_pool.sh"
+		default:
+			return "entrypoints/" + fn
+		}
 	default:
-		return "scripts/roles/" + fn
+		return "entrypoints/" + fn
 	}
 }
 
 func findRoleScript(sections []model.RecipeSection, role string) string {
-	lower := func(s string) string { return strings.ToLower(s) }
 	for _, sec := range sections {
-		fn := lower(sec.Filename)
+		if isRedundantBundleSection(sec) {
+			continue
+		}
+		fn := strings.ToLower(sec.Filename)
 		if !strings.HasSuffix(fn, ".sh") {
 			continue
 		}
+		key := strings.ToLower(strings.TrimSpace(sec.Key))
 		switch role {
 		case "prefill":
-			if strings.Contains(fn, "prefill") {
+			if strings.Contains(fn, "prefill") || strings.Contains(key, "startup_prefill") {
 				return bundleSectionRelPath(sec)
 			}
 		case "decode":
-			if strings.Contains(fn, "decode") {
+			if strings.Contains(fn, "decode") || strings.Contains(key, "startup_decode") {
 				return bundleSectionRelPath(sec)
 			}
 		case "proxy":
-			if strings.Contains(fn, "proxy") {
+			if strings.Contains(fn, "proxy") || strings.Contains(key, "proxy_router") {
 				return bundleSectionRelPath(sec)
 			}
 		case "colocated":
-			if strings.Contains(fn, "start_service") || strings.Contains(fn, "colocated") || strings.Contains(fn, "run_server") {
+			if strings.Contains(fn, "start_service") || strings.Contains(fn, "colocated") || strings.Contains(fn, "run_server") || strings.Contains(key, "startup_colocated") {
 				return bundleSectionRelPath(sec)
 			}
 		}

@@ -263,7 +263,11 @@ def main():
                         hits[k] = True
     assert all(hits.values()), f"Missing custom injections: {hits}"
     assert not any(n.endswith("launch_online_dp.py") for n in files_seen)
-    assert any(n.endswith("scripts/roles/02_start_prefill.sh") for n in files_seen)
+    assert any(n.endswith("entrypoints/prefill.sh") for n in files_seen)
+    assert any(n.endswith("entrypoints/decode.sh") for n in files_seen)
+    assert not any("scripts/roles/" in n for n in files_seen), f"Legacy scripts/roles/ leaked: {files_seen}"
+    assert not any(n.endswith("01_cluster_env.sh") for n in files_seen), f"Legacy 01_cluster_env.sh leaked: {files_seen}"
+    assert not any(n.endswith("00_preflight_and_patch.sh") for n in files_seen), f"Legacy preflight leaked: {files_seen}"
     assert any(n.endswith("/deploy.sh") for n in files_seen)
     root_files = {n.split("/", 1)[1] for n in files_seen if n.count("/") == 1}
     assert root_files == {"manifest.json", "recipe.yaml", "deploy.sh", "README_DEPLOY.md"}, f"Unexpected root files: {root_files}"
@@ -287,7 +291,7 @@ def main():
     pd = hy_recipe["pd_artifacts"]
     assert pd["proxy_mode"] == "custom"
     assert pd["prefill_image"] == "{{TARGET_IMAGE_URI}}" and pd["prefill_weight_uri"] == "{{TARGET_WEIGHT_DIR}}", pd
-    assert not any("04_start_proxy" in s["filename"] for s in hy_recipe["sections"])
+    assert not any("04_start_proxy" in s["filename"] or s["filename"] == "proxy.sh" for s in hy_recipe["sections"])
     print("[PASS] AC-09 Hy4.1-Flash heterogeneous P/D weights, customer redaction & custom Proxy omission verified")
 
     # AC-10: Baseline CRUD with PCP + Multi-file Deliverable Sync to Bundle

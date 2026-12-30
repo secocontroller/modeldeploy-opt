@@ -2,9 +2,11 @@ package db
 
 import (
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	_ "modernc.org/sqlite"
 )
@@ -428,13 +430,12 @@ func ensureBaselineColumns(conn *sql.DB) error {
 	if _, err := conn.Exec(`UPDATE scenario_baselines SET business_type = 'text_gen' WHERE business_type = '' OR business_type IS NULL`); err != nil {
 		return err
 	}
-	// Remove legacy standalone launch_online_dp.py deliverable and converge 02_start_prefill.sh to self-contained vllm serve.
+	// Remove legacy standalone launch_online_dp.py deliverable and converge prefill startup to self-contained vllm serve.
 	if _, err := conn.Exec(`DELETE FROM deliverables WHERE filename = 'launch_online_dp.py'`); err != nil {
 		return err
 	}
 	const selfContainedPrefill = `#!/usr/bin/env bash
 set -euo pipefail
-source "$(dirname "$0")/01_cluster_env.sh"
 
 # docker run --rm -it --name dsv41_prefill --net=host --shm-size={{SHM_SIZE}} \
 #   -e ASCEND_VISIBLE_DEVICES={{VISIBLE_DEVICES}} \
@@ -455,7 +456,88 @@ vllm serve "{{PREFILL_WEIGHT_DIR}}" \
   --max-model-len 32768 \
   --trust-remote-code
 `
-	if _, err := conn.Exec(`UPDATE deliverables SET content = ? WHERE filename = '02_start_prefill.sh' AND content LIKE '%launch_online_dp.py%'`, selfContainedPrefill); err != nil {
+	if _, err := conn.Exec(`UPDATE deliverables SET content = ? WHERE filename IN ('02_start_prefill.sh', 'prefill.sh') AND content LIKE '%launch_online_dp.py%'`, selfContainedPrefill); err != nil {
+		return err
+	}
+
+	// Preserve legacy 00_preflight_and_patch.sh and 01_cluster_env.sh content inside profile_json.practice before deleting redundant rows.
+	type legacyRow struct {
+		baselineID int64
+		filename   string
+		content    string
+	}
+	var legacyRows []legacyRow
+	rows, err = conn.Query(`SELECT baseline_id, filename, content FROM deliverables WHERE filename IN ('00_preflight_and_patch.sh', '01_cluster_env.sh')`)
+	if err == nil {
+		for rows.Next() {
+			var lr legacyRow
+			if scanErr := rows.Scan(&lr.baselineID, &lr.filename, &lr.content); scanErr == nil {
+				legacyRows = append(legacyRows, lr)
+			}
+		}
+		_ = rows.Close()
+	}
+	for _, lr := range legacyRows {
+		var rawProfile sql.NullString
+		if qErr := conn.QueryRow(`SELECT profile_json FROM scenario_baselines WHERE id = ?`, lr.baselineID).Scan(&rawProfile); qErr != nil {
+			continue
+		}
+		prof := map[string]any{}
+		if rawProfile.Valid && strings.TrimSpace(rawProfile.String) != "" {
+			_ = json.Unmarshal([]byte(rawProfile.String), &prof)
+		}
+		practice, ok := prof["practice"].(map[string]any)
+		if !ok || practice == nil {
+			practice = map[string]any{}
+			prof["practice"] = practice
+		}
+		changed := false
+		if lr.filename == "00_preflight_and_patch.sh" {
+			cur, _ := practice["preflight_script"].(string)
+			if strings.TrimSpace(cur) == "" && strings.TrimSpace(lr.content) != "" {
+				practice["preflight_script"] = strings.TrimSpace(lr.content)
+				changed = true
+			}
+		} else if lr.filename == "01_cluster_env.sh" {
+			cur, _ := practice["deploy_config"].(string)
+			if strings.TrimSpace(cur) == "" && strings.TrimSpace(lr.content) != "" {
+				var envLines []string
+				for _, line := range strings.Split(lr.content, "\n") {
+					t := strings.TrimSpace(line)
+					if strings.HasPrefix(t, "export ") {
+						envLines = append(envLines, strings.TrimSpace(strings.TrimPrefix(t, "export ")))
+					}
+				}
+				if len(envLines) > 0 {
+					practice["deploy_config"] = strings.Join(envLines, "\n")
+					changed = true
+				}
+			}
+		}
+		if changed {
+			if b, mErr := json.Marshal(prof); mErr == nil {
+				_, _ = conn.Exec(`UPDATE scenario_baselines SET profile_json = ? WHERE id = ?`, string(b), lr.baselineID)
+			}
+		}
+	}
+
+	// Converge legacy numbered role scripts to unnumbered entrypoints and drop redundant env/preflight rows.
+	renames := []struct{ oldName, newName string }{
+		{"02_start_prefill.sh", "prefill.sh"},
+		{"03_start_decode.sh", "decode.sh"},
+		{"04_start_proxy.sh", "proxy.sh"},
+		{"02_start_service.sh", "colocated.sh"},
+		{"01b_start_meta_service.sh", "kv_pool.sh"},
+	}
+	for _, r := range renames {
+		if _, err := conn.Exec(`UPDATE deliverables SET filename = ? WHERE filename = ?`, r.newName, r.oldName); err != nil {
+			return err
+		}
+	}
+	if _, err := conn.Exec(`UPDATE deliverables SET content = REPLACE(content, 'source "$(dirname "$0")/01_cluster_env.sh"' || char(10), '') WHERE content LIKE '%01_cluster_env.sh%'`); err != nil {
+		return err
+	}
+	if _, err := conn.Exec(`DELETE FROM deliverables WHERE filename IN ('01_cluster_env.sh', '00_preflight_and_patch.sh')`); err != nil {
 		return err
 	}
 	return nil

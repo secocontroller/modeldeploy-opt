@@ -499,3 +499,66 @@ func TestBundleRuntimeHardening(t *testing.T) {
 		t.Fatalf("04_health_check.sh must poll /health BEFORE running CUSTOM_SMOKE (l2=%d, smoke=%d)", l2Idx, smokeIdx)
 	}
 }
+
+func TestBundleEntrypointsAndLegacyDeduplication(t *testing.T) {
+	bl := model.ScenarioBaseline{
+		Code:          "BL-ENTRY-DEDUP",
+		ModelName:     "DeepSeek-V4.1-Flash",
+		ModelCode:     "deepseek-v4.1-flash",
+		ChipModel:     "Ascend 950PR",
+		DeployMode:    "PD-Disaggregated",
+		EngineName:    "vLLM",
+		EngineVersion: "v0.35.0",
+		ImageURI:      "quay.io/ascend/vllm-ascend:v0.35.0-a5",
+		WeightURI:     "/data/models/dsv41",
+		NodeCount:     2,
+		NPUsPerNode:   8,
+		TotalNPUs:     16,
+	}
+	legacyDels := []model.Deliverable{
+		{Category: "env_config", Title: "Preflight", Filename: "00_preflight_and_patch.sh", Format: "bash", Content: "#!/usr/bin/env bash\necho CUSTOM_PREFLIGHT_MARKER\n"},
+		{Category: "env_config", Title: "Legacy Env", Filename: "01_cluster_env.sh", Format: "bash", Content: "export LEGACY_CUSTOM_ENV='hello'\n"},
+		{Category: "startup_prefill", Title: "Prefill", Filename: "02_start_prefill.sh", Format: "bash", Content: "#!/usr/bin/env bash\nsource \"$(dirname \"$0\")/01_cluster_env.sh\"\nvllm serve /models\n"},
+		{Category: "startup_decode", Title: "Decode", Filename: "03_start_decode.sh", Format: "bash", Content: "#!/usr/bin/env bash\nsource \"$(dirname \"$0\")/01_cluster_env.sh\"\nvllm serve /models\n"},
+		{Category: "proxy_router", Title: "Proxy", Filename: "04_start_proxy.sh", Format: "bash", Content: "#!/usr/bin/env bash\npython3 proxy.py\n"},
+	}
+	rec := GenerateRecipe(model.RecommendRequest{
+		ChipModel: "Ascend 950PR", NodeCount: 2, TotalNPUs: 16,
+		PrefillHostIP: "10.10.1.11", DecodeHostIP: "10.10.1.12",
+		WeightDir: "/data/models/dsv41",
+	}, model.MatchCandidate{Baseline: bl}, legacyDels, nil)
+	tarGz, err := BuildBundleTarGz(rec)
+	if err != nil {
+		t.Fatalf("BuildBundleTarGz: %v", err)
+	}
+	root := extractBundleToDir(t, tarGz, t.TempDir())
+
+	for _, want := range []string{"entrypoints/prefill.sh", "entrypoints/decode.sh", "entrypoints/proxy.sh", "config/cluster.env", "scripts/00_preflight.sh", "scripts/03_start_services.sh"} {
+		if _, err := os.Stat(filepath.Join(root, want)); err != nil {
+			t.Fatalf("expected %s in bundle: %v", want, err)
+		}
+	}
+	for _, forbid := range []string{"scripts/roles", "config/01_cluster_env.sh", "entrypoints/00_preflight_and_patch.sh", "entrypoints/02_start_prefill.sh"} {
+		if _, err := os.Stat(filepath.Join(root, forbid)); err == nil {
+			t.Fatalf("legacy duplicate %s must NOT exist in bundle", forbid)
+		}
+	}
+	pf, _ := os.ReadFile(filepath.Join(root, "scripts/00_preflight.sh"))
+	if !strings.Contains(string(pf), "CUSTOM_PREFLIGHT_MARKER") {
+		t.Fatalf("expected legacy preflight content embedded in 00_preflight.sh:\n%s", string(pf))
+	}
+	envBytes, _ := os.ReadFile(filepath.Join(root, "config/cluster.env"))
+	envText := string(envBytes)
+	for _, want := range []string{"LEGACY_CUSTOM_ENV='hello'", "PREFILL_START_SCRIPT='entrypoints/prefill.sh'", "DECODE_START_SCRIPT='entrypoints/decode.sh'", "PROXY_START_SCRIPT='entrypoints/proxy.sh'"} {
+		if !strings.Contains(envText, want) {
+			t.Fatalf("cluster.env missing %q:\n%s", want, envText)
+		}
+	}
+	prefillBytes, _ := os.ReadFile(filepath.Join(root, "entrypoints/prefill.sh"))
+	if strings.Contains(string(prefillBytes), "01_cluster_env.sh") {
+		t.Fatalf("entrypoints/prefill.sh should strip legacy source 01_cluster_env.sh:\n%s", string(prefillBytes))
+	}
+	if out, err := runBashCmd(t, root, "./deploy.sh", "--dry-run"); err != nil {
+		t.Fatalf("deploy.sh --dry-run failed: %v\n%s", err, out)
+	}
+}

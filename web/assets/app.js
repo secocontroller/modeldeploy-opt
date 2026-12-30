@@ -4324,9 +4324,6 @@ const app = createApp({
       if (p.external_repo_url) {
         pushItem('runbook', '外部配置归档仓链接', 'external_repo.txt', 'text', p.external_repo_url, 5);
       }
-      if (p.preflight_script) {
-        pushItem('env_config', '00. 环境预检与依赖补丁脚本', '00_preflight_and_patch.sh', 'bash', p.preflight_script, 8);
-      }
       if (this.isNewBlPDDisagg) {
         const proxyMode = p.proxy_mode === 'custom' ? 'custom' : 'bundled';
         pushItem('startup_prefill', 'Prefill 容器镜像地址', 'prefill_image.txt', 'text', p.prefill_image, 10);
@@ -4347,13 +4344,13 @@ const app = createApp({
           }
           return p[r + '_node_config'];
         };
-        pushItem('startup_prefill', 'Prefill 服务启动配置', '02_start_prefill.sh', 'bash', roleStartupContent('prefill'), 70);
-        pushItem('startup_decode', 'Decode 服务启动配置', '03_start_decode.sh', 'bash', roleStartupContent('decode'), 80);
+        pushItem('startup_prefill', 'Prefill 服务启动配置', 'prefill.sh', 'bash', roleStartupContent('prefill'), 70);
+        pushItem('startup_decode', 'Decode 服务启动配置', 'decode.sh', 'bash', roleStartupContent('decode'), 80);
         if (proxyMode === 'bundled') {
-          pushItem('proxy_router', 'Proxy 服务启动配置', 'proxy_node.yaml', 'yaml', p.proxy_node_config, 90);
+          pushItem('proxy_router', 'Proxy 服务启动配置', 'proxy.sh', 'bash', p.proxy_node_config, 90);
         }
         if (this.isNewBlMemcache) {
-          pushItem('kv_pool', 'KV池化 (Memcache) 启动配置', 'memcache_node.yaml', 'yaml', p.memcache_node_config, 95);
+          pushItem('kv_pool', 'KV池化 (Memcache) 启动配置', 'kv_pool.sh', 'bash', p.memcache_node_config, 95);
         }
         pushItem('sla_benchmark', proxyMode === 'custom' ? '验证脚本（含 Proxy Demo 编排 P/D）' : '验收压测脚本', 'verify_sla.sh', 'bash', p.verify_script, 100);
         this.pushExtraFileDeliverables(pushItem);
@@ -4366,9 +4363,9 @@ const app = createApp({
         pushItem('env', '部署配置', 'deploy_config.yaml', 'yaml', p.deploy_config, 30);
         const rsCol = (p.role_specs && p.role_specs.colocated) || null;
         const colContent = (rsCol && rsCol.start_mode === 'structured') ? this.renderRoleStartupScriptPreview('colocated') : p.colocated_node_config;
-        pushItem('startup_colocated', '服务节点配置', '02_start_service.sh', 'bash', colContent, 40);
+        pushItem('startup_colocated', '服务节点配置', 'colocated.sh', 'bash', colContent, 40);
         if (this.isNewBlMemcache) {
-          pushItem('kv_pool', 'KV池化 (Memcache) 启动配置', 'memcache_node.yaml', 'yaml', p.memcache_node_config, 50);
+          pushItem('kv_pool', 'KV池化 (Memcache) 启动配置', 'kv_pool.sh', 'bash', p.memcache_node_config, 50);
         }
         pushItem('sla_benchmark', '验收压测脚本', 'verify_sla.sh', 'bash', p.verify_script, 100);
         this.pushExtraFileDeliverables(pushItem);

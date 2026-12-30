@@ -686,6 +686,14 @@ func EnsureSeedData(repo *repository.Repository) error {
 							"npu_driver_hdk_uri": "obs://ascend-releases/hdk/25.6.RC3.1/Ascend-hdk-950-driver_firmware.tar.gz",
 						},
 						"manual_doc_url": "https://docs.vllm.ai/projects/ascend/en/latest/tutorials/models/DeepSeek-V4.1-Flash.html",
+						"preflight_script": strings.Join([]string{
+							"#!/usr/bin/env bash",
+							"set -euo pipefail",
+							"npu-smi info",
+							"vllm --version",
+							`python3 -c "import fastokens; print('[INFO] fastokens:', fastokens.__version__)" || pip install -q "fastokens>=0.3.6"`,
+							`echo "[INFO] Verified Ascend 950DT preflight for BL-DSV41F-950DT-2N16C-MEM-002"`,
+						}, "\n"),
 						"deploy_config": strings.Join([]string{
 							"VLLM_USE_V2_MODEL_RUNNER=1",
 							"VLLM_USE_FASTOKENS=1",
@@ -836,6 +844,13 @@ func EnsureSeedData(repo *repository.Repository) error {
 						"decode_weight_uri":       "obs://ascend-model-hub/deepseek/DeepSeek-V4-Pro-0813/",
 						"prefill_docker_args":     "docker run -itd --net=host --shm-size=512g -v /usr/local/Ascend/driver:/usr/local/Ascend/driver",
 						"decode_docker_args":      "docker run -itd --net=host --shm-size=512g -v /usr/local/Ascend/driver:/usr/local/Ascend/driver",
+						"preflight_script": strings.Join([]string{
+							"#!/usr/bin/env bash",
+							"set -euo pipefail",
+							"npu-smi info",
+							"# 如遇宿主机 Glibc 版本高于容器引发 UB 挂载报错，添加 -e ASCEND_UB_DRV_MOUNT=False",
+							`echo "[INFO] Preflight ready for BL-DSV4PRO-950DT-2N16C-PD-004"`,
+						}, "\n"),
 						"risk_notes":              "若宿主机 Glibc 高于容器内版本导致 UB 挂载报错，请在 docker run 增加 -e ASCEND_UB_DRV_MOUNT=False。",
 					},
 				}),
@@ -954,6 +969,11 @@ func EnsureSeedData(repo *repository.Repository) error {
 						"decode_weight_uri":   "obs://ascend-model-hub/glm/GLM-5.3-Flash-w8a8-mxfp8/",
 						"prefill_docker_args": "docker run -itd --net=host --shm-size=512g -v /usr/local/Ascend/driver:/usr/local/Ascend/driver",
 						"decode_docker_args":  "docker run -itd --net=host --shm-size=512g -v /usr/local/Ascend/driver:/usr/local/Ascend/driver",
+						"deploy_config": strings.Join([]string{
+							"VLLM_USE_V2_MODEL_RUNNER=1",
+							`HCCL_SOCKET_IFNAME="${NIC_NAME}"`,
+							`GLOO_SOCKET_IFNAME="${NIC_NAME}"`,
+						}, "\n"),
 						"risk_notes":          "KDA 注意力头数必须能被 TP*PCP 整除；注意保持权重目录名大小写与仓库一致。",
 					},
 				}),
@@ -1076,6 +1096,10 @@ func EnsureSeedData(repo *repository.Repository) error {
 						"decode_weight_uri":       "obs://ascend-model-hub/hunyuan/Hy4.1-Flash-w4a8-int8-engram/",
 						"prefill_docker_args":     "docker run -itd --net=host --shm-size=512g -e ASCEND_LOCAL_COMM_RES={\"version\":\"1.3\"}",
 						"decode_docker_args":      "docker run -itd --net=host --shm-size=512g -e ASCEND_LOCAL_COMM_RES={\"version\":\"1.3\"}",
+						"deploy_config": strings.Join([]string{
+							`ASCEND_LOCAL_COMM_RES={"version":"1.3"}`,
+							"VLLM_USE_V2_MODEL_RUNNER=1",
+						}, "\n"),
 						"risk_notes":              "需 HIXL 9.1.0+ 支持 UB 端点自动发现；Prefill 严禁开启 DFly 投机解码。",
 						"restricted_items":        []string{"image", "weight"},
 						"replacement_guide":       "该基线使用腾讯内部定制 DFly5 镜像与异构权重，跨客户交付请替换为官方 vllm-ascend 通用镜像及模型档案库标准 W4A8 权重",
@@ -1160,48 +1184,10 @@ func EnsureSeedData(repo *repository.Repository) error {
 func seedDSV41PDDeliverables(repo *repository.Repository, blID int64, b model.ScenarioBaseline) {
 	items := []model.Deliverable{
 		{
-			BaselineID: blID, Category: "env_config", Title: "00. 环境预检与 950 算子补丁", Filename: "00_preflight_and_patch.sh", Format: "bash", SortOrder: 5,
-			Description: "校验 NPU 可见性、fastokens 版本及 36-Cube-Core 补丁依赖。",
+			BaselineID: blID, Category: "startup_prefill", Title: "Prefill 节点启动脚本 (DP8/TP1/EP8)", Filename: "prefill.sh", Format: "bash", SortOrder: 20,
+			Description: "Prefill 角色容器内启动入口，含 EPLB/Mooncake 配置。",
 			Content: `#!/usr/bin/env bash
 set -euo pipefail
-npu-smi info
-vllm --version
-python3 -c "import fastokens; print('[INFO] fastokens:', fastokens.__version__)" || pip install -q "fastokens>=0.3.6"
-echo "[INFO] Verified Ascend 950PR preflight for ` + b.Code + `"
-`,
-		},
-		{
-			BaselineID: blID, Category: "env_config", Title: "01. 集群网络与 HCCL/Mooncake 环境变量", Filename: "01_cluster_env.sh", Format: "bash", SortOrder: 10,
-			Description: "统一定义节点 IP、RDMA 网卡、可见卡号、共享内存与超时参数。",
-			Content: `#!/usr/bin/env bash
-export PREFILL_HOST_IP="{{PREFILL_HOST_IP}}"
-export DECODE_HOST_IP="{{DECODE_HOST_IP}}"
-export PROXY_HOST_IP="{{PROXY_HOST_IP}}"
-export NIC_NAME="{{NIC_NAME}}"
-export WEIGHT_DIR="{{WEIGHT_DIR}}"
-export ASCEND_RT_VISIBLE_DEVICES="{{VISIBLE_DEVICES}}"
-export SHM_SIZE="{{SHM_SIZE}}"
-export VLLM_USE_V2_MODEL_RUNNER=1
-export VLLM_USE_FASTOKENS=1
-export HCCL_IF_IP="${PREFILL_HOST_IP}"
-export GLOO_SOCKET_IFNAME="${NIC_NAME}"
-export TP_SOCKET_IFNAME="${NIC_NAME}"
-export HCCL_SOCKET_IFNAME="${NIC_NAME}"
-export HCCL_OP_EXPANSION_MODE=CCU_SCHED
-export HCCL_BUFFSIZE=1600
-export HCCL_CONNECT_TIMEOUT=1200
-export HCCL_EXEC_TIMEOUT=3600
-export VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS=3000
-export PYTORCH_NPU_ALLOC_CONF="expandable_segments:True"
-export ASCEND_LOCAL_COMM_RES='{"version":"1.3"}'
-`,
-		},
-		{
-			BaselineID: blID, Category: "startup_prefill", Title: "02. Prefill 节点启动脚本 (DP8/TP1/EP8)", Filename: "02_start_prefill.sh", Format: "bash", SortOrder: 20,
-			Description: "Prefill 角色启动脚本，含 docker run 参数参考与 EPLB/Mooncake 配置。",
-			Content: `#!/usr/bin/env bash
-set -euo pipefail
-source "$(dirname "$0")/01_cluster_env.sh"
 
 # docker run --rm -it --name dsv41_prefill --net=host --shm-size={{SHM_SIZE}} \
 #   -e ASCEND_VISIBLE_DEVICES={{VISIBLE_DEVICES}} \
@@ -1224,11 +1210,10 @@ vllm serve "{{PREFILL_WEIGHT_DIR}}" \
 `,
 		},
 		{
-			BaselineID: blID, Category: "startup_decode", Title: "03. Decode 节点启动脚本 (DP8/TP1/EP8 + DSpark)", Filename: "03_start_decode.sh", Format: "bash", SortOrder: 30,
-			Description: "Decode 角色启动脚本，开启 DSpark 投机解码与 FULL_DECODE_ONLY ACLGraph。",
+			BaselineID: blID, Category: "startup_decode", Title: "Decode 节点启动脚本 (DP8/TP1/EP8 + DSpark)", Filename: "decode.sh", Format: "bash", SortOrder: 30,
+			Description: "Decode 角色容器内启动入口，开启 DSpark 投机解码与 FULL_DECODE_ONLY ACLGraph。",
 			Content: `#!/usr/bin/env bash
 set -euo pipefail
-source "$(dirname "$0")/01_cluster_env.sh"
 
 # docker run --rm -it --name dsv41_decode --net=host --shm-size={{SHM_SIZE}} \
 #   -e ASCEND_VISIBLE_DEVICES={{VISIBLE_DEVICES}} \
@@ -1250,8 +1235,8 @@ vllm serve "{{DECODE_WEIGHT_DIR}}" \
 `,
 		},
 		{
-			BaselineID: blID, Category: "proxy_router", Title: "04. PD Proxy 路由启动脚本", Filename: "04_start_proxy.sh", Format: "bash", SortOrder: 40,
-			Description: "交付件自带 PD 负载均衡 Proxy 启动脚本（监听 {{PROXY_PORT}}）。",
+			BaselineID: blID, Category: "proxy_router", Title: "PD Proxy 路由启动脚本", Filename: "proxy.sh", Format: "bash", SortOrder: 40,
+			Description: "交付件自带 PD 负载均衡 Proxy 启动入口（监听 {{PROXY_PORT}}）。",
 			Content: `#!/usr/bin/env bash
 set -euo pipefail
 python3 /vllm-workspace/vllm-ascend/examples/disaggregated_prefill_v1/load_balance_proxy_server_example.py \
@@ -1308,7 +1293,7 @@ ock.mmc.log_level = error
 `,
 		},
 		{
-			BaselineID: blID, Category: "kv_pool", Title: "01b. 启动 MetaService", Filename: "01b_start_meta_service.sh", Format: "bash", SortOrder: 17,
+			BaselineID: blID, Category: "kv_pool", Title: "启动 MetaService", Filename: "kv_pool.sh", Format: "bash", SortOrder: 17,
 			Description: "在新池启动前检查 NVMe 盘并常驻启动 MetaService。",
 			Content: `#!/usr/bin/env bash
 set -euo pipefail
@@ -1326,16 +1311,7 @@ python3 -c 'from memcache_hybrid import MetaService; MetaService.main()'
 func seedDSV4ProPDDeliverables(repo *repository.Repository, blID int64, b model.ScenarioBaseline) {
 	items := []model.Deliverable{
 		{
-			BaselineID: blID, Category: "env_config", Title: "00. 环境与 Glibc 兼容性检查", Filename: "00_preflight_and_patch.sh", Format: "bash", SortOrder: 5,
-			Content: `#!/usr/bin/env bash
-set -euo pipefail
-npu-smi info
-# 如遇宿主机 Glibc 版本高于容器引发 UB 挂载报错，添加 -e ASCEND_UB_DRV_MOUNT=False
-echo "[INFO] Preflight ready for ` + b.Code + `"
-`,
-		},
-		{
-			BaselineID: blID, Category: "startup_prefill", Title: "02. Prefill 节点启动脚本 (PCP8)", Filename: "02_start_prefill.sh", Format: "bash", SortOrder: 20,
+			BaselineID: blID, Category: "startup_prefill", Title: "Prefill 节点启动脚本 (PCP8)", Filename: "prefill.sh", Format: "bash", SortOrder: 20,
 			Content: `#!/usr/bin/env bash
 set -euo pipefail
 # docker run --rm -it --name dsv4pro_p --net=host --shm-size={{SHM_SIZE}} -e ASCEND_VISIBLE_DEVICES={{VISIBLE_DEVICES}} {{PREFILL_IMAGE_URI}} bash
@@ -1350,7 +1326,7 @@ vllm serve "{{PREFILL_WEIGHT_DIR}}" \
 `,
 		},
 		{
-			BaselineID: blID, Category: "startup_decode", Title: "03. Decode 节点启动脚本 (DP8/EP8)", Filename: "03_start_decode.sh", Format: "bash", SortOrder: 30,
+			BaselineID: blID, Category: "startup_decode", Title: "Decode 节点启动脚本 (DP8/EP8)", Filename: "decode.sh", Format: "bash", SortOrder: 30,
 			Content: `#!/usr/bin/env bash
 set -euo pipefail
 vllm serve "{{DECODE_WEIGHT_DIR}}" \
@@ -1385,23 +1361,9 @@ echo ""
 func seedGLM53PDDeliverables(repo *repository.Repository, blID int64, b model.ScenarioBaseline) {
 	items := []model.Deliverable{
 		{
-			BaselineID: blID, Category: "env_config", Title: "01. 集群环境变量配置", Filename: "01_cluster_env.sh", Format: "bash", SortOrder: 10,
-			Content: `#!/usr/bin/env bash
-export PREFILL_HOST_IP="{{PREFILL_HOST_IP}}"
-export DECODE_HOST_IP="{{DECODE_HOST_IP}}"
-export NIC_NAME="{{NIC_NAME}}"
-export ASCEND_RT_VISIBLE_DEVICES="{{VISIBLE_DEVICES}}"
-export SHM_SIZE="{{SHM_SIZE}}"
-export VLLM_USE_V2_MODEL_RUNNER=1
-export HCCL_SOCKET_IFNAME="${NIC_NAME}"
-export GLOO_SOCKET_IFNAME="${NIC_NAME}"
-`,
-		},
-		{
-			BaselineID: blID, Category: "startup_prefill", Title: "02. Prefill 启动脚本 (TP1/PCP8)", Filename: "02_start_prefill.sh", Format: "bash", SortOrder: 20,
+			BaselineID: blID, Category: "startup_prefill", Title: "Prefill 启动脚本 (TP1/PCP8)", Filename: "prefill.sh", Format: "bash", SortOrder: 20,
 			Content: `#!/usr/bin/env bash
 set -euo pipefail
-source "$(dirname "$0")/01_cluster_env.sh"
 vllm serve "{{PREFILL_WEIGHT_DIR}}" \
   --served-model-name "glm-5.3-flash" \
   --host 0.0.0.0 --port {{SERVICE_PORT}} \
@@ -1412,10 +1374,9 @@ vllm serve "{{PREFILL_WEIGHT_DIR}}" \
 `,
 		},
 		{
-			BaselineID: blID, Category: "startup_decode", Title: "03. Decode 启动脚本 (DP8 + MTP)", Filename: "03_start_decode.sh", Format: "bash", SortOrder: 30,
+			BaselineID: blID, Category: "startup_decode", Title: "Decode 启动脚本 (DP8 + MTP)", Filename: "decode.sh", Format: "bash", SortOrder: 30,
 			Content: `#!/usr/bin/env bash
 set -euo pipefail
-source "$(dirname "$0")/01_cluster_env.sh"
 vllm serve "{{DECODE_WEIGHT_DIR}}" \
   --served-model-name "glm-5.3-flash" \
   --host 0.0.0.0 --port {{SERVICE_PORT}} \
@@ -1428,7 +1389,7 @@ vllm serve "{{DECODE_WEIGHT_DIR}}" \
 `,
 		},
 		{
-			BaselineID: blID, Category: "proxy_router", Title: "04. PD Proxy 路由启动脚本", Filename: "04_start_proxy.sh", Format: "bash", SortOrder: 40,
+			BaselineID: blID, Category: "proxy_router", Title: "PD Proxy 路由启动脚本", Filename: "proxy.sh", Format: "bash", SortOrder: 40,
 			Content: `#!/usr/bin/env bash
 set -euo pipefail
 python3 /vllm-workspace/vllm-ascend/examples/disaggregated_prefill_v1/load_balance_proxy_server_example.py \
@@ -1445,17 +1406,6 @@ python3 /vllm-workspace/vllm-ascend/examples/disaggregated_prefill_v1/load_balan
 
 func seedHY41PDDeliverables(repo *repository.Repository, blID int64, b model.ScenarioBaseline) {
 	items := []model.Deliverable{
-		{
-			BaselineID: blID, Category: "env_config", Title: "01. HIXL 与 UB 环境变量", Filename: "01_cluster_env.sh", Format: "bash", SortOrder: 10,
-			Content: `#!/usr/bin/env bash
-export PREFILL_HOST_IP="{{PREFILL_HOST_IP}}"
-export DECODE_HOST_IP="{{DECODE_HOST_IP}}"
-export ASCEND_RT_VISIBLE_DEVICES="{{VISIBLE_DEVICES}}"
-export SHM_SIZE="{{SHM_SIZE}}"
-export ASCEND_LOCAL_COMM_RES='{"version":"1.3"}'
-export VLLM_USE_V2_MODEL_RUNNER=1
-`,
-		},
 		{
 			BaselineID: blID, Category: "kv_pool", Title: "meta.conf (Memcache MetaService)", Filename: "meta.conf", Format: "ini", SortOrder: 15,
 			Content: `ock.mmc.meta_service_url = tcp://{{META_SERVICE_IP}}:50381
@@ -1476,10 +1426,9 @@ ock.mmc.local_service.storage.enabled = false
 `,
 		},
 		{
-			BaselineID: blID, Category: "startup_prefill", Title: "02. Prefill 启动脚本 (W4A4 + DP4)", Filename: "02_start_prefill.sh", Format: "bash", SortOrder: 20,
+			BaselineID: blID, Category: "startup_prefill", Title: "Prefill 启动脚本 (W4A4 + DP4)", Filename: "prefill.sh", Format: "bash", SortOrder: 20,
 			Content: `#!/usr/bin/env bash
 set -euo pipefail
-source "$(dirname "$0")/01_cluster_env.sh"
 # 异构权重：Prefill 挂载 W4A4 + BF16 Engram 权重
 vllm serve "{{PREFILL_WEIGHT_DIR}}" \
   --served-model-name "hy4.1-flash" \
@@ -1492,10 +1441,9 @@ vllm serve "{{PREFILL_WEIGHT_DIR}}" \
 `,
 		},
 		{
-			BaselineID: blID, Category: "startup_decode", Title: "03. Decode 启动脚本 (W4A8 + DP8 + DFly5)", Filename: "03_start_decode.sh", Format: "bash", SortOrder: 30,
+			BaselineID: blID, Category: "startup_decode", Title: "Decode 启动脚本 (W4A8 + DP8 + DFly5)", Filename: "decode.sh", Format: "bash", SortOrder: 30,
 			Content: `#!/usr/bin/env bash
 set -euo pipefail
-source "$(dirname "$0")/01_cluster_env.sh"
 # 异构权重：Decode 挂载 W4A8 + INT8(g16) Engram + DFly 5-token 草稿权重
 vllm serve "{{DECODE_WEIGHT_DIR}}" \
   --served-model-name "hy4.1-flash" \
@@ -1557,22 +1505,9 @@ func seedColocatedDeliverables(repo *repository.Repository, blID int64, b model.
 	}
 	items := []model.Deliverable{
 		{
-			BaselineID: blID, Category: "env_config", Title: "01. 节点环境变量配置", Filename: "01_cluster_env.sh", Format: "bash", SortOrder: 10,
-			Content: `#!/usr/bin/env bash
-export PREFILL_HOST_IP="{{PREFILL_HOST_IP}}"
-export NIC_NAME="{{NIC_NAME}}"
-export WEIGHT_DIR="{{WEIGHT_DIR}}"
-export ASCEND_RT_VISIBLE_DEVICES="{{VISIBLE_DEVICES}}"
-export SHM_SIZE="{{SHM_SIZE}}"
-export VLLM_USE_V2_MODEL_RUNNER=1
-export PYTORCH_NPU_ALLOC_CONF="expandable_segments:True"
-`,
-		},
-		{
-			BaselineID: blID, Category: "startup_colocated", Title: "02. 推理服务启动脚本 (PD混合)", Filename: "02_start_service.sh", Format: "bash", SortOrder: 20,
+			BaselineID: blID, Category: "startup_colocated", Title: "推理服务启动脚本 (PD混合)", Filename: "colocated.sh", Format: "bash", SortOrder: 20,
 			Content: fmt.Sprintf(`#!/usr/bin/env bash
 set -euo pipefail
-source "$(dirname "$0")/01_cluster_env.sh"
 
 # docker run --rm -it --name svc_colocated --net=host --shm-size={{SHM_SIZE}} \
 #   -e ASCEND_VISIBLE_DEVICES={{VISIBLE_DEVICES}} \

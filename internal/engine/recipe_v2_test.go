@@ -231,7 +231,7 @@ func TestRecipeV2ContainerConfigsAndEngineArgs(t *testing.T) {
 		{
 			Category: "prefill",
 			Title:    "Prefill start",
-			Filename: "02_start_prefill.sh",
+			Filename: "prefill.sh",
 			Content: `#!/usr/bin/env bash
 vllm serve "${WEIGHT_DIR}" \
   --served-model-name deepseek-v4.1-flash \
@@ -247,7 +247,7 @@ vllm serve "${WEIGHT_DIR}" \
 		{
 			Category: "decode",
 			Title:    "Decode start",
-			Filename: "03_start_decode.sh",
+			Filename: "decode.sh",
 			Content: `#!/usr/bin/env bash
 vllm serve "${WEIGHT_DIR}" \
   --model-path /models \

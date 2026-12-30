@@ -215,7 +215,7 @@ func TestApplySimulationRewritesServeFlags(t *testing.T) {
 	recipe := &model.DeploymentRecipe{
 		Sections: []model.RecipeSection{{
 			Key:      "startup_prefill",
-			Filename: "02_start_prefill.sh",
+			Filename: "prefill.sh",
 			Content:  "vllm serve \"/data/models\" \\\n  --tensor-parallel-size 1 --data-parallel-size 8 --max-num-seqs 32\n",
 		}},
 	}
@@ -665,7 +665,7 @@ func TestParseParallelAndApplySimulationFlags(t *testing.T) {
 		Sections: []model.RecipeSection{
 			{
 				Key:      "del_19_startup_colocated",
-				Filename: "02_start_service.sh",
+				Filename: "colocated.sh",
 				Content: `#!/usr/bin/env bash
 vllm serve "${WEIGHT_DIR}" \
   --tensor-parallel-size 1 \
@@ -681,7 +681,7 @@ vllm serve "${WEIGHT_DIR}" \
 	got := recipe.Sections[0].Content
 	for _, want := range []string{"--tensor-parallel-size 4", "--pipeline-parallel-size 2", "--data-parallel-size 2", "--max-num-seqs 48"} {
 		if !strings.Contains(got, want) {
-			t.Fatalf("expected %q in updated 02_start_service.sh:\n%s", want, got)
+			t.Fatalf("expected %q in updated colocated.sh:\n%s", want, got)
 		}
 	}
 }
