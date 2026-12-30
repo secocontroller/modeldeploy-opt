@@ -682,12 +682,12 @@
                 <input class="form-control mono" v-model="recForm.proxy_host_ip" placeholder="默认同 P 节点" />
               </div>
               <div class="form-group">
-                <label>RDMA 网卡</label>
+                <label>通信网卡 (NIC_NAME)</label>
                 <input class="form-control mono" v-model="recForm.nic_name" placeholder="enp189s0f0" />
               </div>
               <div class="form-group">
-                <label>权重挂载目录</label>
-                <input class="form-control mono" v-model="recForm.weight_dir" placeholder="/data/models/..." />
+                <label>宿主机权重目录 (WEIGHT_DIR)</label>
+                <input class="form-control mono" v-model="recForm.weight_dir" placeholder="/data/models/<model_dir>（含 config.json）" />
               </div>
               <div class="form-group">
                 <label>可见卡号 (ASCEND_VISIBLE_DEVICES)</label>
@@ -697,7 +697,7 @@
                 <label>服务端口</label>
                 <input type="number" class="form-control mono" v-model.number="recForm.service_port" min="1024" max="65535" placeholder="8000" />
               </div>
-              <div class="form-group" v-if="activeRecipe.pd_artifacts">
+              <div class="form-group" v-if="activeRecipe.pd_artifacts && activeRecipe.proxy_mode !== 'custom' && activeRecipe.pd_artifacts.proxy_mode !== 'custom'">
                 <label>Proxy 端口</label>
                 <input type="number" class="form-control mono" v-model.number="recForm.proxy_port" min="1024" max="65535" placeholder="1999" />
               </div>
@@ -737,7 +737,6 @@
                   </div>
                   <div class="deliv-toolbar-actions">
                     <button type="button" class="btn btn-xs btn-primary" @click="copyText(activeRecipeYAMLText)">📋 复制 recipe.yaml</button>
-                    <button type="button" class="btn btn-xs btn-outline" @click="downloadRecipeYAML">⬇️ 下载 recipe.yaml</button>
                   </div>
                 </div>
                 <div v-if="!activeRecipeYAMLText" class="muted" style="font-size:12px;">暂无 recipe.yaml 内容</div>
