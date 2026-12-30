@@ -2161,20 +2161,13 @@ func buildSimDiffs(req model.RecommendRequest, baseline model.ScenarioBaseline, 
 	if targetCards <= 0 {
 		targetCards = baseline.TotalNPUs
 	}
-	if sim.Device != "" {
+	if strings.TrimSpace(req.ChipModel) != "" && strings.TrimSpace(baseline.ChipModel) != "" &&
+		!strings.EqualFold(strings.TrimSpace(req.ChipModel), strings.TrimSpace(baseline.ChipModel)) {
 		diffs = append(diffs, model.SimConfigDiff{
-			Item:        "仿真设备画像",
+			Item:        "目标芯片型号",
 			BaselineVal: baseline.ChipModel,
-			SimVal:      sim.Device,
-			Reason:      firstNonEmpty(sim.DeviceMappingNote, "按目标硬件映射到 msModeling 内置设备画像后执行寻优"),
-		})
-	}
-	if sim.ModelID != "" {
-		diffs = append(diffs, model.SimConfigDiff{
-			Item:        "仿真模型",
-			BaselineVal: baseline.ModelName,
-			SimVal:      sim.ModelID,
-			Reason:      firstNonEmpty(sim.ModelMappingNote, "使用当前场景模型配置加载 throughput-optimizer"),
+			SimVal:      req.ChipModel,
+			Reason:      firstNonEmpty(sim.DeviceMappingNote, "目标硬件与基线芯片不同，已切换目标芯片执行仿真寻优"),
 		})
 	}
 	if targetCards != baseline.TotalNPUs || req.InputLen != baseline.InputLenAvg || req.OutputLen != baseline.OutputLenAvg || (req.Concurrency > 0 && req.Concurrency != baseline.Concurrency) {

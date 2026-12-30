@@ -604,3 +604,36 @@ func TestPrefixCacheExplicitZeroVsInherit(t *testing.T) {
 		t.Fatalf("expected prefix-cache-hit-rate omitted for explicit 0, got %+v", wp)
 	}
 }
+
+func TestBuildSimDiffsOnlyRealDifferences(t *testing.T) {
+	bl := model.ScenarioBaseline{
+		ModelName: "DeepSeek-V4.1-Flash", ChipModel: "Ascend 950PR", DeployMode: "Colocated",
+		TotalNPUs: 8, InputLenAvg: 8192, OutputLenAvg: 1024, Concurrency: 32,
+		TopologySummary: "PD混合 (TP1/DP8/EP8)",
+	}
+	sim := &model.SimulationOptimizeResult{
+		Mode: "aggregation", Device: "ATLAS_950_486T_128G", ModelID: "deepseek-ai/DeepSeek-V4-Flash",
+		TP: 4, PP: 2, DP: 2, Concurrency: 48, BatchSize: 24,
+	}
+	sameDiffs := buildSimDiffs(model.RecommendRequest{
+		ChipModel: "Ascend 950PR", TotalNPUs: 16, InputLen: 16384, OutputLen: 1024, Concurrency: 32,
+	}, bl, sim, nil)
+	for _, d := range sameDiffs {
+		if d.Item == "仿真设备画像" || d.Item == "仿真模型" || d.Item == "目标芯片型号" {
+			t.Fatalf("unexpected non-diff row %q when chip/model match: %+v", d.Item, d)
+		}
+	}
+
+	crossDiffs := buildSimDiffs(model.RecommendRequest{
+		ChipModel: "Ascend 950DT", TotalNPUs: 16, InputLen: 16384, OutputLen: 1024, Concurrency: 32,
+	}, bl, sim, nil)
+	foundChip := false
+	for _, d := range crossDiffs {
+		if d.Item == "目标芯片型号" && d.BaselineVal == "Ascend 950PR" && d.SimVal == "Ascend 950DT" {
+			foundChip = true
+		}
+	}
+	if !foundChip {
+		t.Fatalf("expected 目标芯片型号 diff on cross-chip request, got %+v", crossDiffs)
+	}
+}
