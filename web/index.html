@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>AscendRecipe · 昇腾模型推理基线与配方寻优平台</title>
-  <link rel="stylesheet" href="/assets/styles.css?v=20261229-11" />
+  <link rel="stylesheet" href="/assets/styles.css?v=20261230-01" />
   <script src="/assets/vendor/vue.global.prod.js"></script>
 </head>
 <body>
@@ -511,11 +511,10 @@
                 <h2 style="margin:0; font-size:16px;">
                   {{ activeRecipe.model_name }} · {{ deployModeLabel(activeRecipe.deploy_mode) }} 部署配方
                 </h2>
-                <span class="badge badge-blue mono">{{ activeRecipe.source_baseline_code }}</span>
-                <span v-if="activeRecipe.reuse_scope === 'customer_specific'" class="badge badge-amber">⚠️ 客户定制<span v-if="activeRecipe.customer_name"> · {{ activeRecipe.customer_name }}</span></span>
-                <span class="badge" :class="activeRecipe.from_simulation ? 'badge-amber' : 'badge-gray'">
-                  {{ activeRecipe.from_simulation ? (activeRecipe.simulation && activeRecipe.simulation.backend_mode === 'mock' ? '基于快速仿真生成 (Mock)' : '基于仿真生成') : '直接基于基线' }}
+                <span class="badge" :class="activeRecipe.from_simulation ? 'badge-amber' : 'badge-blue'">
+                  【基于 <span class="mono">{{ activeRecipe.source_baseline_code }}</span> 基线配置<span v-if="activeRecipe.from_simulation"> + 仿真寻优</span>】
                 </span>
+                <span v-if="activeRecipe.reuse_scope === 'customer_specific'" class="badge badge-amber">⚠️ 客户定制<span v-if="activeRecipe.customer_name"> · {{ activeRecipe.customer_name }}</span></span>
               </div>
               <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap; flex-shrink:0;">
                 <button type="button" class="btn btn-success btn-sm" @click="downloadRecipeBundle">

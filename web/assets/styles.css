@@ -1946,12 +1946,9 @@ tr:hover td { background: #fafcff; }
   flex-direction: column;
   gap: 10px;
   padding: 14px 16px;
-  border-left: 4px solid var(--primary);
   background: #f8fafc;
   border-radius: 9px;
-  border-top: 1px solid #e2e8f0;
-  border-right: 1px solid #e2e8f0;
-  border-bottom: 1px solid #e2e8f0;
+  border: 1px solid #e2e8f0;
   margin-bottom: 14px;
 }
 .rec-wb-top {
