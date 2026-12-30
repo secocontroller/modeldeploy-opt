@@ -545,6 +545,7 @@ type DeploymentRecipe struct {
 	GeneratedAt        string                    `json:"generated_at"`
 	SourceBaselineCode string                    `json:"source_baseline_code"`
 	SourceBaselineID   int64                     `json:"source_baseline_id"`
+	Maturity           string                    `json:"maturity,omitempty"`
 	ReuseScope         string                    `json:"reuse_scope,omitempty"`
 	CustomerName       string                    `json:"customer_name,omitempty"`
 	RestrictedItems    []string                  `json:"restricted_items,omitempty"`

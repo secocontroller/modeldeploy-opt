@@ -759,6 +759,7 @@ func GenerateRecipe(req model.RecommendRequest, cand model.MatchCandidate, deliv
 		GeneratedAt:        now,
 		SourceBaselineCode: b.Code,
 		SourceBaselineID:   b.ID,
+		Maturity:           b.Maturity,
 		ReuseScope:         b.ReuseScope,
 		CustomerName:       b.CustomerName,
 		RestrictedItems:    restrictedItems,
@@ -795,7 +796,17 @@ func GenerateRecipe(req model.RecommendRequest, cand model.MatchCandidate, deliv
 		AdaptedParams:      adapted,
 		Sections:           sections,
 	}
-	recipe.RecipeV2 = BuildRecipeV2(recipe, &b, targetCard)
+	recipeV2Card := targetCard
+	if strings.TrimSpace(b.ChipModel) != "" && (recipeV2Card == nil || !strings.EqualFold(strings.TrimSpace(recipeV2Card.ChipModel), strings.TrimSpace(b.ChipModel))) {
+		for i := range cards {
+			if strings.EqualFold(strings.TrimSpace(cards[i].ChipModel), strings.TrimSpace(b.ChipModel)) {
+				c := cards[i]
+				recipeV2Card = &c
+				break
+			}
+		}
+	}
+	recipe.RecipeV2 = BuildRecipeV2(recipe, &b, recipeV2Card)
 	recipe.RecipeYAML = MarshalRecipeV2YAML(recipe.RecipeV2)
 	return recipe
 }
@@ -1220,6 +1231,7 @@ type bundleManifest struct {
 	RecipeID                string                  `json:"recipe_id"`
 	SourceBaselineCode      string                  `json:"source_baseline_code"`
 	GeneratedAt             string                  `json:"generated_at"`
+	Maturity                string                  `json:"maturity,omitempty"`
 	ModelName               string                  `json:"model_name"`
 	ModelVariant            string                  `json:"model_variant,omitempty"`
 	TargetHardware          string                  `json:"target_hardware"`
@@ -1283,6 +1295,7 @@ func buildBundleManifest(recipe *model.DeploymentRecipe, entries []bundleEntry) 
 		RecipeID:                  recipe.RecipeID,
 		SourceBaselineCode:        recipe.SourceBaselineCode,
 		GeneratedAt:               recipe.GeneratedAt,
+		Maturity:                  recipe.Maturity,
 		ModelName:                 recipe.ModelName,
 		ModelVariant:              recipe.ModelVariant,
 		TargetHardware:            recipe.TargetHardware,

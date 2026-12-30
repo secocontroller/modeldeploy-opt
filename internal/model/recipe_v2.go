@@ -12,16 +12,16 @@ type RecipeV2 struct {
 	Env          map[string]string       `json:"env,omitempty" yaml:"env,omitempty"`
 	Roles        map[string]RecipeV2Role `json:"roles" yaml:"roles"`
 	Simulation   *RecipeV2Simulation     `json:"simulation,omitempty" yaml:"simulation,omitempty"`
-	Verification RecipeV2Verification    `json:"verification" yaml:"verification"`
+	Verification RecipeV2Verification    `json:"verification,omitempty" yaml:"verification,omitempty"`
 }
 
 type RecipeV2Metadata struct {
-	RecipeID           string            `json:"recipe_id" yaml:"recipe_id"`
-	GeneratedAt        string            `json:"generated_at" yaml:"generated_at"`
+	RecipeID           string            `json:"recipe_id,omitempty" yaml:"recipe_id,omitempty"`
+	GeneratedAt        string            `json:"generated_at,omitempty" yaml:"generated_at,omitempty"`
 	SourceBaselineCode string            `json:"source_baseline_code" yaml:"source_baseline_code"`
 	Maturity           string            `json:"maturity,omitempty" yaml:"maturity,omitempty"`
 	BusinessType       string            `json:"business_type" yaml:"business_type"`
-	ReuseScope         string            `json:"reuse_scope" yaml:"reuse_scope"`
+	ReuseScope         string            `json:"reuse_scope,omitempty" yaml:"reuse_scope,omitempty"`
 	CustomerName       string            `json:"customer_name,omitempty" yaml:"customer_name,omitempty"`
 	FromSimulation     bool              `json:"from_simulation" yaml:"from_simulation"`
 	Upstream           *RecipeV2Upstream `json:"upstream,omitempty" yaml:"upstream,omitempty"`
@@ -241,7 +241,7 @@ type RecipeV2Verification struct {
 	SmokeScript     string         `json:"smoke_script,omitempty" yaml:"smoke_script,omitempty"`
 	PerfScripts     []string       `json:"perf_scripts,omitempty" yaml:"perf_scripts,omitempty"`
 	AccuracyScripts []string       `json:"accuracy_scripts,omitempty" yaml:"accuracy_scripts,omitempty"`
-	ReportPath      string         `json:"report_path" yaml:"report_path"`
+	ReportPath      string         `json:"report_path,omitempty" yaml:"report_path,omitempty"`
 	Gates           *RecipeV2Gates `json:"gates,omitempty" yaml:"gates,omitempty"`
 }
 

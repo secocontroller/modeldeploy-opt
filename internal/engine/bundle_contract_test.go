@@ -303,7 +303,7 @@ func TestBundleContractAndLifecycle(t *testing.T) {
 	// 10. Tampering with recipe.yaml OR an immutable script must fail manifest SHA256 gate
 	rPath := filepath.Join(root, "recipe.yaml")
 	origR, _ := os.ReadFile(rPath)
-	for _, want := range []string{`api_version: ascendrecipe.io/v2`, "metadata:", "target:", "artifacts:", "topology:", "env:", "roles:", "parallelism:", "engine:", "verification:"} {
+	for _, want := range []string{`api_version: ascendrecipe.io/v2`, "metadata:", "target:", "artifacts:", "topology:", "env:", "roles:", "parallelism:", "engine:"} {
 		if !strings.Contains(string(origR), want) {
 			t.Fatalf("expected recipe.yaml v2 to contain %q, got:\n%s", want, string(origR))
 		}

@@ -104,9 +104,15 @@ func buildRoleParallelAndFeatures(rc *model.RoleParallelConfig, quant, kvDtype s
 	if rc != nil {
 		par.TP = rc.TP
 		par.DP = rc.DP
-		par.PP = rc.PP
-		par.EP = rc.EP
-		par.PCP = rc.PCP
+		if rc.PP > 1 {
+			par.PP = rc.PP
+		}
+		if rc.EP > 1 {
+			par.EP = rc.EP
+		}
+		if rc.PCP > 1 {
+			par.PCP = rc.PCP
+		}
 		sched.MaxNumSeqs = rc.MaxNumSeqs
 		sched.MaxNumBatchedTokens = rc.MaxNumBatchedTokens
 		sched.MaxModelLen = rc.MaxModelLen
@@ -166,7 +172,6 @@ func BuildRecipeV2(recipe *model.DeploymentRecipe, baseline *model.ScenarioBasel
 	}
 
 	bt := "text_gen"
-	maturity := ""
 	engineName := ""
 	engineVer := ""
 	totalNodes, npusPerNode, totalNPUs := 1, 8, 8
@@ -194,7 +199,6 @@ func BuildRecipeV2(recipe *model.DeploymentRecipe, baseline *model.ScenarioBasel
 		if strings.TrimSpace(baseline.BusinessType) != "" {
 			bt = baseline.BusinessType
 		}
-		maturity = baseline.Maturity
 		engineName = baseline.EngineName
 		engineVer = baseline.EngineVersion
 		if baseline.NodeCount > 0 {
@@ -247,11 +251,11 @@ func BuildRecipeV2(recipe *model.DeploymentRecipe, baseline *model.ScenarioBasel
 		}
 	}
 	if card != nil {
-		if strings.TrimSpace(card.SimHardwareName) != "" {
-			hwProfile = strings.TrimSpace(card.SimHardwareName)
-		}
 		if chipModel == "" {
 			chipModel = card.ChipModel
+		}
+		if strings.TrimSpace(card.SimHardwareName) != "" && (chipModel == "" || strings.EqualFold(strings.TrimSpace(card.ChipModel), strings.TrimSpace(chipModel))) {
+			hwProfile = strings.TrimSpace(card.SimHardwareName)
 		}
 	}
 	if hwProfile == "" {
@@ -346,10 +350,9 @@ func BuildRecipeV2(recipe *model.DeploymentRecipe, baseline *model.ScenarioBasel
 				tier = "DRAM"
 			}
 			kvt.KVPool = &model.RecipeV2KVPool{
-				Enabled:    true,
-				Tier:       tier,
-				DRAMGB:     pc.KVPoolDRAMGB,
-				NVMeDevice: "${DEDICATED_NVME_DEVICE}",
+				Enabled: true,
+				Tier:    tier,
+				DRAMGB:  pc.KVPoolDRAMGB,
 			}
 		}
 		topo.KVTransfer = kvt
@@ -362,13 +365,8 @@ func BuildRecipeV2(recipe *model.DeploymentRecipe, baseline *model.ScenarioBasel
 	}
 	globalEnv := parseEnvMapFromDeployConfig(rawDeployCfg)
 
-	// Roles
+	// Roles — keep containers minimal (image_ref + weight_ref); runtime defaults live in executors & cluster.env.
 	roles := map[string]model.RecipeV2Role{}
-	defaultMounts := []string{
-		"/usr/local/Ascend/driver:/usr/local/Ascend/driver",
-		"${WEIGHT_DIR}:/models:ro",
-		"${BUNDLE_ROOT}:/opt/ascend-bundle:ro",
-	}
 	if mode != "colocated" {
 		// Prefill role
 		pWeightRef := "default"
@@ -391,7 +389,6 @@ func BuildRecipeV2(recipe *model.DeploymentRecipe, baseline *model.ScenarioBasel
 			pRankEnv = "NODE_RANK"
 		}
 		pPar, pSched, pFeat := buildRoleParallelAndFeatures(pc.Prefill, recipe.Quantization, recipe.KVCacheDtype, pc.EnablePrefixCache)
-		pOverride := findRoleScript(recipe.Sections, "prefill")
 		roles["prefill"] = model.RecipeV2Role{
 			Kind:     "prefill",
 			Replicas: 1,
@@ -400,33 +397,24 @@ func BuildRecipeV2(recipe *model.DeploymentRecipe, baseline *model.ScenarioBasel
 				NPUsPerNode:     pNPUsPerNode,
 				DistributedInit: pInit,
 				MasterHost:      pMaster,
-				RPCPort:         "${DP_RPC_PORT}",
 				NodeRankEnv:     pRankEnv,
 			},
 			Container: model.RecipeV2Container{
-				ImageRef:       primaryImgKey,
-				WeightRef:      pWeightRef,
-				ShmSize:        "${SHM_SIZE}",
-				NetMode:        "host",
-				Ulimits:        []string{"memlock=-1:-1"},
-				VisibleDevices: "${VISIBLE_DEVICES}",
-				Mounts:         defaultMounts,
+				ImageRef:  primaryImgKey,
+				WeightRef: pWeightRef,
 			},
 			Parallelism: pPar,
 			Scheduler:   pSched,
 			Features:    pFeat,
 			Engine: model.RecipeV2Engine{
-				Type:           engineType,
-				Version:        engineVer,
-				Entrypoint:     defaultEngineEntrypoint(engineType),
-				ConfigFiles:    roleConfigFiles("prefill", recipe.Sections),
-				ScriptOverride: pOverride,
+				Type:        engineType,
+				Version:     engineVer,
+				Entrypoint:  defaultEngineEntrypoint(engineType),
+				ConfigFiles: roleConfigFiles("prefill", recipe.Sections),
 			},
 			Healthcheck: &model.RecipeV2Healthcheck{
-				Port:        "${SERVICE_PORT}",
-				Path:        "/health",
-				TimeoutSec:  600,
-				IntervalSec: 5,
+				Path:       "/health",
+				TimeoutSec: 600,
 			},
 		}
 
@@ -454,7 +442,6 @@ func BuildRecipeV2(recipe *model.DeploymentRecipe, baseline *model.ScenarioBasel
 			dRankEnv = "NODE_RANK"
 		}
 		dPar, dSched, dFeat := buildRoleParallelAndFeatures(pc.Decode, recipe.Quantization, recipe.KVCacheDtype, false)
-		dOverride := findRoleScript(recipe.Sections, "decode")
 		roles["decode"] = model.RecipeV2Role{
 			Kind:     "decode",
 			Replicas: 1,
@@ -463,33 +450,24 @@ func BuildRecipeV2(recipe *model.DeploymentRecipe, baseline *model.ScenarioBasel
 				NPUsPerNode:     dNPUsPerNode,
 				DistributedInit: "dp_rpc",
 				MasterHost:      dMaster,
-				RPCPort:         "${DP_RPC_PORT}",
 				NodeRankEnv:     dRankEnv,
 			},
 			Container: model.RecipeV2Container{
-				ImageRef:       dImgRef,
-				WeightRef:      dWeightRef,
-				ShmSize:        "${SHM_SIZE}",
-				NetMode:        "host",
-				Ulimits:        []string{"memlock=-1:-1"},
-				VisibleDevices: "${VISIBLE_DEVICES}",
-				Mounts:         defaultMounts,
+				ImageRef:  dImgRef,
+				WeightRef: dWeightRef,
 			},
 			Parallelism: dPar,
 			Scheduler:   dSched,
 			Features:    dFeat,
 			Engine: model.RecipeV2Engine{
-				Type:           engineType,
-				Version:        engineVer,
-				Entrypoint:     defaultEngineEntrypoint(engineType),
-				ConfigFiles:    roleConfigFiles("decode", recipe.Sections),
-				ScriptOverride: dOverride,
+				Type:        engineType,
+				Version:     engineVer,
+				Entrypoint:  defaultEngineEntrypoint(engineType),
+				ConfigFiles: roleConfigFiles("decode", recipe.Sections),
 			},
 			Healthcheck: &model.RecipeV2Healthcheck{
-				Port:        "${SERVICE_PORT}",
-				Path:        "/health",
-				TimeoutSec:  600,
-				IntervalSec: 5,
+				Path:       "/health",
+				TimeoutSec: 600,
 			},
 		}
 
@@ -505,24 +483,17 @@ func BuildRecipeV2(recipe *model.DeploymentRecipe, baseline *model.ScenarioBasel
 				Placement: model.RecipeV2Placement{
 					NodesPerReplica: 1,
 					NPUsPerNode:     0,
-					DistributedInit: "none",
 				},
 				Container: model.RecipeV2Container{
 					ImageRef: pxImgRef,
-					NetMode:  "host",
-					Mounts:   []string{"${BUNDLE_ROOT}:/opt/ascend-bundle:ro"},
 				},
 				Engine: model.RecipeV2Engine{
-					Type:           "custom",
-					Entrypoint:     "python3 proxy_router.py",
-					Args:           []string{"--prefill-hosts", "${PREFILL_HOST_IP}", "--decode-hosts", "${DECODE_HOST_IP}", "--port", "${PROXY_PORT}"},
-					ScriptOverride: findRoleScript(recipe.Sections, "proxy"),
+					Type:       "custom",
+					Entrypoint: "python3 proxy_router.py",
 				},
 				Healthcheck: &model.RecipeV2Healthcheck{
-					Port:        "${PROXY_PORT}",
-					Path:        "/healthcheck",
-					TimeoutSec:  120,
-					IntervalSec: 5,
+					Path:       "/healthcheck",
+					TimeoutSec: 120,
 				},
 			}
 		}
@@ -532,15 +503,13 @@ func BuildRecipeV2(recipe *model.DeploymentRecipe, baseline *model.ScenarioBasel
 		if cNodes <= 0 {
 			cNodes = 1
 		}
-		cInit := "none"
+		cInit := ""
 		cMaster := ""
 		cRankEnv := ""
-		cRPCPort := ""
 		if cNodes > 1 {
 			cInit = "hccl"
 			cMaster = "${PREFILL_HOST_IP}"
 			cRankEnv = "NODE_RANK"
-			cRPCPort = "${DP_RPC_PORT}"
 		}
 		cPar, cSched, cFeat := buildRoleParallelAndFeatures(pc.Colocated, recipe.Quantization, recipe.KVCacheDtype, pc.EnablePrefixCache)
 		roles["colocated"] = model.RecipeV2Role{
@@ -551,33 +520,24 @@ func BuildRecipeV2(recipe *model.DeploymentRecipe, baseline *model.ScenarioBasel
 				NPUsPerNode:     npusPerNode,
 				DistributedInit: cInit,
 				MasterHost:      cMaster,
-				RPCPort:         cRPCPort,
 				NodeRankEnv:     cRankEnv,
 			},
 			Container: model.RecipeV2Container{
-				ImageRef:       primaryImgKey,
-				WeightRef:      "default",
-				ShmSize:        "${SHM_SIZE}",
-				NetMode:        "host",
-				Ulimits:        []string{"memlock=-1:-1"},
-				VisibleDevices: "${VISIBLE_DEVICES}",
-				Mounts:         defaultMounts,
+				ImageRef:  primaryImgKey,
+				WeightRef: "default",
 			},
 			Parallelism: cPar,
 			Scheduler:   cSched,
 			Features:    cFeat,
 			Engine: model.RecipeV2Engine{
-				Type:           engineType,
-				Version:        engineVer,
-				Entrypoint:     defaultEngineEntrypoint(engineType),
-				ConfigFiles:    roleConfigFiles("colocated", recipe.Sections),
-				ScriptOverride: findRoleScript(recipe.Sections, "colocated"),
+				Type:        engineType,
+				Version:     engineVer,
+				Entrypoint:  defaultEngineEntrypoint(engineType),
+				ConfigFiles: roleConfigFiles("colocated", recipe.Sections),
 			},
 			Healthcheck: &model.RecipeV2Healthcheck{
-				Port:        "${SERVICE_PORT}",
-				Path:        "/health",
-				TimeoutSec:  600,
-				IntervalSec: 5,
+				Path:       "/health",
+				TimeoutSec: 600,
 			},
 		}
 	}
@@ -612,35 +572,28 @@ func BuildRecipeV2(recipe *model.DeploymentRecipe, baseline *model.ScenarioBasel
 				if !ok {
 					continue
 				}
-				if strings.TrimSpace(rs.ShmSize) != "" {
-					r.Container.ShmSize = sanitizeRecipeV2Vars(strings.TrimSpace(rs.ShmSize))
+				if shm := sanitizeRecipeV2Vars(strings.TrimSpace(rs.ShmSize)); shm != "" && shm != "${SHM_SIZE}" {
+					r.Container.ShmSize = shm
 				}
-				if strings.TrimSpace(rs.NetMode) != "" {
-					r.Container.NetMode = strings.TrimSpace(rs.NetMode)
+				if netM := strings.TrimSpace(rs.NetMode); netM != "" && netM != "host" {
+					r.Container.NetMode = netM
 				}
 				if strings.TrimSpace(rs.MountsText) != "" {
-					var mounts []string
+					var extraMounts []string
 					for _, ln := range strings.Split(rs.MountsText, "\n") {
-						if t := strings.TrimSpace(ln); t != "" {
-							t = sanitizeRecipeV2Vars(t)
-							if strings.HasSuffix(t, ":/models") {
-								t += ":ro"
-							}
-							mounts = append(mounts, t)
+						t := sanitizeRecipeV2Vars(strings.TrimSpace(ln))
+						if t == "" {
+							continue
 						}
+						if t == "/usr/local/Ascend/driver:/usr/local/Ascend/driver" ||
+							t == "${WEIGHT_DIR}:/models" || t == "${WEIGHT_DIR}:/models:ro" ||
+							strings.Contains(t, "/opt/ascend-bundle") {
+							continue
+						}
+						extraMounts = append(extraMounts, t)
 					}
-					if len(mounts) > 0 {
-						hasBundle := false
-						for _, m := range mounts {
-							if strings.Contains(m, "/opt/ascend-bundle") {
-								hasBundle = true
-								break
-							}
-						}
-						if !hasBundle {
-							mounts = append(mounts, "${BUNDLE_ROOT}:/opt/ascend-bundle:ro")
-						}
-						r.Container.Mounts = mounts
+					if len(extraMounts) > 0 {
+						r.Container.Mounts = extraMounts
 					}
 				}
 				if rs.StartMode == "structured" {
@@ -751,15 +704,19 @@ func BuildRecipeV2(recipe *model.DeploymentRecipe, baseline *model.ScenarioBasel
 		}
 	}
 
-	// Ensure roles.*.engine.args reflect active CLI flags from role scripts when not already populated
+	// Extract pure passthrough engine.args (non-semantic, non-runtime) & speculative_decode.method
 	for roleKey, r := range roles {
-		if len(r.Engine.Args) > 0 || r.Engine.Type == "custom" {
+		if r.Engine.Type == "custom" {
 			continue
 		}
-		if args := extractEngineArgsFromSections(roleKey, recipe.Sections); len(args) > 0 {
-			r.Engine.Args = args
-			roles[roleKey] = r
+		extraArgs, specMethod := extractEngineArgsFromSections(roleKey, recipe.Sections)
+		if specMethod != "" && r.Features != nil && r.Features.SpeculativeDecode != nil && r.Features.SpeculativeDecode.Method == "" {
+			r.Features.SpeculativeDecode.Method = specMethod
 		}
+		if len(r.Engine.Args) == 0 && len(extraArgs) > 0 {
+			r.Engine.Args = extraArgs
+		}
+		roles[roleKey] = r
 	}
 
 	// Simulation provenance
@@ -781,52 +738,17 @@ func BuildRecipeV2(recipe *model.DeploymentRecipe, baseline *model.ScenarioBasel
 		}
 	}
 
-	// Verification
-	ver := model.RecipeV2Verification{
-		PreflightScript: "scripts/00_preflight.sh",
-		ReportPath:      "verify_report.json",
-	}
-	for _, sec := range recipe.Sections {
-		rel := bundleSectionRelPath(sec)
-		low := strings.ToLower(rel)
-		if ver.SmokeScript == "" && strings.Contains(low, "smoke") {
-			ver.SmokeScript = rel
-		} else if strings.Contains(low, "verify_target_sla") || strings.Contains(low, "sla_benchmark") {
-			ver.PerfScripts = append(ver.PerfScripts, rel)
-		} else if strings.Contains(low, "accuracy") {
-			ver.AccuracyScripts = append(ver.AccuracyScripts, rel)
-		}
-	}
-	for _, att := range recipe.VerifyAttachments {
-		safe := filepath.Base(strings.TrimSpace(att.Filename))
-		if safe == "" || safe == "." {
-			continue
-		}
-		cat := strings.ToLower(att.Category)
-		if strings.Contains(cat, "精度") || strings.Contains(cat, "accuracy") {
-			ver.AccuracyScripts = append(ver.AccuracyScripts, "tests/"+safe)
-		} else {
-			ver.PerfScripts = append(ver.PerfScripts, "tests/"+safe)
-		}
-	}
+	// Verification — recipe.yaml only holds immutable acceptance gates; script paths live in manifest.json.
+	ver := model.RecipeV2Verification{}
 	if gates.MaxTTFTMS > 0 || gates.MaxTPOTMS > 0 || gates.MaxRTF > 0 || gates.MinQPS > 0 {
 		ver.Gates = gates
-	}
-
-	reuseScope := recipe.ReuseScope
-	if reuseScope == "" {
-		reuseScope = "general"
 	}
 
 	return &model.RecipeV2{
 		APIVersion: "ascendrecipe.io/v2",
 		Metadata: model.RecipeV2Metadata{
-			RecipeID:           recipe.RecipeID,
-			GeneratedAt:        recipe.GeneratedAt,
 			SourceBaselineCode: recipe.SourceBaselineCode,
-			Maturity:           maturity,
 			BusinessType:       bt,
-			ReuseScope:         reuseScope,
 			CustomerName:       recipe.CustomerName,
 			FromSimulation:     recipe.FromSimulation,
 		},
@@ -909,8 +831,10 @@ func splitShellTokens(cmd string) []string {
 }
 
 // extractEngineArgsFromSections parses active CLI flags from a role's startup script,
-// stripping the launch command itself and boilerplate convention flags.
-func extractEngineArgsFromSections(role string, sections []model.RecipeSection) []string {
+// stripping launch command, boilerplate convention flags, fields already modeled in
+// parallelism/scheduler/features (SSOT), and runtime host/port flags.
+// It also returns any speculative decoding method detected from --speculative-config.
+func extractEngineArgsFromSections(role string, sections []model.RecipeSection) ([]string, string) {
 	var content string
 	for _, sec := range sections {
 		if recipeSectionRole(&sec) == role && strings.HasSuffix(strings.ToLower(sec.Filename), ".sh") {
@@ -919,7 +843,7 @@ func extractEngineArgsFromSections(role string, sections []model.RecipeSection) 
 		}
 	}
 	if strings.TrimSpace(content) == "" {
-		return nil
+		return nil, ""
 	}
 	// Join backslash-continued lines
 	lines := strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n")
@@ -952,11 +876,11 @@ func extractEngineArgsFromSections(role string, sections []model.RecipeSection) 
 		}
 	}
 	if cmdLine == "" {
-		return nil
+		return nil, ""
 	}
 	toks := splitShellTokens(cmdLine)
 	if len(toks) == 0 {
-		return nil
+		return nil, ""
 	}
 	// Find index where flags begin (skip launch command and optional positional model path)
 	start := 0
@@ -978,32 +902,79 @@ func extractEngineArgsFromSections(role string, sections []model.RecipeSection) 
 		}
 	}
 	if start >= len(toks) {
-		return nil
+		return nil, ""
 	}
 	skipWithVal := map[string]bool{
+		// Convention boilerplate
 		"--model-path":        true,
 		"--served-model-name": true,
 		"--host":              true,
 		"--port":              true,
+		// Runtime host/network parameters (cluster.env)
+		"--data-parallel-address":  true,
+		"--data-parallel-rpc-port": true,
+		// Already modeled semantically in parallelism / scheduler / features (SSOT)
+		"--tensor-parallel-size":   true,
+		"-tp":                      true,
+		"--data-parallel-size":     true,
+		"-dp":                      true,
+		"--data-parallel-size-local": true,
+		"--pipeline-parallel-size": true,
+		"-pp":                      true,
+		"--max-model-len":          true,
+		"--max-num-seqs":           true,
+		"--max-num-batched-tokens": true,
+		"--gpu-memory-utilization": true,
+		"--kv-cache-dtype":         true,
+		"--compilation-config":     true,
+		"--speculative-config":     true,
+		"--engram-config":          true,
+	}
+	skipBoolFlags := map[string]bool{
+		"--enable-expert-parallel": true,
+		"--enable-prefix-caching":  true,
 	}
 	var out []string
+	specMethod := ""
 	for i := start; i < len(toks); i++ {
 		t := toks[i]
 		if t == "|" || t == "2>&1" || t == ">" || t == ">>" || t == "&" || strings.HasPrefix(t, ">") {
 			break
 		}
-		if skipWithVal[t] {
-			if i+1 < len(toks) && !strings.HasPrefix(toks[i+1], "-") {
+		if skipBoolFlags[t] {
+			continue
+		}
+		flagName := t
+		flagVal := ""
+		hasEq := false
+		if eqIdx := strings.IndexByte(t, '='); eqIdx > 0 && strings.HasPrefix(t, "-") {
+			flagName = t[:eqIdx]
+			flagVal = t[eqIdx+1:]
+			hasEq = true
+		}
+		if flagName == "--speculative-config" {
+			rawJSON := flagVal
+			if !hasEq && i+1 < len(toks) && !strings.HasPrefix(toks[i+1], "-") {
+				rawJSON = toks[i+1]
+				i++
+			}
+			var sc struct {
+				Method string `json:"method"`
+			}
+			if json.Unmarshal([]byte(rawJSON), &sc) == nil && strings.TrimSpace(sc.Method) != "" {
+				specMethod = strings.TrimSpace(sc.Method)
+			}
+			continue
+		}
+		if skipWithVal[flagName] {
+			if !hasEq && i+1 < len(toks) && !strings.HasPrefix(toks[i+1], "-") {
 				i++
 			}
 			continue
 		}
-		if eqIdx := strings.IndexByte(t, '='); eqIdx > 0 && skipWithVal[t[:eqIdx]] {
-			continue
-		}
 		out = append(out, sanitizeRecipeV2Vars(t))
 	}
-	return out
+	return out, specMethod
 }
 
 func reorderRoleMappingNode(node *yaml.Node) {

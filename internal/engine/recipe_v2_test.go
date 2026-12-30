@@ -74,8 +74,10 @@ func TestBuildRecipeV2AndMultiEngineRenderers(t *testing.T) {
 	if strings.Contains(yamlText, "host_hdk:") {
 		t.Fatalf("expected artifacts.host_hdk removed from recipe.yaml:\n%s", yamlText)
 	}
-	if parsed.Verification.PreflightScript != "scripts/00_preflight.sh" {
-		t.Fatalf("expected verification.preflight_script set, got %q", parsed.Verification.PreflightScript)
+	for _, forbid := range []string{"recipe_id:", "generated_at:", "maturity:", "reuse_scope:", "script_override:", "preflight_script:", "rpc_port:", "visible_devices:", "${BUNDLE_ROOT}"} {
+		if strings.Contains(yamlText, forbid) {
+			t.Fatalf("expected %q removed from pure immutable recipe.yaml:\n%s", forbid, yamlText)
+		}
 	}
 	if strings.Index(yamlText, "\n  prefill:\n") > strings.Index(yamlText, "\n  decode:\n") {
 		t.Fatalf("expected roles.prefill ordered before roles.decode:\n%s", yamlText)
@@ -83,9 +85,8 @@ func TestBuildRecipeV2AndMultiEngineRenderers(t *testing.T) {
 	if _, dupProxy := parsed.Artifacts.Images["proxy"]; dupProxy {
 		t.Fatalf("expected identical proxy image deduplicated from artifacts.images: %+v", parsed.Artifacts.Images)
 	}
-	pMounts := strings.Join(parsed.Roles["prefill"].Container.Mounts, ",")
-	if !strings.Contains(pMounts, "${WEIGHT_DIR}:/models:ro") || !strings.Contains(pMounts, "${BUNDLE_ROOT}:/opt/ascend-bundle:ro") {
-		t.Fatalf("expected standard read-only mounts, got %s", pMounts)
+	if parsed.Roles["prefill"].Parallelism.PP != 0 || parsed.Roles["prefill"].Parallelism.PCP != 0 {
+		t.Fatalf("expected default pp=1/pcp=1 omitted, got %+v", parsed.Roles["prefill"].Parallelism)
 	}
 
 	// 2. Renderers: vLLM, SGLang, MindIE
@@ -238,6 +239,8 @@ vllm serve "${WEIGHT_DIR}" \
   --port "${SERVICE_PORT}" \
   --tensor-parallel-size 1 \
   --data-parallel-size 8 \
+  --data-parallel-address 10.10.1.11 \
+  --data-parallel-rpc-port 13355 \
   --trust-remote-code \
   --kv-transfer-config '{"kv_connector":"MooncakeConnectorV2"}'`,
 		},
@@ -251,12 +254,32 @@ vllm serve "${WEIGHT_DIR}" \
   --served-model-name deepseek-v4.1-flash \
   --host 0.0.0.0 \
   --port "${SERVICE_PORT}" \
-  --enable-expert-parallel`,
+  --enable-expert-parallel \
+  --speculative-config '{"method":"dspark","num_speculative_tokens":5}' \
+  --reasoning-parser deepseek_r1`,
 		},
+	}
+	bl.ParallelConfig = model.ParallelConfig{
+		Prefill: &model.RoleParallelConfig{TP: 1, DP: 8, EP: 8, PP: 1, PCP: 1},
+		Decode:  &model.RoleParallelConfig{TP: 1, DP: 8, EP: 8, PP: 1, PCP: 1, EnableSpecDecode: true, SpecTokens: 5},
 	}
 	recipe := GenerateRecipe(model.RecommendRequest{
 		ChipModel: "Ascend 950PR", NodeCount: 2, TotalNPUs: 16,
-	}, model.MatchCandidate{Baseline: bl}, dels, nil)
+	}, model.MatchCandidate{Baseline: bl}, dels, []model.AICardProfile{
+		{ChipModel: "Ascend 950DT", SimHardwareName: "ATLAS_950_486T_144G"},
+		{ChipModel: "Ascend 950PR", SimHardwareName: "ATLAS_950_486T_128G"},
+	})
+
+	// Determinism: two calls produce byte-identical recipe.yaml
+	recipe2 := GenerateRecipe(model.RecommendRequest{
+		ChipModel: "Ascend 950PR", NodeCount: 2, TotalNPUs: 16,
+	}, model.MatchCandidate{Baseline: bl}, dels, []model.AICardProfile{
+		{ChipModel: "Ascend 950DT", SimHardwareName: "ATLAS_950_486T_144G"},
+		{ChipModel: "Ascend 950PR", SimHardwareName: "ATLAS_950_486T_128G"},
+	})
+	if recipe.RecipeYAML != recipe2.RecipeYAML {
+		t.Fatalf("recipe.yaml must be byte-identical across repeated generations")
+	}
 
 	v2 := recipe.RecipeV2
 	if v2.Topology.KVTransfer.Protocol != "MooncakeConnectorV2" {
@@ -278,19 +301,38 @@ vllm serve "${WEIGHT_DIR}" \
 		}
 	}
 	pArgs := strings.Join(v2.Roles["prefill"].Engine.Args, " ")
-	for _, forbid := range []string{"--served-model-name", "--host", "--port", "${WEIGHT_DIR}"} {
+	for _, forbid := range []string{"--served-model-name", "--host", "--port", "${WEIGHT_DIR}", "--tensor-parallel-size", "--data-parallel-size", "--data-parallel-address", "10.10.1.11", "--data-parallel-rpc-port", "13355"} {
 		if strings.Contains(pArgs, forbid) {
-			t.Fatalf("prefill engine.args should strip boilerplate %q, got %v", forbid, v2.Roles["prefill"].Engine.Args)
+			t.Fatalf("prefill engine.args should strip %q, got %v", forbid, v2.Roles["prefill"].Engine.Args)
 		}
 	}
-	for _, want := range []string{"--tensor-parallel-size", "--data-parallel-size", "--trust-remote-code", "--kv-transfer-config"} {
+	for _, want := range []string{"--trust-remote-code", "--kv-transfer-config"} {
 		if !strings.Contains(pArgs, want) {
 			t.Fatalf("prefill engine.args missing %q, got %v", want, v2.Roles["prefill"].Engine.Args)
 		}
 	}
 	dArgs := strings.Join(v2.Roles["decode"].Engine.Args, " ")
-	if strings.Contains(dArgs, "--model-path") || !strings.Contains(dArgs, "--enable-expert-parallel") {
+	if strings.Contains(dArgs, "--model-path") || strings.Contains(dArgs, "--enable-expert-parallel") || strings.Contains(dArgs, "--speculative-config") || !strings.Contains(dArgs, "--reasoning-parser") {
 		t.Fatalf("unexpected decode engine.args: %v", v2.Roles["decode"].Engine.Args)
+	}
+	if v2.Roles["decode"].Features.SpeculativeDecode == nil || v2.Roles["decode"].Features.SpeculativeDecode.Method != "dspark" {
+		t.Fatalf("expected speculative_decode.method=dspark extracted, got %+v", v2.Roles["decode"].Features.SpeculativeDecode)
+	}
+	if v2.Roles["prefill"].Parallelism.PP != 0 || v2.Roles["prefill"].Parallelism.PCP != 0 || v2.Roles["prefill"].Parallelism.TP != 1 || v2.Roles["prefill"].Parallelism.DP != 8 {
+		t.Fatalf("expected tp/dp preserved and pp/pcp omitted, got %+v", v2.Roles["prefill"].Parallelism)
+	}
+
+	// Hardware profile matches baseline chip_model (950DT -> 144G), not mismatched request card (950PR -> 128G)
+	blDT := bl
+	blDT.ChipModel = "Ascend 950DT"
+	recDT := GenerateRecipe(model.RecommendRequest{
+		ChipModel: "Ascend 950PR", NodeCount: 2, TotalNPUs: 16,
+	}, model.MatchCandidate{Baseline: blDT}, nil, []model.AICardProfile{
+		{ChipModel: "Ascend 950PR", SimHardwareName: "ATLAS_950_486T_128G"},
+		{ChipModel: "Ascend 950DT", SimHardwareName: "ATLAS_950_486T_144G"},
+	})
+	if recDT.RecipeV2.Target.Hardware.Profile != "ATLAS_950_486T_144G" {
+		t.Fatalf("expected 950DT hardware profile ATLAS_950_486T_144G, got %q", recDT.RecipeV2.Target.Hardware.Profile)
 	}
 
 	// Single-node colocated omits inter_node_network ("无" / none) and rpc_port
