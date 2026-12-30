@@ -1217,8 +1217,8 @@ vllm serve "{{PREFILL_WEIGHT_DIR}}" \
   --data-parallel-address "{{PREFILL_HOST_IP}}" \
   --data-parallel-rpc-port {{DP_RPC_PORT}} \
   --enable-expert-parallel \
-  --max-num-seqs 64 \
-  --max-model-len 32768 \
+  --max-num-seqs 32 \
+  --max-model-len 150000 \
   --trust-remote-code
 `,
 		},

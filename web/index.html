@@ -534,12 +534,12 @@
               </div>
               <div class="rec-kpi-item">
                 <span class="rec-kpi-label">预期时延</span>
-                <span class="rec-kpi-val">TTFT {{ activeRecipe.expected_ttft_ms }}ms · TPOT {{ activeRecipe.expected_tpot_ms }}ms</span>
+                <span class="rec-kpi-val">{{ activeRecipeLatencyText }}</span>
               </div>
               <div class="rec-kpi-item">
                 <span class="rec-kpi-label">预期吞吐</span>
                 <span class="rec-kpi-val">
-                  {{ activeRecipe.expected_throughput_tps ? Number(activeRecipe.expected_throughput_tps).toFixed(0) + ' tok/s' : '—' }}
+                  {{ activeRecipeThroughputText }}
                   <span v-if="activeRecipe.simulation && activeRecipe.simulation.balanced_qps > 0" class="muted" style="font-weight:500;"> · {{ Number(activeRecipe.simulation.balanced_qps).toFixed(2) }} req/s</span>
                   <span v-if="activeRecipe.simulation && activeRecipe.simulation.recommended_total_devices > 0" class="muted" style="font-weight:500;"> · 建议 {{ activeRecipe.simulation.recommended_total_devices }} 卡</span>
                 </span>
@@ -830,24 +830,7 @@
 
               <!-- Proxy Tab -->
               <div v-if="isActiveRecipePDDisagg && recipeRoleTab === 'proxy'">
-                <template v-if="activeRecipe.pd_artifacts && activeRecipe.pd_artifacts.proxy_mode === 'custom'">
-                  <div class="deliv-layer-hosted">
-                    <div class="deliv-layer-head">
-                      <div class="deliv-layer-title">接口说明文档</div>
-                      <span class="badge badge-amber">外部 Proxy</span>
-                    </div>
-                    <div v-if="activeRecipe.pd_artifacts.proxy_interface_doc_url" style="font-size:12.5px; margin-bottom:8px;">
-                      <span class="muted">远程归档路径 / 文档链接：</span>
-                      <a :href="activeRecipe.pd_artifacts.proxy_interface_doc_url" target="_blank" class="mono" style="color:#2563eb; word-break:break-all;">{{ activeRecipe.pd_artifacts.proxy_interface_doc_url }}</a>
-                    </div>
-                    <div v-for="(att, ai) in (activeRecipe.pd_artifacts.proxy_interface_docs || [])" :key="'rpd-'+ai" style="display:flex; justify-content:space-between; align-items:center; padding:6px 10px; border:1px solid #e2e8f0; border-radius:6px; margin-bottom:6px; font-size:12px;">
-                      <span class="mono">{{ att.filename }} <span class="muted">({{ formatBytes(att.size_bytes) }})</span></span>
-                      <button type="button" class="btn btn-xs btn-outline" @click="downloadAttachment(att)">下载</button>
-                    </div>
-                    <div v-if="!activeRecipe.pd_artifacts.proxy_interface_doc_url && !(activeRecipe.pd_artifacts.proxy_interface_docs || []).length" class="muted" style="font-size:12px;">暂无 Proxy 接口说明文档</div>
-                  </div>
-                </template>
-                <template v-else>
+                <template v-if="activeRecipe.proxy_mode !== 'custom' && (!activeRecipe.pd_artifacts || activeRecipe.pd_artifacts.proxy_mode !== 'custom')">
                   <div class="deliv-layer-external" v-if="activeRecipe.pd_artifacts">
                     <div class="deliv-layer-head">
                       <div class="deliv-layer-title">1. 容器镜像归档地址</div>
@@ -938,18 +921,31 @@
 
               <!-- Host Env & Cluster Config Tab -->
               <div v-if="recipeRoleTab === 'host_env'">
-                <div v-if="activeRecipe.risk_warnings && activeRecipe.risk_warnings.length" class="alert alert-warn" style="margin-bottom:12px; padding:9px 12px; font-size:12px;">
-                  <b>⚠️ 高危约束与注意事项：</b>
-                  <ul style="margin:4px 0 0; padding-left:18px;">
-                    <li v-for="(rw, ri) in activeRecipe.risk_warnings" :key="ri">{{ rw }}</li>
-                  </ul>
+                <div class="deliv-layer-hosted" style="margin-bottom:12px;">
+                  <div class="deliv-layer-head">
+                    <div class="deliv-layer-title">集群公共环境变量</div>
+                  </div>
+                  <div v-if="!activeRecipeClusterEnvSections.length" class="muted" style="font-size:12px;">暂无集群公共环境变量配置</div>
+                  <div v-for="sec in activeRecipeClusterEnvSections" :key="sec.key" style="margin-bottom:10px;">
+                    <div class="code-wrap">
+                      <div class="code-header">
+                        <span class="mono">{{ sec.filename }} · {{ sec.title }}</span>
+                        <button type="button" class="btn btn-xs btn-primary" @click="copyText(sec.content)">📋 复制代码</button>
+                      </div>
+                      <pre class="code-pre">{{ sec.content }}</pre>
+                    </div>
+                  </div>
                 </div>
                 <div class="deliv-layer-hosted">
                   <div class="deliv-layer-head">
-                    <div class="deliv-layer-title">全局部署配置（环境变量 / 网络 / 预检补丁）</div>
+                    <div class="deliv-layer-title">宿主机环境预检脚本</div>
                   </div>
-                  <div v-if="!activeRecipeGroupedSections.global_config.length" class="muted" style="font-size:12px;">暂无全局配置文件</div>
-                  <div v-for="sec in activeRecipeGroupedSections.global_config" :key="sec.key" style="margin-bottom:10px;">
+                  <div v-if="activeRecipe.preflight_script_url" style="font-size:12.5px; margin-bottom:8px;">
+                    <span class="muted">外部脚本链接：</span>
+                    <a :href="activeRecipe.preflight_script_url" target="_blank" class="mono" style="color:#2563eb; word-break:break-all;">{{ activeRecipe.preflight_script_url }}</a>
+                  </div>
+                  <div v-if="!activeRecipePreflightSections.length && !activeRecipe.preflight_script_url" class="muted" style="font-size:12px;">暂无自定义预检脚本（导出部署包默认使用内置昇腾标准预检脚本）</div>
+                  <div v-for="sec in activeRecipePreflightSections" :key="sec.key" style="margin-bottom:10px;">
                     <div class="code-wrap">
                       <div class="code-header">
                         <span class="mono">{{ sec.filename }} · {{ sec.title }}</span>
@@ -963,20 +959,6 @@
 
               <!-- Verify & Manuals Tab -->
               <div v-if="recipeRoleTab === 'verify_docs'">
-                <div v-if="activeRecipe.manual_doc_url || (activeRecipe.manual_attachments || []).length" class="deliv-layer-hosted" style="margin-bottom:12px;">
-                  <div class="deliv-layer-head">
-                    <div class="deliv-layer-title">指导手册附件</div>
-                  </div>
-                  <div v-if="activeRecipe.manual_doc_url" style="font-size:12.5px; margin-bottom:8px;">
-                    <span class="muted">外部文档链接：</span>
-                    <a :href="activeRecipe.manual_doc_url" target="_blank" class="mono" style="color:#2563eb; word-break:break-all;">{{ activeRecipe.manual_doc_url }}</a>
-                  </div>
-                  <div v-for="(att, ai) in (activeRecipe.manual_attachments || [])" :key="'rm-'+ai" style="display:flex; justify-content:space-between; align-items:center; padding:6px 10px; border:1px solid #e2e8f0; border-radius:6px; margin-bottom:6px; font-size:12px;">
-                    <span class="mono">{{ att.filename }} <span class="muted">({{ formatBytes(att.size_bytes) }})</span></span>
-                    <button type="button" class="btn btn-xs btn-outline" @click="downloadAttachment(att)">下载</button>
-                  </div>
-                </div>
-
                 <div class="deliv-layer-hosted" style="margin-bottom:12px;">
                   <div class="deliv-layer-head">
                     <div class="deliv-layer-title">验收/测试脚本附件</div>
@@ -996,18 +978,18 @@
                   </div>
                 </div>
 
-                <div v-if="activeRecipeGroupedSections.global_verify.length" class="deliv-layer-hosted">
+                <div class="deliv-layer-hosted">
                   <div class="deliv-layer-head">
-                    <div class="deliv-layer-title">内置验收脚本</div>
+                    <div class="deliv-layer-title">指导手册附件</div>
                   </div>
-                  <div v-for="sec in activeRecipeGroupedSections.global_verify" :key="sec.key" style="margin-bottom:10px;">
-                    <div class="code-wrap">
-                      <div class="code-header">
-                        <span class="mono">{{ sec.filename }} · {{ sec.title }}</span>
-                        <button type="button" class="btn btn-xs btn-primary" @click="copyText(sec.content)">📋 复制代码</button>
-                      </div>
-                      <pre class="code-pre">{{ sec.content }}</pre>
-                    </div>
+                  <div v-if="activeRecipe.manual_doc_url" style="font-size:12.5px; margin-bottom:8px;">
+                    <span class="muted">外部文档链接：</span>
+                    <a :href="activeRecipe.manual_doc_url" target="_blank" class="mono" style="color:#2563eb; word-break:break-all;">{{ activeRecipe.manual_doc_url }}</a>
+                  </div>
+                  <div v-if="!(activeRecipe.manual_attachments || []).length && !activeRecipe.manual_doc_url" class="muted" style="font-size:12px;">暂无指导手册附件</div>
+                  <div v-for="(att, ai) in (activeRecipe.manual_attachments || [])" :key="'rm-'+ai" style="display:flex; justify-content:space-between; align-items:center; padding:6px 10px; border:1px solid #e2e8f0; border-radius:6px; margin-bottom:6px; font-size:12px;">
+                    <span class="mono">{{ att.filename }} <span class="muted">({{ formatBytes(att.size_bytes) }})</span></span>
+                    <button type="button" class="btn btn-xs btn-outline" @click="downloadAttachment(att)">下载</button>
                   </div>
                 </div>
               </div>
@@ -1658,10 +1640,7 @@
           </div>
 
           <div class="bl-section" style="margin-bottom:0;">
-            <h4>集群全局环境变量与部署约束</h4>
-            <div v-if="detailPractice.risk_notes" class="alert alert-amber" style="margin-bottom:12px; white-space:pre-line;">
-              <b>⚠️ 高危部署约束与注意事项</b><br/>{{ detailPractice.risk_notes }}
-            </div>
+            <h4>集群全局环境变量</h4>
             <div v-if="!detailClusterEnvDeliverables.length" class="muted" style="font-size:12px;">暂无集群全局环境变量配置</div>
             <div v-for="d in detailClusterEnvDeliverables" :key="d.id" style="margin-bottom:10px;">
               <div class="code-wrap">
@@ -1784,21 +1763,6 @@
                   <span class="muted" style="margin-left:6px;">({{ formatBytes(att.size_bytes) }})</span>
                 </span>
                 <button type="button" class="btn btn-xs btn-outline" @click="downloadAttachment(att)">下载</button>
-              </div>
-            </div>
-
-            <div v-if="detailDeliverablesByRole.global_verify.length" class="deliv-layer-hosted" style="margin-bottom:12px;">
-              <div class="deliv-layer-head">
-                <div class="deliv-layer-title">内置验收脚本</div>
-              </div>
-              <div v-for="d in detailDeliverablesByRole.global_verify" :key="d.id" style="margin-bottom:10px;">
-                <div class="code-wrap">
-                  <div class="code-header">
-                    <span class="mono">{{ d.filename }} · {{ d.title }}</span>
-                    <button type="button" class="btn btn-xs btn-primary" @click="copyText(d.content)">📋 复制代码</button>
-                  </div>
-                  <pre class="code-pre">{{ d.content }}</pre>
-                </div>
               </div>
             </div>
 
@@ -3439,6 +3403,6 @@
 <script src="/assets/model-registry-store.js?v=20261229-01"></script>
 <script src="/assets/model-registry.js?v=20261229-06"></script>
 <script src="/assets/hardware-registry.js?v=20261229-07"></script>
-<script src="/assets/app.js?v=20261230-03"></script>
+<script src="/assets/app.js?v=20261230-04"></script>
 </body>
 </html>

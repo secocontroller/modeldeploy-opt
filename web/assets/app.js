@@ -799,9 +799,59 @@ const app = createApp({
       });
       return g;
     },
+    activeRecipeClusterEnvSections() {
+      const g = this.activeRecipeGroupedSections;
+      return (g.global_config || []).filter(sec => {
+        const k = `${sec.filename || ''} ${sec.title || ''} ${sec.key || ''}`.toLowerCase();
+        return !k.includes('preflight') && !k.includes('预检');
+      });
+    },
+    activeRecipePreflightSections() {
+      const g = this.activeRecipeGroupedSections;
+      return (g.global_config || []).filter(sec => {
+        const k = `${sec.filename || ''} ${sec.title || ''} ${sec.key || ''}`.toLowerCase();
+        return k.includes('preflight') || k.includes('预检');
+      });
+    },
+    activeRecipeLatencyText() {
+      const r = this.activeRecipe;
+      if (!r) return '—';
+      const v2 = r.recipe_v2 || {};
+      const bt = (v2.metadata && v2.metadata.business_type) || 'text_gen';
+      const sla = (v2.target && v2.target.sla_expected) || {};
+      if (bt === 'image_gen' || bt === 'video_gen') {
+        return sla.e2e_latency_s ? `E2E ${sla.e2e_latency_s}s` : '—';
+      }
+      if (bt === 'audio_interactive') {
+        const parts = [];
+        if (sla.ttfa_ms) parts.push(`TTFA ${sla.ttfa_ms}ms`);
+        if (sla.rtf) parts.push(`RTF ${sla.rtf}`);
+        return parts.length ? parts.join(' · ') : '—';
+      }
+      return `TTFT ${r.expected_ttft_ms}ms · TPOT ${r.expected_tpot_ms}ms`;
+    },
+    activeRecipeThroughputText() {
+      const r = this.activeRecipe;
+      if (!r) return '—';
+      const v2 = r.recipe_v2 || {};
+      const bt = (v2.metadata && v2.metadata.business_type) || 'text_gen';
+      const sla = (v2.target && v2.target.sla_expected) || {};
+      if (bt === 'image_gen') {
+        return sla.images_per_min ? `${sla.images_per_min} 张/分钟` : (sla.qps ? `${sla.qps} QPS` : '—');
+      }
+      if (bt === 'video_gen') {
+        return sla.videos_per_min ? `${sla.videos_per_min} 条/分钟` : (sla.qps ? `${sla.qps} QPS` : '—');
+      }
+      if (bt === 'audio_interactive') {
+        return sla.qps ? `${sla.qps} QPS` : '—';
+      }
+      return r.expected_throughput_tps ? `${Number(r.expected_throughput_tps).toFixed(0)} tok/s` : '—';
+    },
     activeRecipeRoleTabs() {
       if (!this.activeRecipe) return [];
       const g = this.activeRecipeGroupedSections;
+      const hostFilled = !!(this.activeRecipe.preflight_script_url || this.activeRecipeClusterEnvSections.length || this.activeRecipePreflightSections.length);
+      const verifyFilled = !!(this.activeRecipe.manual_doc_url || this.activeRecipe.verify_script_url || (this.activeRecipe.verify_attachments || []).length || (this.activeRecipe.manual_attachments || []).length);
       if (this.isActiveRecipePDDisagg) {
         const pd = this.activeRecipe.pd_artifacts || {};
         const tabs = [
@@ -814,14 +864,14 @@ const app = createApp({
         if (this.isActiveRecipeMemcache) {
           tabs.push({ key: 'kv_pool', label: 'KV池化 (Memcache)', filled: g.kv_pool.length > 0 });
         }
-        tabs.push({ key: 'host_env', label: '宿主机与集群配置', filled: !!(this.hasHostRequirements(this.activeRecipe.host_requirements) || (this.activeRecipe.risk_warnings || []).length || g.global_config.length) });
-        tabs.push({ key: 'verify_docs', label: '验收测试与手册', filled: !!(this.activeRecipe.manual_doc_url || this.activeRecipe.verify_script_url || (this.activeRecipe.verify_attachments || []).length || (this.activeRecipe.manual_attachments || []).length || g.global_verify.length) });
+        tabs.push({ key: 'host_env', label: '宿主机与集群配置', filled: hostFilled });
+        tabs.push({ key: 'verify_docs', label: '验收测试与手册', filled: verifyFilled });
         return tabs;
       }
       return [
         { key: 'colocated', label: '推理服务节点', filled: !!(this.activeRecipe.image_uri || g.colocated.length) },
-        { key: 'host_env', label: '宿主机与集群配置', filled: !!(this.hasHostRequirements(this.activeRecipe.host_requirements) || (this.activeRecipe.risk_warnings || []).length || g.global_config.length) },
-        { key: 'verify_docs', label: '验收测试与手册', filled: !!(this.activeRecipe.manual_doc_url || this.activeRecipe.verify_script_url || (this.activeRecipe.verify_attachments || []).length || (this.activeRecipe.manual_attachments || []).length || g.global_verify.length) }
+        { key: 'host_env', label: '宿主机与集群配置', filled: hostFilled },
+        { key: 'verify_docs', label: '验收测试与手册', filled: verifyFilled }
       ];
     },
     modelFamilies() {

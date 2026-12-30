@@ -669,6 +669,23 @@ func GenerateRecipe(req model.RecommendRequest, cand model.MatchCandidate, deliv
 		}
 	}
 
+	// Ensure every active role always has a canonical docker run command for consistent display & export.
+	if isPDDisaggregatedMode(b.DeployMode) {
+		if rawPrefillDocker == "" {
+			rawPrefillDocker = renderCanonicalDockerRun("prefill", &containerConfigSpec{}, "")
+		}
+		if rawDecodeDocker == "" {
+			rawDecodeDocker = renderCanonicalDockerRun("decode", &containerConfigSpec{}, "")
+		}
+		if effectiveProxyMode != "custom" && rawProxyDocker == "" {
+			rawProxyDocker = renderCanonicalDockerRun("proxy", &containerConfigSpec{}, "")
+		}
+	} else {
+		if rawColocatedDocker == "" {
+			rawColocatedDocker = renderCanonicalDockerRun("colocated", &containerConfigSpec{}, "")
+		}
+	}
+
 	renderStr := func(s, key string) string {
 		if s == "" {
 			return ""
@@ -2303,6 +2320,9 @@ launch_container() {
   if [ -n "${orig_vis}" ] && [ -n "${VISIBLE_DEVICES:-}" ] && [ "${orig_vis}" != "${VISIBLE_DEVICES}" ]; then
     cmd_str="${cmd_str//ASCEND_VISIBLE_DEVICES=${orig_vis}/ASCEND_VISIBLE_DEVICES=${VISIBLE_DEVICES}}"
     cmd_str="${cmd_str//ASCEND_RT_VISIBLE_DEVICES=${orig_vis}/ASCEND_RT_VISIBLE_DEVICES=${VISIBLE_DEVICES}}"
+  fi
+  if [ "${role}" != "proxy" ] && [ -n "${VISIBLE_DEVICES:-}" ] && ! printf '%%s' "${cmd_str}" | grep -q 'ASCEND_.*VISIBLE_DEVICES='; then
+    cmd_str="${cmd_str/docker run /docker run -e ASCEND_VISIBLE_DEVICES=${VISIBLE_DEVICES} }"
   fi
   if [ -n "${orig_shm}" ] && [ -n "${SHM_SIZE:-}" ] && [ "${orig_shm}" != "${SHM_SIZE}" ]; then
     cmd_str="${cmd_str//--shm-size=${orig_shm}/--shm-size=${SHM_SIZE}}"
