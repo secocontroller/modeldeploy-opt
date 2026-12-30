@@ -816,6 +816,29 @@ func GenerateRecipe(req model.RecommendRequest, cand model.MatchCandidate, deliv
 		nvmeDev = "/dev/nvme0n1"
 	}
 
+	dockerWeightDir := strings.TrimSpace(effWeightDir)
+	if dockerWeightDir == "" || isRemoteArchiveURI(dockerWeightDir) {
+		dockerWeightDir = "${BUNDLE_ROOT}/weights"
+	}
+	renderDockerStr := func(s, key string) string {
+		if s == "" {
+			return ""
+		}
+		out := renderPlaceholders(s, prefillIP, decodeIP, proxyIP, nicName, dockerWeightDir, effImageURI, pdArtifacts, adaptedMaxLen, targetNodes, targetNPUs, inLen, outLen, conc, targetTTFT, targetTPOT)
+		out = applySceneParamOverrides(out, key, req)
+		if restrictImage {
+			for _, u := range origImages {
+				out = strings.ReplaceAll(out, u, effImageURI)
+			}
+		}
+		if restrictWeight {
+			for _, u := range origWeights {
+				out = strings.ReplaceAll(out, u, dockerWeightDir)
+			}
+		}
+		return out
+	}
+
 	deployCtx := &model.BundleDeployContext{
 		PrefillHostIP:       prefillIP,
 		DecodeHostIP:        decodeIP,
@@ -832,10 +855,10 @@ func GenerateRecipe(req model.RecommendRequest, cand model.MatchCandidate, deliv
 		ShmSize:             shmSize,
 		DedicatedNVMeDevice: nvmeDev,
 		ServedModelName:     servedModel,
-		PrefillDockerArgs:   renderStr(rawPrefillDocker, "prefill_docker"),
-		DecodeDockerArgs:    renderStr(rawDecodeDocker, "decode_docker"),
-		ProxyDockerArgs:     renderStr(rawProxyDocker, "proxy_docker"),
-		ColocatedDockerArgs: renderStr(rawColocatedDocker, "colocated_docker"),
+		PrefillDockerArgs:   renderDockerStr(rawPrefillDocker, "prefill_docker"),
+		DecodeDockerArgs:    renderDockerStr(rawDecodeDocker, "decode_docker"),
+		ProxyDockerArgs:     renderDockerStr(rawProxyDocker, "proxy_docker"),
+		ColocatedDockerArgs: renderDockerStr(rawColocatedDocker, "colocated_docker"),
 		PreflightScript:     renderStr(rawPreflight, "preflight"),
 		DeployConfig:        renderStr(rawDeployCfg, "deploy_config"),
 	}

@@ -759,11 +759,14 @@
                   </div>
                 </div>
                 <div v-if="activeRecipe.deploy_context && activeRecipe.deploy_context.prefill_docker_args" class="deliv-layer-hosted" style="margin-bottom:10px;">
-                  <div class="deliv-layer-head">
-                    <div class="deliv-layer-title">2. 运行镜像脚本（docker run）</div>
-                    <button type="button" class="btn btn-xs btn-primary" @click="copyText(activeRecipe.deploy_context.prefill_docker_args)">📋 复制脚本</button>
+                  <div class="deliv-layer-head" style="cursor:pointer; user-select:none;" :style="{ marginBottom: dockerRunExpanded ? '8px' : '0' }" @click="dockerRunExpanded = !dockerRunExpanded">
+                    <div class="deliv-layer-title">{{ dockerRunExpanded ? '▾' : '▸' }} 2. 运行镜像脚本（docker run）</div>
+                    <div style="display:flex; align-items:center; gap:8px;">
+                      <button type="button" class="btn btn-xs btn-primary" @click.stop="copyText(formatDockerRunScript(activeRecipe.deploy_context.prefill_docker_args))">📋 复制脚本</button>
+                      <span class="muted" style="font-size:12px;">{{ dockerRunExpanded ? '收起' : '展开' }}</span>
+                    </div>
                   </div>
-                  <div class="code-wrap"><pre class="code-pre">{{ activeRecipe.deploy_context.prefill_docker_args }}</pre></div>
+                  <div v-show="dockerRunExpanded" class="code-wrap"><pre class="code-pre">{{ formatDockerRunScript(activeRecipe.deploy_context.prefill_docker_args) }}</pre></div>
                 </div>
                 <div class="deliv-layer-hosted">
                   <div class="deliv-layer-head">
@@ -794,11 +797,14 @@
                   </div>
                 </div>
                 <div v-if="activeRecipe.deploy_context && activeRecipe.deploy_context.decode_docker_args" class="deliv-layer-hosted" style="margin-bottom:10px;">
-                  <div class="deliv-layer-head">
-                    <div class="deliv-layer-title">2. 运行镜像脚本（docker run）</div>
-                    <button type="button" class="btn btn-xs btn-primary" @click="copyText(activeRecipe.deploy_context.decode_docker_args)">📋 复制脚本</button>
+                  <div class="deliv-layer-head" style="cursor:pointer; user-select:none;" :style="{ marginBottom: dockerRunExpanded ? '8px' : '0' }" @click="dockerRunExpanded = !dockerRunExpanded">
+                    <div class="deliv-layer-title">{{ dockerRunExpanded ? '▾' : '▸' }} 2. 运行镜像脚本（docker run）</div>
+                    <div style="display:flex; align-items:center; gap:8px;">
+                      <button type="button" class="btn btn-xs btn-primary" @click.stop="copyText(formatDockerRunScript(activeRecipe.deploy_context.decode_docker_args))">📋 复制脚本</button>
+                      <span class="muted" style="font-size:12px;">{{ dockerRunExpanded ? '收起' : '展开' }}</span>
+                    </div>
                   </div>
-                  <div class="code-wrap"><pre class="code-pre">{{ activeRecipe.deploy_context.decode_docker_args }}</pre></div>
+                  <div v-show="dockerRunExpanded" class="code-wrap"><pre class="code-pre">{{ formatDockerRunScript(activeRecipe.deploy_context.decode_docker_args) }}</pre></div>
                 </div>
                 <div class="deliv-layer-hosted">
                   <div class="deliv-layer-head">
@@ -830,11 +836,14 @@
                     </div>
                   </div>
                   <div v-if="activeRecipe.deploy_context && activeRecipe.deploy_context.proxy_docker_args" class="deliv-layer-hosted" style="margin-bottom:10px;">
-                    <div class="deliv-layer-head">
-                      <div class="deliv-layer-title">2. 运行镜像脚本（docker run）</div>
-                      <button type="button" class="btn btn-xs btn-primary" @click="copyText(activeRecipe.deploy_context.proxy_docker_args)">📋 复制脚本</button>
+                    <div class="deliv-layer-head" style="cursor:pointer; user-select:none;" :style="{ marginBottom: dockerRunExpanded ? '8px' : '0' }" @click="dockerRunExpanded = !dockerRunExpanded">
+                      <div class="deliv-layer-title">{{ dockerRunExpanded ? '▾' : '▸' }} 2. 运行镜像脚本（docker run）</div>
+                      <div style="display:flex; align-items:center; gap:8px;">
+                        <button type="button" class="btn btn-xs btn-primary" @click.stop="copyText(formatDockerRunScript(activeRecipe.deploy_context.proxy_docker_args))">📋 复制脚本</button>
+                        <span class="muted" style="font-size:12px;">{{ dockerRunExpanded ? '收起' : '展开' }}</span>
+                      </div>
                     </div>
-                    <div class="code-wrap"><pre class="code-pre">{{ activeRecipe.deploy_context.proxy_docker_args }}</pre></div>
+                    <div v-show="dockerRunExpanded" class="code-wrap"><pre class="code-pre">{{ formatDockerRunScript(activeRecipe.deploy_context.proxy_docker_args) }}</pre></div>
                   </div>
                   <div class="deliv-layer-hosted">
                     <div class="deliv-layer-head">
@@ -885,11 +894,14 @@
                   </div>
                 </div>
                 <div v-if="activeRecipe.deploy_context && activeRecipe.deploy_context.colocated_docker_args" class="deliv-layer-hosted" style="margin-bottom:10px;">
-                  <div class="deliv-layer-head">
-                    <div class="deliv-layer-title">2. 运行镜像脚本（docker run）</div>
-                    <button type="button" class="btn btn-xs btn-primary" @click="copyText(activeRecipe.deploy_context.colocated_docker_args)">📋 复制脚本</button>
+                  <div class="deliv-layer-head" style="cursor:pointer; user-select:none;" :style="{ marginBottom: dockerRunExpanded ? '8px' : '0' }" @click="dockerRunExpanded = !dockerRunExpanded">
+                    <div class="deliv-layer-title">{{ dockerRunExpanded ? '▾' : '▸' }} 2. 运行镜像脚本（docker run）</div>
+                    <div style="display:flex; align-items:center; gap:8px;">
+                      <button type="button" class="btn btn-xs btn-primary" @click.stop="copyText(formatDockerRunScript(activeRecipe.deploy_context.colocated_docker_args))">📋 复制脚本</button>
+                      <span class="muted" style="font-size:12px;">{{ dockerRunExpanded ? '收起' : '展开' }}</span>
+                    </div>
                   </div>
-                  <div class="code-wrap"><pre class="code-pre">{{ activeRecipe.deploy_context.colocated_docker_args }}</pre></div>
+                  <div v-show="dockerRunExpanded" class="code-wrap"><pre class="code-pre">{{ formatDockerRunScript(activeRecipe.deploy_context.colocated_docker_args) }}</pre></div>
                 </div>
                 <div class="deliv-layer-hosted">
                   <div class="deliv-layer-head">
@@ -3392,6 +3404,6 @@
 <script src="/assets/model-registry-store.js?v=20261229-01"></script>
 <script src="/assets/model-registry.js?v=20261230-02"></script>
 <script src="/assets/hardware-registry.js?v=20261229-07"></script>
-<script src="/assets/app.js?v=20261230-10"></script>
+<script src="/assets/app.js?v=20261230-11"></script>
 </body>
 </html>

@@ -795,4 +795,15 @@ func TestRecipeWeightURINeverOverwrittenByLocalWeightDir(t *testing.T) {
 			t.Fatalf("cluster.env missing %q:\n%s", want, envText)
 		}
 	}
+
+	// Empty req.WeightDir with remote b.WeightURI must mount ${BUNDLE_ROOT}/weights in docker run preview
+	recDefault := GenerateRecipe(model.RecommendRequest{
+		ChipModel:   "Ascend 950DT",
+		NodeCount:   1,
+		TotalNPUs:   4,
+		ServicePort: 18091,
+	}, model.MatchCandidate{Baseline: bl}, nil, nil)
+	if recDefault.DeployContext == nil || !strings.Contains(recDefault.DeployContext.ColocatedDockerArgs, "${BUNDLE_ROOT}/weights:/models:ro") || strings.Contains(recDefault.DeployContext.ColocatedDockerArgs, "https://") {
+		t.Fatalf("expected docker run preview to mount ${BUNDLE_ROOT}/weights:/models:ro without remote URL, got: %+v", recDefault.DeployContext)
+	}
 }

@@ -25,6 +25,7 @@ const app = createApp({
       recipeWorkbenchTab: 'deploy',
       recipeDetailView: 'items',
       recipeRoleTab: 'prefill',
+      dockerRunExpanded: false,
       recProgress: { visible: false, running: false, hasError: false, steps: [] },
       msmodelingStatus: null,
       simJob: null,
@@ -2148,6 +2149,69 @@ const app = createApp({
       if (f === 'LIKELY_PASS') return 'SLA 预计达标';
       if (f === 'NEEDS_TUNING') return '需微调达标';
       return 'SLA 存在缺口';
+    },
+
+    formatDockerRunScript(raw) {
+      const s = String(raw || '').trim();
+      if (!s) return '';
+      if (s.includes('\n')) return s;
+      const tokens = [];
+      let cur = '';
+      let quote = null;
+      for (let i = 0; i < s.length; i++) {
+        const ch = s[i];
+        if (quote) {
+          cur += ch;
+          if (ch === quote && s[i - 1] !== '\\') quote = null;
+        } else if (ch === '"' || ch === "'") {
+          quote = ch;
+          cur += ch;
+        } else if (/\s/.test(ch)) {
+          if (cur) { tokens.push(cur); cur = ''; }
+        } else {
+          cur += ch;
+        }
+      }
+      if (cur) tokens.push(cur);
+      if (tokens.length <= 2) return s;
+
+      const valueFlags = new Set([
+        '-v', '--volume', '-e', '--env', '--env-file', '--ulimit',
+        '--device', '--name', '--shm-size', '--network', '--net',
+        '-p', '--publish', '-w', '--workdir', '--entrypoint',
+        '--runtime', '--ipc', '--pid', '--user', '-u',
+        '--cap-add', '--security-opt', '--mount', '--gpus'
+      ]);
+      const lines = [];
+      let i = 0;
+      if (tokens[0] === 'docker' && tokens[1] === 'run') {
+        const head = ['docker', 'run'];
+        i = 2;
+        while (i < tokens.length && /^-[a-zA-Z]+$/.test(tokens[i]) && !valueFlags.has(tokens[i])) {
+          head.push(tokens[i]);
+          i++;
+        }
+        lines.push(head.join(' '));
+      }
+      while (i < tokens.length) {
+        const tok = tokens[i];
+        if (tok.startsWith('-')) {
+          if (tok.includes('=')) {
+            lines.push('  ' + tok);
+            i++;
+          } else if (valueFlags.has(tok) && i + 1 < tokens.length) {
+            lines.push('  ' + tok + ' ' + tokens[i + 1]);
+            i += 2;
+          } else {
+            lines.push('  ' + tok);
+            i++;
+          }
+        } else {
+          lines.push('  ' + tokens.slice(i).join(' '));
+          break;
+        }
+      }
+      return lines.join(' \\\n');
     },
 
     async copyText(text) {
