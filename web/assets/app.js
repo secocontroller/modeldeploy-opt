@@ -723,6 +723,48 @@ const app = createApp({
       if (!this.activeRecipe || !this.activeRecipe.sections) return null;
       return this.activeRecipe.sections.find(s => s.key === this.activeRecipeTab) || this.activeRecipe.sections[0];
     },
+    activeRecipeYAMLText() {
+      const r = this.activeRecipe;
+      if (!r) return '';
+      if (String(r.recipe_yaml || '').trim()) {
+        return String(r.recipe_yaml).trim();
+      }
+      const header = '# AscendRecipe Declarative Deployment Recipe (ascendrecipe.io/v2)\n' +
+        '# Host-independent single source of truth; customize runtime IPs/NIC/ports/paths in config/cluster.env only.\n';
+      if (r.recipe_v2 && typeof r.recipe_v2 === 'object') {
+        return header + this.toYAMLText(r.recipe_v2, 0);
+      }
+      const fallback = {
+        api_version: 'ascendrecipe.io/v2',
+        metadata: {
+          recipe_id: r.recipe_id || '',
+          generated_at: r.generated_at || '',
+          source_baseline_code: r.source_baseline_code || ''
+        },
+        target: {
+          model_name: r.model_name || '',
+          model_variant: r.model_variant || '',
+          hardware: r.target_hardware || '',
+          deploy_mode: r.deploy_mode || '',
+          proxy_mode: r.proxy_mode || '',
+          topology_summary: r.topology_summary || ''
+        },
+        artifacts: {
+          image_uri: r.image_uri || '',
+          weight_uri: r.weight_uri || '',
+          quantization: r.quantization || '',
+          kv_cache_dtype: r.kv_cache_dtype || ''
+        },
+        deploy_context: r.deploy_context || {},
+        sections: (r.sections || []).map(s => ({
+          key: s.key || '',
+          title: s.title || '',
+          filename: s.filename || '',
+          content: s.content || ''
+        }))
+      };
+      return header + this.toYAMLText(fallback, 0);
+    },
     isActiveRecipePDDisagg() {
       const m = String((this.activeRecipe && this.activeRecipe.deploy_mode) || '').toLowerCase();
       return m.includes('pd-disagg') || m.includes('pd-memcache') || m.includes('pd分离');
@@ -1696,12 +1738,62 @@ const app = createApp({
       });
     },
 
+    toYAMLText(val, indent = 0) {
+      const pad = '  '.repeat(indent);
+      if (val === null || val === undefined) return 'null';
+      if (typeof val === 'boolean' || typeof val === 'number') return String(val);
+      if (typeof val === 'string') {
+        if (val.includes('\n')) {
+          const lines = val.replace(/\r\n/g, '\n').split('\n');
+          return '|\n' + lines.map(l => '  '.repeat(indent + 1) + l).join('\n');
+        }
+        if (val === '' || /[:#\[\]{}&*!|>'"%@`\s]|^(?:true|false|null|yes|no|on|off|~|\d)/i.test(val)) {
+          return JSON.stringify(val);
+        }
+        return val;
+      }
+      if (Array.isArray(val)) {
+        if (!val.length) return '[]';
+        return val.map(item => {
+          if (item && typeof item === 'object' && !Array.isArray(item)) {
+            const entries = Object.entries(item).filter(([, v]) => v !== undefined);
+            if (!entries.length) return pad + '- {}';
+            return entries.map(([k, v], i) => {
+              const prefix = i === 0 ? pad + '- ' : pad + '  ';
+              if (v && typeof v === 'object' && (!Array.isArray(v) || v.length)) {
+                return `${prefix}${k}:\n${this.toYAMLText(v, indent + 2)}`;
+              }
+              return `${prefix}${k}: ${this.toYAMLText(v, indent + 1)}`;
+            }).join('\n');
+          }
+          if (Array.isArray(item) && item.length) {
+            return `${pad}-\n${this.toYAMLText(item, indent + 1)}`;
+          }
+          return `${pad}- ${this.toYAMLText(item, indent + 1)}`;
+        }).join('\n');
+      }
+      if (typeof val === 'object') {
+        const entries = Object.entries(val).filter(([, v]) => v !== undefined && v !== null);
+        if (!entries.length) return '{}';
+        return entries.map(([k, v]) => {
+          if (v && typeof v === 'object') {
+            if (Array.isArray(v) && !v.length) return `${pad}${k}: []`;
+            if (!Array.isArray(v) && !Object.keys(v).length) return `${pad}${k}: {}`;
+            return `${pad}${k}:\n${this.toYAMLText(v, indent + 1)}`;
+          }
+          return `${pad}${k}: ${this.toYAMLText(v, indent)}`;
+        }).join('\n');
+      }
+      return String(val);
+    },
+
     downloadRecipeYAML() {
-      if (!this.activeRecipe || !this.activeRecipe.recipe_yaml) {
+      const yamlText = this.activeRecipeYAMLText;
+      if (!this.activeRecipe || !yamlText) {
         this.showToast('当前配方暂无 recipe.yaml 内容');
         return;
       }
-      const blob = new Blob([this.activeRecipe.recipe_yaml], { type: 'text/yaml;charset=utf-8' });
+      const blob = new Blob([yamlText], { type: 'text/yaml;charset=utf-8' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
