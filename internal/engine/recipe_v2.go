@@ -747,10 +747,9 @@ func BuildRecipeV2(recipe *model.DeploymentRecipe, baseline *model.ScenarioBasel
 	return &model.RecipeV2{
 		APIVersion: "ascendrecipe.io/v2",
 		Metadata: model.RecipeV2Metadata{
-			SourceBaselineCode: recipe.SourceBaselineCode,
-			BusinessType:       bt,
-			CustomerName:       recipe.CustomerName,
-			FromSimulation:     recipe.FromSimulation,
+			BusinessType:   bt,
+			CustomerName:   recipe.CustomerName,
+			FromSimulation: recipe.FromSimulation,
 		},
 		Target: model.RecipeV2Target{
 			Model: model.RecipeV2Model{

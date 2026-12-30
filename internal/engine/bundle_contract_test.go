@@ -210,13 +210,19 @@ func TestBundleContractAndLifecycle(t *testing.T) {
 		}
 	}
 
-	// 4. Verify recipe.yaml contains key immutable metadata
+	// 4. Verify recipe.yaml contains key immutable metadata (baseline lineage lives in manifest.json)
+	if mf.SourceBaselineCode != "BL-CONTRACT-950PR-PD" {
+		t.Fatalf("manifest.json source_baseline_code mismatch: %q", mf.SourceBaselineCode)
+	}
 	ryBytes, _ := os.ReadFile(filepath.Join(root, "recipe.yaml"))
 	ry := string(ryBytes)
-	for _, want := range []string{`api_version: ascendrecipe.io/v2`, "BL-CONTRACT-950PR-PD", "DeepSeek-V4.1-Flash", "pd_disaggregated"} {
+	for _, want := range []string{`api_version: ascendrecipe.io/v2`, "DeepSeek-V4.1-Flash", "pd_disaggregated"} {
 		if !strings.Contains(ry, want) {
 			t.Fatalf("recipe.yaml missing %q:\n%s", want, ry)
 		}
+	}
+	if strings.Contains(ry, "source_baseline_code:") {
+		t.Fatalf("recipe.yaml should omit source_baseline_code:\n%s", ry)
 	}
 
 	// 5. bash -n syntax check on every .sh script

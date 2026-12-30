@@ -18,7 +18,7 @@ type RecipeV2 struct {
 type RecipeV2Metadata struct {
 	RecipeID           string            `json:"recipe_id,omitempty" yaml:"recipe_id,omitempty"`
 	GeneratedAt        string            `json:"generated_at,omitempty" yaml:"generated_at,omitempty"`
-	SourceBaselineCode string            `json:"source_baseline_code" yaml:"source_baseline_code"`
+	SourceBaselineCode string            `json:"source_baseline_code,omitempty" yaml:"source_baseline_code,omitempty"`
 	Maturity           string            `json:"maturity,omitempty" yaml:"maturity,omitempty"`
 	BusinessType       string            `json:"business_type" yaml:"business_type"`
 	ReuseScope         string            `json:"reuse_scope,omitempty" yaml:"reuse_scope,omitempty"`

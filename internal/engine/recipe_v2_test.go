@@ -74,7 +74,7 @@ func TestBuildRecipeV2AndMultiEngineRenderers(t *testing.T) {
 	if strings.Contains(yamlText, "host_hdk:") {
 		t.Fatalf("expected artifacts.host_hdk removed from recipe.yaml:\n%s", yamlText)
 	}
-	for _, forbid := range []string{"recipe_id:", "generated_at:", "maturity:", "reuse_scope:", "script_override:", "preflight_script:", "rpc_port:", "visible_devices:", "${BUNDLE_ROOT}"} {
+	for _, forbid := range []string{"recipe_id:", "generated_at:", "source_baseline_code:", "maturity:", "reuse_scope:", "script_override:", "preflight_script:", "rpc_port:", "visible_devices:", "${BUNDLE_ROOT}"} {
 		if strings.Contains(yamlText, forbid) {
 			t.Fatalf("expected %q removed from pure immutable recipe.yaml:\n%s", forbid, yamlText)
 		}
