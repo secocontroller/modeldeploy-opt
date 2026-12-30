@@ -522,7 +522,46 @@
           </div>
         </div>
 
-        <!-- Zone 3: Recipe Workbench (1 Conclusion Bar + 2 Primary Tabs) -->
+        <!-- Simulation Recommended Config Adjustments Card (above Deployment Recipe) -->
+        <div v-if="simAppliedRecipe && simAdjustDiffs.length" class="card" style="margin-bottom:14px; border:1px solid #fde68a; background:#fffbeb;">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; margin-bottom:10px;">
+            <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+              <b style="font-size:14px; color:#92400e;">仿真建议配置调整</b>
+              <span class="badge badge-amber">{{ simAdjustDiffs.length }} 项调整</span>
+              <span class="badge" :class="useSimRecommendations ? 'badge-green' : 'badge-gray'">
+                {{ useSimRecommendations ? '已采纳仿真建议' : '已使用基线原始配置' }}
+              </span>
+            </div>
+            <label style="display:inline-flex; align-items:center; gap:6px; margin:0; cursor:pointer; font-size:12.5px; font-weight:600; color:#78350f;">
+              <input type="checkbox" v-model="useSimRecommendations" @change="onToggleSimRecommendations" />
+              <span>采纳仿真建议配置</span>
+            </label>
+          </div>
+          <div class="table-wrap" style="background:#fff; border-radius:8px;">
+            <table>
+              <thead>
+                <tr>
+                  <th style="width:150px;">配置项</th>
+                  <th>基线原始值</th>
+                  <th>仿真建议调整值</th>
+                  <th>调整依据</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="(d, idx) in simAdjustDiffs" :key="'sim-adj-'+idx">
+                  <td><b>{{ d.item }}</b></td>
+                  <td :style="useSimRecommendations ? 'color:#64748b;' : 'font-weight:600; color:#0f172a;'">{{ d.baseline_val }}</td>
+                  <td>
+                    <span class="badge" :class="useSimRecommendations ? 'badge-blue' : 'badge-gray'" :style="useSimRecommendations ? 'white-space:normal;' : 'white-space:normal; text-decoration:line-through; opacity:0.75;'">{{ d.sim_val }}</span>
+                  </td>
+                  <td class="muted">{{ d.reason }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Zone 3: Recipe Workbench -->
         <div v-if="activeRecipe" id="rec-recipe-workbench" class="card">
           <div class="rec-workbench-head">
             <div class="rec-wb-top">
@@ -570,86 +609,8 @@
             </div>
           </div>
 
-          <!-- Primary 2-Tab Bar -->
-          <div class="rec-main-tabs">
-            <button type="button" class="rec-main-tab" :class="{active: recipeWorkbenchTab === 'deploy' || !activeRecipe.from_simulation}" @click="recipeWorkbenchTab = 'deploy'">
-              📦 部署交付件与脚本
-            </button>
-            <button v-if="activeRecipe.from_simulation" type="button" class="rec-main-tab" :class="{active: recipeWorkbenchTab === 'sim_report'}" title="查看仿真配置差异" @click="recipeWorkbenchTab = 'sim_report'">
-              📊 仿真寻优报告与配置差异
-              <span class="badge badge-amber" style="margin-left:4px;">{{ (activeRecipe.sim_diffs || []).length }} 项调整</span>
-            </button>
-          </div>
-
-          <!-- TAB 2: Simulation Optimization Report & Baseline Diff (zero repetition of top KPIs) -->
-          <div v-if="activeRecipe.from_simulation && recipeWorkbenchTab === 'sim_report'" class="sim-report-wrap">
-            <div class="sim-diff-card" style="margin-bottom:0;">
-              <div class="sim-diff-head">
-                <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
-                  <span>仿真寻优报告（对比原基线 {{ activeRecipe.source_baseline_code }}）</span>
-                  <span v-if="activeRecipe.simulation && activeRecipe.simulation.mode" class="badge badge-blue">{{ simModeLabel(activeRecipe.simulation.mode) }}</span>
-                  <span v-if="activeRecipe.simulation && activeRecipe.simulation.backend_mode" class="badge badge-gray mono">{{ simBackendLabel(activeRecipe.simulation.backend_mode) }}</span>
-                  <span v-if="activeRecipe.simulation && activeRecipe.simulation.remote_job_id" class="muted mono" style="font-size:11px; font-weight:500;">Job {{ activeRecipe.simulation.remote_job_id }}</span>
-                  <span v-if="activeRecipe.simulation && activeRecipe.simulation.elapsed_sec" class="muted mono" style="font-size:11px; font-weight:500;">耗时 {{ Number(activeRecipe.simulation.elapsed_sec).toFixed(1) }}s</span>
-                </div>
-                <span class="badge badge-amber">共 {{ (activeRecipe.sim_diffs || []).length }} 项调整</span>
-              </div>
-
-              <!-- 1. Baseline vs Simulation Config Diff Table (TOP) -->
-              <div v-if="activeRecipe.sim_diffs && activeRecipe.sim_diffs.length" class="sim-result-section">
-                <div class="sim-section-subhead">1. 与基线原始配置差异</div>
-                <div class="table-wrap">
-                  <table>
-                    <thead>
-                      <tr>
-                        <th style="width:140px;">配置项</th>
-                        <th>原基线配置</th>
-                        <th>仿真寻优后配置</th>
-                        <th>寻优依据</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      <tr v-for="(d, idx) in activeRecipe.sim_diffs" :key="idx">
-                        <td><b>{{ d.item }}</b></td>
-                        <td class="muted">{{ d.baseline_val }}</td>
-                        <td><span class="badge badge-blue" style="white-space:normal;">{{ d.sim_val }}</span></td>
-                        <td class="muted">{{ d.reason }}</td>
-                      </tr>
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-
-              <!-- 2. Extra Deep Metrics (not repeated in top KPI strip) -->
-              <div v-if="activeRecipe.simulation && formatSimExtraMetrics(activeRecipe.simulation).length" class="sim-result-section">
-                <div class="sim-section-subhead">2. 仿真深度指标补充</div>
-                <div class="sim-result-grid">
-                  <div v-for="(item, idx) in formatSimExtraMetrics(activeRecipe.simulation)" :key="'ext-' + idx" class="sim-result-item" :class="{'is-wide': item.wide, 'is-highlight': item.highlight}">
-                    <span class="sim-result-k">{{ item.label }}</span>
-                    <span class="sim-result-v" :class="{'mono': item.mono}">{{ item.value }}</span>
-                  </div>
-                </div>
-              </div>
-
-              <!-- 3. Core Simulation Input Parameters -->
-              <div v-if="activeRecipe.simulation && activeRecipe.simulation.input_params && formatSimInputParams(activeRecipe.simulation.input_params, true).length" class="sim-result-section">
-                <div class="sim-section-subhead">3. 核心仿真输入参数</div>
-                <div class="sim-param-grid">
-                  <div v-for="p in formatSimInputParams(activeRecipe.simulation.input_params, true)" :key="'res-p-' + p.key" class="sim-param-chip">
-                    <span class="sim-param-k">{{ p.label }}</span>
-                    <span class="sim-param-v">{{ p.value }}</span>
-                  </div>
-                </div>
-                <details style="margin-top:8px;">
-                  <summary style="cursor:pointer; font-size:12px; color:#475569;">查看完整 msModeling JSON 参数 (POST /api/jobs)</summary>
-                  <pre class="code-box mono" style="margin-top:6px; max-height:240px; overflow:auto; font-size:11.5px;">{{ JSON.stringify(activeRecipe.simulation.input_params, null, 2) }}</pre>
-                </details>
-              </div>
-            </div>
-          </div>
-
-          <!-- TAB 1: Deployment Deliverables & Scripts (Default) -->
-          <div v-show="recipeWorkbenchTab === 'deploy' || !activeRecipe.from_simulation">
+          <!-- Deployment Deliverables & Scripts -->
+          <div>
           <!-- Customer-specific Redaction Warning -->
           <div v-if="activeRecipe.reuse_scope === 'customer_specific'" class="alert alert-amber" style="margin-bottom:12px;">
             <b>⚠️ 客户定制基线（{{ activeRecipe.customer_name || '客户私有' }}）：</b>
@@ -3421,6 +3382,6 @@
 <script src="/assets/model-registry-store.js?v=20261229-01"></script>
 <script src="/assets/model-registry.js?v=20261229-06"></script>
 <script src="/assets/hardware-registry.js?v=20261229-07"></script>
-<script src="/assets/app.js?v=20261230-07"></script>
+<script src="/assets/app.js?v=20261230-08"></script>
 </body>
 </html>

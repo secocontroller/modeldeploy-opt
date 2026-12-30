@@ -30,6 +30,9 @@ const app = createApp({
       simJob: null,
       simJobExpanded: true,
       simPollTimer: null,
+      useSimRecommendations: true,
+      simAppliedRecipe: null,
+      baseFallbackRecipe: null,
       selectedRecCompareIds: [],
       gapInspectCandidate: null,
       recForm: {
@@ -800,6 +803,9 @@ const app = createApp({
       });
       return g;
     },
+    simAdjustDiffs() {
+      return (this.simAppliedRecipe && Array.isArray(this.simAppliedRecipe.sim_diffs)) ? this.simAppliedRecipe.sim_diffs : [];
+    },
     activeRecipeClusterEnvSections() {
       const g = this.activeRecipeGroupedSections;
       return (g.global_config || []).filter(sec => {
@@ -1433,13 +1439,18 @@ const app = createApp({
       this.showClusterParams = !!(recipe && recipe.reuse_scope === 'customer_specific');
       this.recipeWorkbenchTab = 'deploy';
       this.simDiffExpanded = false;
-      this.activeRecipe = {
+      const normalized = {
         ...recipe,
         from_simulation: !!recipe.from_simulation,
         sim_note: recipe.sim_note || '',
         sim_diffs: recipe.sim_diffs || [],
         simulation: recipe.simulation || null
       };
+      this.activeRecipe = normalized;
+      if (useSim) {
+        this.simAppliedRecipe = normalized;
+        this.useSimRecommendations = true;
+      }
       if (useSim && recipe.simulation) {
         cand.sim_result = {
           ttft_p90_ms: recipe.expected_ttft_ms,
@@ -1716,9 +1727,74 @@ const app = createApp({
       return parts.length ? parts.join('；') : '存在模型或偏好配置差异';
     },
 
+    async onToggleSimRecommendations() {
+      if (!this.selectedCandidate) return;
+      if (this.useSimRecommendations) {
+        if (this.simAppliedRecipe) {
+          this.selectedRecipeMode = 'sim';
+          this.activeRecipe = this.simAppliedRecipe;
+          if (this.activeRecipe.sections && this.activeRecipe.sections.length) {
+            this.activeRecipeTab = this.activeRecipe.sections[0].key;
+          }
+          const validKeys = this.activeRecipeRoleTabs.map(t => t.key);
+          if (!validKeys.includes(this.recipeRoleTab)) {
+            this.recipeRoleTab = this.isActiveRecipePDDisagg ? 'prefill' : 'colocated';
+          }
+          this.showToast('已切回仿真寻优建议配方');
+        }
+        return;
+      }
+      if (this.baseFallbackRecipe) {
+        this.selectedRecipeMode = 'direct';
+        this.activeRecipe = this.baseFallbackRecipe;
+        if (this.activeRecipe.sections && this.activeRecipe.sections.length) {
+          this.activeRecipeTab = this.activeRecipe.sections[0].key;
+        }
+        const validKeys = this.activeRecipeRoleTabs.map(t => t.key);
+        if (!validKeys.includes(this.recipeRoleTab)) {
+          this.recipeRoleTab = this.isActiveRecipePDDisagg ? 'prefill' : 'colocated';
+        }
+        this.showToast('已切换回基线原始配置');
+        return;
+      }
+      this.recLoading = true;
+      try {
+        const baseRec = await this.apiFetch('/api/v1/recommend/recipe', {
+          method: 'POST',
+          body: JSON.stringify(this.buildRecPayload({ baseline_id: this.selectedCandidate.baseline.id, use_simulation: false }))
+        });
+        this.applySceneParamsToRecipe(baseRec);
+        this.baseFallbackRecipe = {
+          ...baseRec,
+          from_simulation: false,
+          sim_note: '',
+          sim_diffs: [],
+          simulation: null
+        };
+        this.selectedRecipeMode = 'direct';
+        this.activeRecipe = this.baseFallbackRecipe;
+        if (this.activeRecipe.sections && this.activeRecipe.sections.length) {
+          this.activeRecipeTab = this.activeRecipe.sections[0].key;
+        }
+        const validKeys = this.activeRecipeRoleTabs.map(t => t.key);
+        if (!validKeys.includes(this.recipeRoleTab)) {
+          this.recipeRoleTab = this.isActiveRecipePDDisagg ? 'prefill' : 'colocated';
+        }
+        this.showToast('已取消采纳仿真建议，切换为基线原始配置');
+      } catch (e) {
+        this.useSimRecommendations = true;
+        this.showToast('获取基线原始配置失败: ' + e.message);
+      } finally {
+        this.recLoading = false;
+      }
+    },
+
     async runRecommend() {
       this.recLoading = true;
       this.activeRecipe = null;
+      this.simAppliedRecipe = null;
+      this.baseFallbackRecipe = null;
+      this.useSimRecommendations = true;
       this.selectedCandidate = null;
       this.selectedRecipeMode = '';
       this.selectedRecCompareIds = [];
@@ -1917,6 +1993,9 @@ const app = createApp({
       this.recipeDetailView = 'items';
       this.selectedCandidate = cand;
       this.selectedRecipeMode = useSim ? 'sim' : 'direct';
+      this.simAppliedRecipe = null;
+      this.baseFallbackRecipe = null;
+      this.useSimRecommendations = true;
       if (!useSim) {
         this.simJob = null;
         await this.selectCandidate(cand);
