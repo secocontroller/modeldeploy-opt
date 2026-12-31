@@ -2660,3 +2660,206 @@ tr:hover td { background: #fafcff; }
     padding-left: 0;
   }
 }
+
+/* ==================== HARDWARE SIZING VIEW ==================== */
+.sizing-hw-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.sizing-hw-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 9px;
+  border: 1px solid #cbd5e1;
+  border-radius: 7px;
+  background: #ffffff;
+  font-size: 11.5px;
+  color: #334155;
+  cursor: pointer;
+  margin: 0;
+  user-select: none;
+}
+.sizing-hw-chip.is-selected {
+  border-color: #2563eb;
+  background: #eff6ff;
+  color: #1d4ed8;
+  font-weight: 600;
+}
+.sizing-hw-chip.is-disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.sizing-task-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 9px;
+}
+.sizing-reason-box {
+  font-size: 12px;
+  line-height: 1.5;
+  color: #334155;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 7px;
+  padding: 8px 10px;
+  margin: 8px 0 10px;
+}
+
+.sizing-hw-multiselect {
+  position: relative;
+  width: 100%;
+}
+.sizing-hw-trigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-height: 36px;
+  padding: 4px 10px;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  background: #ffffff;
+  cursor: pointer;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+.sizing-hw-trigger:hover {
+  border-color: #94a3b8;
+}
+.sizing-hw-trigger.is-open {
+  border-color: #2563eb;
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
+}
+.sizing-hw-trigger-tags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  flex: 1;
+  min-width: 0;
+}
+.sizing-hw-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 220px;
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  color: #1d4ed8;
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sizing-hw-tag-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sizing-hw-tag-x {
+  border: none;
+  background: transparent;
+  color: #3b82f6;
+  cursor: pointer;
+  padding: 0 1px;
+  font-size: 13px;
+  line-height: 1;
+}
+.sizing-hw-tag-x:hover {
+  color: #1e40af;
+}
+.sizing-hw-dropdown {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  z-index: 60;
+  background: #ffffff;
+  border: 1px solid #cbd5e1;
+  border-radius: 10px;
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.14);
+  overflow: hidden;
+}
+.sizing-hw-dropdown-head {
+  padding: 8px 10px;
+  border-bottom: 1px solid #e2e8f0;
+  background: #f8fafc;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.sizing-hw-dropdown-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11.5px;
+  color: #64748b;
+}
+.sizing-hw-dropdown-list {
+  max-height: 240px;
+  overflow-y: auto;
+  padding: 4px;
+}
+.sizing-hw-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 9px;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 12px;
+  color: #1e293b;
+  margin: 0;
+}
+.sizing-hw-option:hover {
+  background: #f1f5f9;
+}
+.sizing-hw-option.is-selected {
+  background: #eff6ff;
+  color: #1d4ed8;
+}
+.sizing-hw-option.is-disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.sizing-hw-option.is-disabled:hover {
+  background: transparent;
+}
+.sizing-task-prog {
+  min-width: 140px;
+}
+.sizing-task-prog-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  margin-bottom: 3px;
+}
+.sizing-task-prog-track {
+  height: 5px;
+  background: #e2e8f0;
+  border-radius: 999px;
+  overflow: hidden;
+}
+.sizing-task-prog-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: #2563eb;
+  transition: width 0.25s ease;
+}
+.sizing-task-prog-fill.is-succeeded {
+  background: #16a34a;
+}
+.sizing-task-prog-fill.is-failed {
+  background: #dc2626;
+}
+.sizing-task-prog-fill.is-pruned {
+  background: #94a3b8;
+}

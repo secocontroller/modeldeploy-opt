@@ -33,6 +33,35 @@ const app = createApp({
       simPollTimer: null,
       useSimRecommendations: true,
       simAppliedRecipe: null,
+
+      // Hardware Sizing (multi-hardware parallel msModeling evaluation)
+      sizingLoading: false,
+      showSizingAdvanced: false,
+      sizingTasksExpanded: false,
+      sizingHwDropdownOpen: false,
+      sizingHwSearch: '',
+      sizingPollTimer: null,
+      sizingJob: null,
+      sizingDetailRec: null,
+      sizingForm: {
+        model_query: 'DeepSeek-V4.1-Flash',
+        candidate_card_ids: [],
+        input_len: 16384,
+        output_len: 1024,
+        target_ttft_ms: 150,
+        target_tpot_ms: 10,
+        target_qps: 4,
+        prefix_cache_hit_ratio: 0,
+        quantize_linear: '',
+        quantize_attention: '',
+        speculative_method: '',
+        num_speculative_tokens: 4,
+        allow_pd_disagg: true,
+        allow_heterogeneous_pd: true,
+        sort_preference: 'min_cards',
+        max_concurrency: 4,
+        fast_mode: false
+      },
       baseFallbackRecipe: null,
       selectedRecCompareIds: [],
       gapInspectCandidate: null,
@@ -722,9 +751,27 @@ const app = createApp({
         models: { title: '模型档案库', sub: '' },
         hardware: { title: '设备档案库', sub: '' },
         baselines: { title: '模型场景基线库', sub: '沉淀已验证的商用/实验场景基线、交付形态拓扑与实测 SLA 指标' },
-        recommend: { title: '模型场景配方寻优', sub: '输入目标模型、昇腾设备与 SLA 要求，自动匹配已发布基线并生成可执行部署配方' }
+        sizing: { title: '硬件选型评估', sub: '基于模型、负载与 SLA 要求，多任务并行调用 msModeling 评估最优同构/异构硬件组合' },
+        recommend: { title: '场景配方寻优', sub: '输入目标模型、昇腾设备与 SLA 要求，自动匹配已发布基线并生成可执行部署配方' }
       };
       return map[this.activeView] || map.models;
+    },
+    filteredSizingHardwareList() {
+      const q = String(this.sizingHwSearch || '').trim().toLowerCase();
+      const list = this.hardwareList || [];
+      if (!q) return list;
+      return list.filter(h =>
+        String(h.card_name || '').toLowerCase().includes(q) ||
+        String(h.chip_model || '').toLowerCase().includes(q) ||
+        String(h.sim_hardware_name || '').toLowerCase().includes(q)
+      );
+    },
+    selectedSizingCards() {
+      const ids = new Set(this.sizingForm.candidate_card_ids || []);
+      return (this.hardwareList || []).filter(h => ids.has(h.id));
+    },
+    supportedSizingCardCount() {
+      return (this.hardwareList || []).filter(h => h.has_operator_profile).length;
     },
     currentRecipeSection() {
       if (!this.activeRecipe || !this.activeRecipe.sections) return null;
@@ -954,8 +1001,20 @@ const app = createApp({
     if (window.ModelRegistryStore) {
       this.registrySnapshot = window.ModelRegistryStore.load();
     }
+    this._sizingHwClickOutside = (e) => {
+      if (this.sizingHwDropdownOpen && !(e.target && e.target.closest && e.target.closest('.sizing-hw-multiselect'))) {
+        this.sizingHwDropdownOpen = false;
+      }
+    };
+    document.addEventListener('click', this._sizingHwClickOutside);
     await this.refreshAll();
     this.fetchMSModelingHealth();
+  },
+  beforeUnmount() {
+    if (this._sizingHwClickOutside) {
+      document.removeEventListener('click', this._sizingHwClickOutside);
+    }
+    this.stopSizingPolling();
   },
 
   methods: {
@@ -996,7 +1055,176 @@ const app = createApp({
           this.recForm.card_id = match.id;
           this.recForm.chip_model = match.chip_model;
         }
+        if (!this.sizingForm.candidate_card_ids || !this.sizingForm.candidate_card_ids.length) {
+          this.sizingForm.candidate_card_ids = this.hardwareList.filter(h => h.has_operator_profile).map(h => h.id);
+        }
       }
+    },
+
+    stopSizingPolling() {
+      if (this.sizingPollTimer) {
+        clearInterval(this.sizingPollTimer);
+        this.sizingPollTimer = null;
+      }
+    },
+    sizingStageLabel(stage) {
+      if (stage === 'disagg_prefill') return 'Prefill';
+      if (stage === 'disagg_decode') return 'Decode';
+      return '混部';
+    },
+    sizingTaskStatusLabel(st) {
+      const m = {
+        pruned: '已剪枝',
+        pending: '待执行',
+        running: '仿真中',
+        succeeded: '已完成',
+        no_feasible: '无可行解',
+        failed: '失败',
+        cancelled: '已取消'
+      };
+      return m[st] || st;
+    },
+    sizingTaskBadgeClass(st) {
+      if (st === 'succeeded') return 'badge-green';
+      if (st === 'running' || st === 'pending') return 'badge-blue';
+      if (st === 'failed' || st === 'no_feasible') return 'badge-red';
+      return 'badge-gray';
+    },
+    toggleSizingCard(cardId) {
+      const arr = Array.isArray(this.sizingForm.candidate_card_ids) ? [...this.sizingForm.candidate_card_ids] : [];
+      const idx = arr.indexOf(cardId);
+      if (idx >= 0) {
+        arr.splice(idx, 1);
+      } else {
+        arr.push(cardId);
+      }
+      this.sizingForm.candidate_card_ids = arr;
+    },
+    selectAllSizingCards() {
+      this.sizingForm.candidate_card_ids = (this.hardwareList || []).filter(h => h.has_operator_profile).map(h => h.id);
+    },
+    clearSizingCards() {
+      this.sizingForm.candidate_card_ids = [];
+    },
+    sizingTaskProgressPct(tk) {
+      if (!tk) return 0;
+      if (typeof tk.progress === 'number' && !Number.isNaN(tk.progress)) {
+        return Math.max(0, Math.min(100, Math.round(tk.progress * 100)));
+      }
+      if (['succeeded', 'no_feasible', 'failed', 'pruned'].includes(tk.status)) return 100;
+      return 0;
+    },
+    async runHardwareSizing() {
+      this.stopSizingPolling();
+      if (!String(this.sizingForm.model_query || '').trim()) {
+        this.showToast('请输入或选择目标模型');
+        return;
+      }
+      if (!this.sizingForm.candidate_card_ids || !this.sizingForm.candidate_card_ids.length) {
+        this.showToast('请至少选择一款候选昇腾设备');
+        return;
+      }
+      this.sizingLoading = true;
+      this.sizingDetailRec = null;
+      this.sizingTasksExpanded = true;
+      this.sizingHwDropdownOpen = false;
+      const payload = {
+        model_query: String(this.sizingForm.model_query || '').trim(),
+        candidate_card_ids: this.sizingForm.candidate_card_ids,
+        input_len: Math.max(128, Number(this.sizingForm.input_len) || 8192),
+        output_len: Math.max(64, Number(this.sizingForm.output_len) || 1024),
+        target_ttft_ms: Math.max(1, Number(this.sizingForm.target_ttft_ms) || 150),
+        target_tpot_ms: Math.max(0.5, Number(this.sizingForm.target_tpot_ms) || 10),
+        target_qps: Math.max(0, Number(this.sizingForm.target_qps) || 0),
+        prefix_cache_hit_ratio: Math.max(0, Math.min(0.99, Number(this.sizingForm.prefix_cache_hit_ratio) || 0)),
+        quantize_linear: (this.sizingForm.quantize_linear || '').trim(),
+        quantize_attention: (this.sizingForm.quantize_attention || '').trim(),
+        speculative_method: (this.sizingForm.speculative_method || '').trim(),
+        num_speculative_tokens: Math.max(0, Number(this.sizingForm.num_speculative_tokens) || 0),
+        allow_pd_disagg: !!this.sizingForm.allow_pd_disagg,
+        allow_heterogeneous_pd: !!this.sizingForm.allow_heterogeneous_pd,
+        sort_preference: this.sizingForm.sort_preference || 'min_cards',
+        max_concurrency: Math.max(1, Math.min(6, Number(this.sizingForm.max_concurrency) || 4)),
+        fast_mode: !!this.sizingForm.fast_mode
+      };
+      try {
+        const job = await this.apiFetch('/api/v1/sizing/jobs', {
+          method: 'POST',
+          body: JSON.stringify(payload)
+        });
+        this.sizingJob = job;
+        this.sizingPollTimer = setInterval(async () => {
+          if (!this.sizingJob || !this.sizingJob.job_id) {
+            this.stopSizingPolling();
+            return;
+          }
+          try {
+            const st = await this.apiFetch('/api/v1/sizing/jobs/' + encodeURIComponent(this.sizingJob.job_id));
+            this.sizingJob = st;
+            if (st.status === 'succeeded' || st.status === 'failed' || st.status === 'cancelled') {
+              this.stopSizingPolling();
+              this.sizingLoading = false;
+              if (st.status === 'succeeded') {
+                const count = (st.recommendations || []).length;
+                this.showToast(count > 0 ? `已完成硬件选型评估，产出 ${count} 套推荐方案` : '评估完成，当前约束下未找到可行方案');
+              } else if (st.status === 'failed') {
+                this.showToast('硬件选型失败: ' + (st.error || '请查看任务明细'));
+              }
+            }
+          } catch (pollErr) {
+            this.stopSizingPolling();
+            this.sizingLoading = false;
+            this.sizingJob = { ...(this.sizingJob || {}), status: 'failed', error: pollErr.message };
+          }
+        }, this.sizingForm.fast_mode ? 400 : 1200);
+      } catch (e) {
+        this.sizingLoading = false;
+        this.sizingJob = { status: 'failed', progress_text: '硬件选型启动失败', error: e.message, tasks: [] };
+        this.showToast('启动选型失败: ' + e.message);
+      }
+    },
+    async cancelSizingJob() {
+      if (!this.sizingJob || !this.sizingJob.job_id) return;
+      this.stopSizingPolling();
+      try {
+        const res = await this.apiFetch('/api/v1/sizing/jobs/' + encodeURIComponent(this.sizingJob.job_id) + '/cancel', {
+          method: 'POST'
+        });
+        this.sizingJob = res;
+        this.showToast('已请求取消硬件选型任务');
+      } catch (e) {
+        this.showToast('取消失败: ' + e.message);
+      } finally {
+        this.sizingLoading = false;
+      }
+    },
+    applySizingToRecommend(rec) {
+      if (!rec) return;
+      this.recForm.model_query = this.sizingForm.model_query;
+      this.recForm.business_type = 'text_gen';
+      this.recForm.input_len = Number(this.sizingForm.input_len) || 8192;
+      this.recForm.output_len = Number(this.sizingForm.output_len) || 1024;
+      this.recForm.target_ttft_ms = Number(this.sizingForm.target_ttft_ms) || 150;
+      this.recForm.target_tpot_ms = Number(this.sizingForm.target_tpot_ms) || 10;
+      this.recForm.target_qps = Number(this.sizingForm.target_qps) || 0;
+      this.recForm.prefix_cache_hit_ratio = Number(this.sizingForm.prefix_cache_hit_ratio) || 0;
+      this.recForm.fast_mode = !!this.sizingForm.fast_mode;
+      const targetCardId = rec.mode === 'aggregation' ? rec.card_id : (rec.decode_card_id || rec.prefill_card_id || rec.card_id);
+      const card = (this.hardwareList || []).find(h => h.id === targetCardId);
+      if (card) {
+        this.recForm.card_id = card.id;
+        this.recForm.chip_model = card.chip_model;
+      }
+      const total = Math.max(1, Number(rec.total_devices) || 8);
+      const perNode = total >= 8 && total % 8 === 0 ? 8 : total;
+      this.recForm.node_count = Math.max(1, Math.ceil(total / perNode));
+      this.recForm.cards_per_node = perNode;
+      this.recForm.total_npus = this.recForm.node_count * perNode;
+      this.activeView = 'recommend';
+      this.$nextTick(() => {
+        this.runRecommend();
+      });
+      this.showToast(`已将「${rec.tag}」选型带入配方寻优`);
     },
 
     openHardwareCreate() {

@@ -684,7 +684,7 @@ func BuildThroughputOptimizerWebParams(spec *ThroughputOptimizerSpec) map[string
 	if spec.PrefixCacheRate > 0 {
 		params["prefix-cache-hit-rate"] = spec.PrefixCacheRate
 	}
-	if spec.TargetQPS > 0 {
+	if spec.TargetQPS > 0 && spec.Mode != "disagg_prefill" && spec.Mode != "disagg_decode" {
 		params["target-qps"] = spec.TargetQPS
 	}
 	if spec.Compile {

@@ -112,3 +112,7 @@
    - 若用户 SLA 是 P90，应先折算成均值预算再限定仿真：`均值上限 = P90上限 / k`，`k = 基线P90 / 基线Avg`。本库种子数据里 TTFT 的 k 大约在 1.20–1.25。
    - 若用户 SLA 是 P50，P50 通常低于平均值，直接把 P50 当作均值上限会偏严；没有分布模型时，只能把仿真均值结果标为风险提示，最终仍以实机 P50/P90 验收。
    - ServingCast YAML 仿真可以给出 P90，但当前「基于仿真生成配方」走的是 throughput-optimizer，拿不到分位数。
+22. **本机 msModeling 部署在 WSL Ubuntu 用户目录，Web UI 不会随系统自动拉起**：
+   - 安装根目录是 `/home/vllm/msmodeling`，venv 为 `/home/vllm/msmodeling/.venv`，CLI 入口 `/home/vllm/.local/bin/msmodeling`，Web 启动脚本 `/home/vllm/.local/bin/msmodeling-web`。
+   - 启动前需保证 `web_ui/frontend/node_modules` 存在；缺失时用 `/home/vllm/msmodeling/node/bin` 下的 Node 22 执行 `npm install --no-audit --no-fund`。
+   - 服务起来后前端 `http://127.0.0.1:5173`、后端 `http://127.0.0.1:8000`。ModBaseLib 会优先走 HTTP；HTTP 不可达时回退 CLI。

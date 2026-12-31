@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>AscendRecipe · 昇腾模型推理基线与配方寻优平台</title>
-  <link rel="stylesheet" href="/assets/styles.css?v=20261230-02" />
+  <link rel="stylesheet" href="/assets/styles.css?v=20261230-04" />
   <script src="/assets/vendor/vue.global.prod.js"></script>
 </head>
 <body>
@@ -23,8 +23,11 @@
         <span>📚 模型场景基线库</span>
         <span class="nav-count">{{ stats.baseline_count || 0 }}</span>
       </div>
+      <div class="nav-item" :class="{active: activeView === 'sizing'}" @click="activeView = 'sizing'">
+        <span>🧭 硬件选型评估</span>
+      </div>
       <div class="nav-item" :class="{active: activeView === 'recommend'}" @click="activeView = 'recommend'">
-        <span>🚀 模型场景配方寻优</span>
+        <span>🚀 场景配方寻优</span>
       </div>
 
       <div class="nav-divider"></div>
@@ -997,6 +1000,393 @@
             </div>
             </template>
           </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== VIEW: HARDWARE SIZING ==================== -->
+      <section v-if="activeView === 'sizing'">
+        <!-- Zone 1: Sizing Scenario Form -->
+        <div class="card">
+          <div class="card-header" style="margin-bottom:12px;">
+            <h2 class="card-title">🧭 硬件选型场景配置</h2>
+            <button class="btn btn-primary" :disabled="sizingLoading" @click="runHardwareSizing">
+              {{ sizingLoading ? '并行评估中...' : '🚀 开始硬件选型' }}
+            </button>
+          </div>
+
+          <div class="rec-core-grid">
+            <div class="form-group">
+              <label>目标模型</label>
+              <input class="form-control" v-model="sizingForm.model_query" list="rec-model-datalist" placeholder="输入或选择模型名称" />
+            </div>
+
+            <div class="form-group">
+              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
+                <label style="margin:0;">候选硬件范围（多选）</label>
+                <label style="display:inline-flex; align-items:center; gap:5px; margin:0; font-size:11.5px; font-weight:600; color:#334155; cursor:pointer;">
+                  <input type="checkbox" v-model="sizingForm.allow_heterogeneous_pd" :disabled="!sizingForm.allow_pd_disagg" />
+                  <span>允许异构 PD 分离</span>
+                </label>
+              </div>
+              <div class="sizing-hw-multiselect">
+                <div class="sizing-hw-trigger" :class="{'is-open': sizingHwDropdownOpen}" @click="sizingHwDropdownOpen = !sizingHwDropdownOpen">
+                  <div class="sizing-hw-trigger-tags">
+                    <span v-if="!selectedSizingCards.length" class="muted" style="font-size:12.5px;">
+                      请选择候选硬件（共 {{ supportedSizingCardCount }} 款支持仿真）
+                    </span>
+                    <template v-else>
+                      <span v-for="c in selectedSizingCards.slice(0, 2)" :key="'sz-tag-'+c.id" class="sizing-hw-tag" :title="c.card_name">
+                        <span class="sizing-hw-tag-text mono">{{ c.card_name }}</span>
+                        <button type="button" class="sizing-hw-tag-x" @click.stop="toggleSizingCard(c.id)" title="移除">×</button>
+                      </span>
+                      <span v-if="selectedSizingCards.length > 2" class="badge badge-blue mono" style="font-size:11px;">
+                        +{{ selectedSizingCards.length - 2 }}
+                      </span>
+                    </template>
+                  </div>
+                  <div style="display:flex; align-items:center; gap:6px; flex-shrink:0;">
+                    <button v-if="selectedSizingCards.length" type="button" class="sizing-hw-tag-x" @click.stop="clearSizingCards" title="清空已选">×</button>
+                    <span class="muted" style="font-size:11px;">{{ sizingHwDropdownOpen ? '▴' : '▾' }}</span>
+                  </div>
+                </div>
+                <div v-if="sizingHwDropdownOpen" class="sizing-hw-dropdown" @click.stop>
+                  <div class="sizing-hw-dropdown-head">
+                    <input class="form-control" style="height:30px; font-size:12px;" v-model="sizingHwSearch" placeholder="搜索设备名称 / 芯片型号 / 仿真画像..." />
+                    <div class="sizing-hw-dropdown-actions">
+                      <span>已选 <b class="mono">{{ selectedSizingCards.length }}</b> / {{ supportedSizingCardCount }} 款</span>
+                      <div style="display:flex; gap:6px;">
+                        <button type="button" class="btn btn-xs btn-outline" @click="selectAllSizingCards">全选可用</button>
+                        <button type="button" class="btn btn-xs btn-outline" @click="clearSizingCards">清空</button>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="sizing-hw-dropdown-list">
+                    <label v-for="h in filteredSizingHardwareList" :key="'sz-opt-'+h.id" class="sizing-hw-option"
+                           :class="{'is-selected': (sizingForm.candidate_card_ids || []).includes(h.id), 'is-disabled': !h.has_operator_profile}">
+                      <div style="display:flex; align-items:center; gap:8px; min-width:0; flex:1;">
+                        <input type="checkbox" :checked="(sizingForm.candidate_card_ids || []).includes(h.id)" :disabled="!h.has_operator_profile" @change="toggleSizingCard(h.id)" />
+                        <div style="min-width:0;">
+                          <div class="mono" style="font-weight:500; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">{{ h.card_name }}</div>
+                          <div class="muted mono" style="font-size:10.5px;">
+                            {{ h.chip_model }}<span v-if="h.hbm_capacity_gb"> · {{ h.hbm_capacity_gb }}G</span><span v-if="h.sim_hardware_name"> · {{ h.sim_hardware_name }}</span>
+                          </div>
+                        </div>
+                      </div>
+                      <span v-if="!h.has_operator_profile" class="badge badge-gray" style="font-size:10px; flex-shrink:0;">未适配</span>
+                    </label>
+                    <div v-if="!filteredSizingHardwareList.length" class="muted" style="text-align:center; padding:14px; font-size:12px;">
+                      无匹配的硬件设备
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="form-group">
+              <label>推理负载（输入 / 输出）</label>
+              <div class="rec-inline-2">
+                <div class="rec-sub-field">
+                  <span class="rec-sub-label">输入长度 (Tokens)</span>
+                  <input type="number" class="form-control" v-model.number="sizingForm.input_len" min="128" placeholder="如 16384" />
+                </div>
+                <div class="rec-sub-field">
+                  <span class="rec-sub-label">输出长度 (Tokens)</span>
+                  <input type="number" class="form-control" v-model.number="sizingForm.output_len" min="64" placeholder="如 1024" />
+                </div>
+              </div>
+            </div>
+
+            <div class="form-group">
+              <label>SLA 要求（TTFT / TPOT / QPS）</label>
+              <div class="rec-inline-3">
+                <div class="rec-sub-field">
+                  <span class="rec-sub-label">TTFT (ms)</span>
+                  <input type="number" class="form-control" v-model.number="sizingForm.target_ttft_ms" min="10" placeholder="如 150" />
+                </div>
+                <div class="rec-sub-field">
+                  <span class="rec-sub-label">TPOT (ms)</span>
+                  <input type="number" class="form-control" v-model.number="sizingForm.target_tpot_ms" min="1" step="0.5" placeholder="如 10" />
+                </div>
+                <div class="rec-sub-field">
+                  <span class="rec-sub-label">QPS (req/s)</span>
+                  <input type="number" class="form-control" v-model.number="sizingForm.target_qps" min="0" step="0.5" placeholder="如 4" />
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="rec-options-row" style="display:flex; align-items:center; gap:16px; flex-wrap:wrap;">
+            <button type="button" class="btn btn-sm btn-outline" @click="showSizingAdvanced = !showSizingAdvanced">
+              ⚙️ 高级寻优参数 {{ showSizingAdvanced ? '▾' : '▸' }}
+            </button>
+            <label style="display:inline-flex; align-items:center; gap:6px; margin:0; cursor:pointer; font-weight:600; color:#334155; font-size:12.5px;"
+                   title="使用与真实 msModeling 1:1 一致的输入参数和输出结构进行秒级模拟，便于快速验证选型流程">
+              <input type="checkbox" v-model="sizingForm.fast_mode" />
+              <span>⚡ 快速仿真模式（Mock）</span>
+            </label>
+          </div>
+
+          <div v-if="showSizingAdvanced" class="rec-advanced-box">
+            <div class="grid-4" style="gap:12px;">
+              <div class="form-group">
+                <label>前缀缓存命中率 (0~0.99)</label>
+                <input type="number" class="form-control" v-model.number="sizingForm.prefix_cache_hit_ratio" min="0" max="0.99" step="0.05" placeholder="0" />
+              </div>
+              <div class="form-group">
+                <label>线性层量化</label>
+                <select class="form-control" v-model="sizingForm.quantize_linear">
+                  <option value="">自动（按硬件能力）</option>
+                  <option value="MXFP4">MXFP4</option>
+                  <option value="FP8">FP8</option>
+                  <option value="W8A8_DYNAMIC">W8A8_DYNAMIC</option>
+                  <option value="W4A8_DYNAMIC">W4A8_DYNAMIC</option>
+                  <option value="DISABLED">DISABLED</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label>KV Cache 量化</label>
+                <select class="form-control" v-model="sizingForm.quantize_attention">
+                  <option value="">自动</option>
+                  <option value="FP8">FP8</option>
+                  <option value="INT8">INT8</option>
+                  <option value="DISABLED">DISABLED</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label>排序偏好</label>
+                <select class="form-control" v-model="sizingForm.sort_preference">
+                  <option value="min_cards">总卡数最少</option>
+                  <option value="min_nodes">节点数最少</option>
+                  <option value="max_efficiency">单卡吞吐效率最高</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label>投机解码策略</label>
+                <select class="form-control" v-model="sizingForm.speculative_method">
+                  <option value="">不启用</option>
+                  <option value="mtp">MTP</option>
+                  <option value="dspark">DSpark</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label>投机 Token 数</label>
+                <input type="number" class="form-control" v-model.number="sizingForm.num_speculative_tokens" min="1" max="7" :disabled="!sizingForm.speculative_method" />
+              </div>
+              <div class="form-group">
+                <label>并行任务数</label>
+                <input type="number" class="form-control" v-model.number="sizingForm.max_concurrency" min="1" max="6" />
+              </div>
+              <div class="form-group" style="display:flex; align-items:flex-end;">
+                <label style="display:inline-flex; align-items:center; gap:6px; margin:0 0 8px; cursor:pointer; font-weight:600; font-size:12.5px;">
+                  <input type="checkbox" v-model="sizingForm.allow_pd_disagg" />
+                  <span>允许 PD 分离评估</span>
+                </label>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Zone 2: Live Parallel Progress Banner -->
+        <div v-if="sizingJob" class="sim-job-banner" :class="'is-' + sizingJob.status">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap;">
+            <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+              <span class="badge" :class="sizingJob.status==='succeeded' ? 'badge-green' : (sizingJob.status==='running'||sizingJob.status==='pending' ? 'badge-blue' : (sizingJob.status==='failed' ? 'badge-red' : 'badge-gray'))">
+                {{ sizingJob.status==='succeeded' ? '评估完成' : (sizingJob.status==='running'||sizingJob.status==='pending' ? '并行评估中' : (sizingJob.status==='cancelled' ? '已取消' : '失败')) }}
+              </span>
+              <span v-if="sizingJob.backend_mode" class="badge badge-gray mono">{{ simBackendLabel(sizingJob.backend_mode) }}</span>
+              <span style="font-size:12.5px; font-weight:600;">{{ sizingJob.progress_text }}</span>
+              <span v-if="sizingJob.elapsed_sec" class="muted mono" style="font-size:12px;">已耗时 {{ Number(sizingJob.elapsed_sec).toFixed(1) }}s</span>
+            </div>
+            <div style="display:flex; gap:8px; align-items:center;">
+              <button v-if="sizingJob.status==='pending' || sizingJob.status==='running'" type="button" class="btn btn-xs btn-danger" @click="cancelSizingJob">
+                取消评估
+              </button>
+              <button type="button" class="btn btn-xs btn-outline" @click="sizingTasksExpanded = !sizingTasksExpanded">
+                {{ sizingTasksExpanded ? '收起任务明细 ▾' : '查看任务明细 (' + (sizingJob.total_tasks || 0) + ') ▸' }}
+              </button>
+            </div>
+          </div>
+          <div v-if="sizingJob.status==='pending' || sizingJob.status==='running'" class="sim-progress-track">
+            <div class="sim-progress-fill" :style="{width: Math.max(5, Math.min(100, Math.round((sizingJob.progress || 0) * 100))) + '%'}"></div>
+          </div>
+          <div v-if="sizingJob.tasks && sizingJob.tasks.length" class="sizing-task-chips">
+            <span v-for="tk in sizingJob.tasks" :key="tk.task_id" class="badge" :class="sizingTaskBadgeClass(tk.status)" style="font-size:11px; font-weight:500;">
+              {{ sizingStageLabel(tk.stage) }} · {{ tk.sim_device }} · {{ tk.num_devices }}卡 · {{ sizingTaskStatusLabel(tk.status) }}<span v-if="tk.status === 'running'" class="mono"> {{ sizingTaskProgressPct(tk) }}%</span>
+            </span>
+          </div>
+          <div v-if="sizingJob.error && sizingJob.status==='failed'" class="muted" style="font-size:12px; margin-top:6px; color:#b91c1c;">
+            {{ sizingJob.error }}
+          </div>
+        </div>
+
+        <!-- Zone 3: Top-3 Hardware Sizing Recommendations (aligned with Recommend cards) -->
+        <div v-if="sizingJob && sizingJob.status === 'succeeded'" class="card">
+          <div class="card-header" style="margin-bottom:14px;">
+            <h2 class="card-title" style="font-size:15px;">🏆 硬件选型推荐（共 {{ (sizingJob.recommendations || []).length }} 套方案）</h2>
+            <span class="muted" style="font-size:12px;">综合资源精简度(40)、SLA余量(25)、吞吐均衡(15)与工程落地性(20)评分</span>
+          </div>
+
+          <div v-if="!(sizingJob.recommendations || []).length" class="muted" style="text-align:center; padding:24px;">
+            当前硬件范围与 SLA 约束下未找到可行选型，请放宽 TTFT/TPOT 目标、调低 QPS 或勾选更多候选硬件后重试。
+          </div>
+
+          <div v-else class="rec-cand-grid">
+            <div v-for="r in sizingJob.recommendations" :key="'sz-rec-'+r.rank" class="rec-cand-card" :class="{'selected': r.rank === 1}">
+              <div class="rec-cand-head">
+                <div class="rec-cand-head-left" style="flex-wrap:wrap;">
+                  <span class="badge" :class="r.rank === 1 ? 'badge-green' : (r.mode === 'pd_hetero' ? 'badge-amber' : 'badge-blue')">{{ r.tag }}</span>
+                  <span class="badge badge-gray">{{ r.mode_label }}</span>
+                </div>
+                <div class="rec-cand-score-wrap">
+                  <div class="rec-cand-score" :class="r.score >= 85 ? 'is-exact' : (r.score >= 70 ? 'is-high' : 'is-mid')">{{ r.score }}</div>
+                  <div class="muted" style="font-size:10px;">建议分</div>
+                </div>
+              </div>
+
+              <div class="rec-cand-specs">
+                <div class="rec-spec-item" style="grid-column: span 2;">
+                  <span class="rec-spec-label">硬件组合与规模（共 {{ r.total_devices }} 卡 · {{ r.total_nodes }} 节点）</span>
+                  <span v-if="r.mode === 'aggregation'" class="rec-spec-val">
+                    <b>{{ r.card_name }}</b> · {{ r.nodes }}节点 × {{ r.cards_per_node }}卡
+                  </span>
+                  <span v-else class="rec-spec-val" style="line-height:1.45;">
+                    <div>P：<b>{{ r.prefill_card_name }}</b> · {{ r.prefill_instances }}×{{ r.prefill_devices_per_inst }}卡</div>
+                    <div>D：<b>{{ r.decode_card_name }}</b> · {{ r.decode_instances }}×{{ r.decode_devices_per_inst }}卡</div>
+                  </span>
+                </div>
+                <div class="rec-spec-item">
+                  <span class="rec-spec-label">部署拓扑与并行</span>
+                  <span v-if="r.mode === 'aggregation'" class="rec-spec-val mono">{{ r.parallel || '自动' }}</span>
+                  <span v-else class="rec-spec-val mono">{{ r.prefill_instances }}P:{{ r.decode_instances }}D</span>
+                </div>
+                <div class="rec-spec-item">
+                  <span class="rec-spec-label">仿真预期 SLA</span>
+                  <span class="rec-spec-val mono">TTFT {{ r.expected_ttft_ms }}ms · TPOT {{ r.expected_tpot_ms }}ms</span>
+                </div>
+                <div class="rec-spec-item">
+                  <span class="rec-spec-label">吞吐能力</span>
+                  <span class="rec-spec-val mono">{{ r.expected_qps }} req/s · {{ r.throughput_tps }} tok/s</span>
+                </div>
+                <div class="rec-spec-item">
+                  <span class="rec-spec-label">实测佐证</span>
+                  <span class="rec-spec-val">{{ r.verified_baseline_count > 0 ? ('含 ' + r.verified_baseline_count + ' 条商用基线') : '纯仿真推荐' }}</span>
+                </div>
+              </div>
+
+              <div class="rec-dim-strip">
+                <span v-for="dim in (r.dims || [])" :key="dim.key" class="rec-dim-pill" :class="'is-' + dim.status">
+                  {{ dim.status === 'ok' ? '✓' : '△' }} {{ dim.label }}
+                </span>
+              </div>
+
+              <div class="sizing-reason-box">
+                {{ r.summary_reason }}
+              </div>
+
+              <div class="rec-cand-footer" style="margin-top:auto;">
+                <button type="button" class="btn btn-xs btn-outline" @click="sizingDetailRec = r">查看评分详情</button>
+                <button type="button" class="btn btn-sm btn-primary" @click="applySizingToRecommend(r)">去生成部署配方</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Zone 4: Collapsible Task Details & Rejections -->
+        <div v-if="sizingJob && sizingTasksExpanded" class="card">
+          <h4 style="margin:0 0 10px; font-size:14px;">多任务并行寻优明细 ({{ (sizingJob.tasks || []).length }})</h4>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>任务</th>
+                  <th>阶段</th>
+                  <th>设备画像</th>
+                  <th>卡数</th>
+                  <th>状态</th>
+                  <th>进展</th>
+                  <th>并行策略</th>
+                  <th>TTFT / TPOT / QPS</th>
+                  <th>说明</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="tk in (sizingJob.tasks || [])" :key="'row-'+tk.task_id">
+                  <td class="mono muted" style="font-size:11.5px;">{{ tk.task_id }}</td>
+                  <td>{{ sizingStageLabel(tk.stage) }}</td>
+                  <td class="mono" style="font-size:11.5px;">{{ tk.sim_device }}</td>
+                  <td class="mono">{{ tk.num_devices }}</td>
+                  <td><span class="badge" :class="sizingTaskBadgeClass(tk.status)">{{ sizingTaskStatusLabel(tk.status) }}</span></td>
+                  <td>
+                    <div class="sizing-task-prog">
+                      <div class="sizing-task-prog-top">
+                        <span class="muted" style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:130px;" :title="tk.progress_text || sizingTaskStatusLabel(tk.status)">
+                          {{ tk.progress_text || sizingTaskStatusLabel(tk.status) }}
+                        </span>
+                        <span class="mono" style="font-weight:600; color:#334155;">{{ sizingTaskProgressPct(tk) }}%</span>
+                      </div>
+                      <div class="sizing-task-prog-track">
+                        <div class="sizing-task-prog-fill"
+                             :class="{'is-succeeded': tk.status==='succeeded', 'is-failed': tk.status==='failed' || tk.status==='no_feasible', 'is-pruned': tk.status==='pruned' || tk.status==='cancelled'}"
+                             :style="{ width: sizingTaskProgressPct(tk) + '%' }"></div>
+                      </div>
+                    </div>
+                  </td>
+                  <td class="mono" style="font-size:11.5px;">{{ (tk.simulation && tk.simulation.parallel) || '—' }}</td>
+                  <td class="mono" style="font-size:11.5px;">
+                    <span v-if="tk.simulation && tk.simulation.status === 'OK'">
+                      {{ tk.simulation.ttft_ms ? Number(tk.simulation.ttft_ms).toFixed(1) : '—' }} /
+                      {{ tk.simulation.tpot_ms ? Number(tk.simulation.tpot_ms).toFixed(2) : '—' }} /
+                      {{ (tk.simulation.balanced_qps || tk.simulation.qps) ? Number(tk.simulation.balanced_qps || tk.simulation.qps).toFixed(2) : '—' }}
+                    </span>
+                    <span v-else class="muted">—</span>
+                  </td>
+                  <td class="muted" style="font-size:11.5px;">{{ tk.skip_reason || tk.error || (tk.elapsed_sec ? ('耗时 ' + tk.elapsed_sec + 's') : '—') }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Score & Detail Modal -->
+        <div v-if="sizingDetailRec" class="modal-backdrop" @click.self="sizingDetailRec = null">
+          <div class="modal" style="max-width:680px;">
+            <div class="modal-header">
+              <div style="display:flex; gap:8px; align-items:center;">
+                <span class="badge badge-green">{{ sizingDetailRec.tag }}</span>
+                <h3 style="margin:0; font-size:16px;">{{ sizingDetailRec.mode_label }} · 建议分 {{ sizingDetailRec.score }}</h3>
+              </div>
+              <button type="button" class="btn btn-sm btn-outline" @click="sizingDetailRec = null">关闭</button>
+            </div>
+            <div class="modal-body" style="padding:16px 20px;">
+              <div class="grid-4" style="gap:10px; margin-bottom:14px;">
+                <div class="bl-ro-field"><div class="bl-ro-label">资源精简 (40)</div><div class="bl-ro-val mono"><b>{{ sizingDetailRec.breakdown.resource_score }}</b></div></div>
+                <div class="bl-ro-field"><div class="bl-ro-label">SLA 余量 (25)</div><div class="bl-ro-val mono"><b>{{ sizingDetailRec.breakdown.sla_score }}</b></div></div>
+                <div class="bl-ro-field"><div class="bl-ro-label">吞吐均衡 (15)</div><div class="bl-ro-val mono"><b>{{ sizingDetailRec.breakdown.throughput_score }}</b></div></div>
+                <div class="bl-ro-field"><div class="bl-ro-label">工程落地 (20)</div><div class="bl-ro-val mono"><b>{{ sizingDetailRec.breakdown.engineering_score }}</b></div></div>
+              </div>
+              <div class="bl-section" style="margin-bottom:12px;">
+                <h4>推荐理由</h4>
+                <ul style="margin:6px 0 0; padding-left:18px; font-size:12.5px; line-height:1.7;">
+                  <li v-for="(rs, idx) in (sizingDetailRec.reasons || [])" :key="'rs-'+idx">{{ rs }}</li>
+                </ul>
+              </div>
+              <div v-if="sizingDetailRec.mode !== 'aggregation'" class="bl-section" style="margin-bottom:0;">
+                <h4>P / D 分角色配置明细</h4>
+                <div class="grid-2" style="gap:10px; font-size:12.5px;">
+                  <div class="bl-ro-field">
+                    <div class="bl-ro-label">Prefill (P)</div>
+                    <div><b>{{ sizingDetailRec.prefill_card_name }}</b></div>
+                    <div class="mono muted">{{ sizingDetailRec.prefill_instances }} 实例 × {{ sizingDetailRec.prefill_devices_per_inst }} 卡 · {{ sizingDetailRec.prefill_parallel || '—' }} · {{ sizingDetailRec.prefill_qps }} req/s</div>
+                  </div>
+                  <div class="bl-ro-field">
+                    <div class="bl-ro-label">Decode (D)</div>
+                    <div><b>{{ sizingDetailRec.decode_card_name }}</b></div>
+                    <div class="mono muted">{{ sizingDetailRec.decode_instances }} 实例 × {{ sizingDetailRec.decode_devices_per_inst }} 卡 · {{ sizingDetailRec.decode_parallel || '—' }} · {{ sizingDetailRec.decode_qps }} req/s</div>
+                  </div>
+                </div>
+              </div>
+            </div>
           </div>
         </div>
       </section>
@@ -3404,6 +3794,6 @@
 <script src="/assets/model-registry-store.js?v=20261229-01"></script>
 <script src="/assets/model-registry.js?v=20261230-02"></script>
 <script src="/assets/hardware-registry.js?v=20261229-07"></script>
-<script src="/assets/app.js?v=20261230-11"></script>
+<script src="/assets/app.js?v=20261230-13"></script>
 </body>
 </html>

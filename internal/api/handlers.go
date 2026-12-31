@@ -23,14 +23,20 @@ type simCacheEntry struct {
 }
 
 type Handler struct {
-	repo     *repository.Repository
-	simMu    sync.Mutex
-	simCache map[string]simCacheEntry
-	simJobs  *simJobStore
+	repo       *repository.Repository
+	simMu      sync.Mutex
+	simCache   map[string]simCacheEntry
+	simJobs    *simJobStore
+	sizingJobs *sizingJobStore
 }
 
 func NewHandler(repo *repository.Repository) *Handler {
-	return &Handler{repo: repo, simCache: map[string]simCacheEntry{}, simJobs: newSimJobStore()}
+	return &Handler{
+		repo:       repo,
+		simCache:   map[string]simCacheEntry{},
+		simJobs:    newSimJobStore(),
+		sizingJobs: newSizingJobStore(),
+	}
 }
 
 func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
@@ -78,6 +84,10 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/recommend/simulate/jobs/{id}/cancel", h.handleCancelSimJob)
 	mux.HandleFunc("POST /api/v1/recommend/recipe", h.handleGenerateCustomRecipe)
 	mux.HandleFunc("POST /api/v1/recommend/bundle", h.handleDownloadRecipeBundle)
+
+	mux.HandleFunc("POST /api/v1/sizing/jobs", h.handleCreateSizingJob)
+	mux.HandleFunc("GET /api/v1/sizing/jobs/{id}", h.handleGetSizingJob)
+	mux.HandleFunc("POST /api/v1/sizing/jobs/{id}/cancel", h.handleCancelSizingJob)
 
 	mux.HandleFunc("GET /api/v1/validations", h.handleListValidations)
 	mux.HandleFunc("POST /api/v1/validations", h.handleCreateValidation)
