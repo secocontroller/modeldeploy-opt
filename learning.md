@@ -116,3 +116,18 @@
    - 安装根目录是 `/home/vllm/msmodeling`，venv 为 `/home/vllm/msmodeling/.venv`，CLI 入口 `/home/vllm/.local/bin/msmodeling`，Web 启动脚本 `/home/vllm/.local/bin/msmodeling-web`。
    - 启动前需保证 `web_ui/frontend/node_modules` 存在；缺失时用 `/home/vllm/msmodeling/node/bin` 下的 Node 22 执行 `npm install --no-audit --no-fund`。
    - 服务起来后前端 `http://127.0.0.1:5173`、后端 `http://127.0.0.1:8000`。ModBaseLib 会优先走 HTTP；HTTP 不可达时回退 CLI。
+23. **当前 msModeling HTTP 表单字段已经换成单数 SLA 和 MXFP 枚举，硬件选型默认路径会对接失败**：
+   - `throughput_optimizer` 表单版本 `2.9.23` 的线性量化枚举是 `W4A4_MXFP` / `W4A8_MXFP` / `W8A8_MXFP`，不再接受 `MXFP4`。`mapLinearQuant()` 仍把含 `MXFP` 的输入映射成 `MXFP4`，默认 16 卡选型 12 个任务会在参数校验阶段全部失败。
+   - SLA 字段是 `ttft-limit` / `tpot-limit`。选型 HTTP 参数仍发送 `ttft-limits` / `tpot-limits`，Web 后端会丢掉这两个字段，CLI 实际看到 `ttft-limit=None`。
+   - `--disagg` 必须且只能带其中一个 SLA：Prefill 用 `--ttft-limit`，Decode 用 `--tpot-limit`。限制字段丢失后，分离任务会在约 0.2 秒内退出且不产出候选，页面会误报成“16 卡无可行并行策略”。
+   - 混部任务在没有 SLA 时会按最大吞吐搜索到并发 4096/8192，解析 TTFT 可到十几万毫秒，然后再被选型页按 150 ms / 10 ms 判为不满足 SLA。这种结果不能当成硬件不可行结论。
+24. **当前 msModeling 已支持 `deepseek-ai/DeepSeek-V4.1-Flash`，不要再映射到 V4-Flash**：
+   - 表单模型列表和本地仿真都能加载 `deepseek-ai/DeepSeek-V4.1-Flash`。`MapMSModelingModelID()` 仍写着“尚未进入官方支持矩阵”，会把选型任务改成 `deepseek-ai/DeepSeek-V4-Flash`。
+   - V4.1-Flash 不接受 `--quantize-attention-action`。其 CSA2 稀疏注意力保持 BF16 计算语义，并固定使用 FP8 window KV 与 FP4 compressed/index KV。传入 `MXFP8` 会让全部并行候选构建失败。
+   - V4.1 的 grouped O projection 要求 `o_proj_tp <= o_groups`，`o_groups=8`，因此 16 卡上的 TP=16 会被跳过。可行搜索落在 TP=1/2/4/8。
+25. **DeepSeek-V4.1-Flash、16K 输入 / 1K 输出、TTFT 150 ms / TPOT 10 ms 时，16 卡 950PR/950DT 解析仿真都未达标，瓶颈在时延而不是显存**：
+   - 约束搜索使用 `W4A4_MXFP`、attention `DISABLED`、analytic、compile。四款 SKU 的混部、Prefill-only、Decode-only 都没有满足 SLA 的候选；各候选 Memory Left 仍为正。
+   - 950PR Atlas 950 128G 与 Atlas 850 112G 的最佳点接近：混部/Prefill 最佳 TTFT 约 707 ms（TP=8，并发 2），Decode 最佳 TPOT 约 14.5–15.1 ms。
+   - 950DT Atlas 950 144G 与 96G 的时延几乎相同，因为两者都是 4.0 TB/s HBM 档：最佳 TTFT 约 520 ms（TP=8，并发 2），最佳 TPOT 约 11.36 ms（TP=1，并发 16）。96G 最低剩余显存约 58.9 GB，仍然装得下。
+   - 并发等于 `batch_size * DP`。TP=8 时并发 2 已是每 DP rank 1 条请求，继续降并发不是这次搜索给出的出路。UI 默认 `max_concurrency=4` 时，950DT 在并发 4 的 TTFT 仍约 717 ms、TPOT 约 11.66 ms。
+   - 这组数字是 analytic 平均时延，不是实机 P50/P90。若要在 16 卡上冲击 150/10，需要放宽 SLA、缩短输入、或引入投机解码后再复测；当前默认产品路径还不能自动完成这次真实模型对接。
